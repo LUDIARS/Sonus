@@ -118,7 +118,7 @@
 
 ## 6. Ergo との連携
 
-- LUDIARS/Ergo#99（ergo_audio の Sonus バックエンドと、Studio の sonus プラグイン）が `main` に入っているかを確かめる。
+- LUDIARS/Ergo#99（ergo_audio の Sonus バックエンドと、Studio の sonus プラグイン）は、Revisor の local PR #4411 として修正を加えて Ergo の `main`（e5ea818）に取り込まれ、#99 自体は閉じられた。Ergo 側で足された MSVC 対応が Sonus 本体の MSVC 非対応とどう噛み合うかを確かめる。
 - Sonus の `main` に統合が入ったら、Ergo の `ERGO_SONUS_DIR` でそれを指してビルドし、Ergo のテストを回す。
   - 回す構成: 既定、`ERGO_AUDIO_BACKEND=sonus`、`ERGO_WITH_SONUS=ON`
 - C の報告にある「Ergo Studio の sonus プラグインに足せる画面」と、ergo_audio にバンクとイベントの API を足す件（今はマスターバスにしか鳴らない）は、Ergo の別の PR として扱う。着手するかはユーザーに聞く。
