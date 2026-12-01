@@ -25,7 +25,7 @@ struct UnitDir {
 // component first keeps huge finite vectors finite. Negation of x commutes with every step.
 UnitDir Normalise(const BinauralDirection& in) noexcept {
   UnitDir u{0.0, 0.0, 1.0, 1.0};
-  const double x = in.x, y = in.y, z = in.z;
+  const double x = static_cast<double>(in.x), y = static_cast<double>(in.y), z = static_cast<double>(in.z);
   const double m = detail::Max(std::fabs(x), detail::Max(std::fabs(y), std::fabs(z)));
   const bool finite = std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
   if (finite && m > 0.0) {
@@ -35,7 +35,7 @@ UnitDir Normalise(const BinauralDirection& in) noexcept {
     u.y = sy / len;
     u.z = sz / len;
   }
-  const double d = in.distance;
+  const double d = static_cast<double>(in.distance);
   u.d = std::isnan(d) ? kNearFieldRefM : (d < 0.0 ? 0.0 : d);
   return u;
 }

@@ -53,6 +53,13 @@ inline constexpr double kNearFieldMinM = 0.175;  // ... and is full at 2a
 inline constexpr double kNearFieldMaxDb = 6.0;  // broadband ILD at d = 2a, fully lateral
 inline constexpr float kEarGain = 0.70710678f;  // equal power with the constant-power centre pan
 inline constexpr float kMaxDelaySlew = 0.02f;   // max delay change in frames per frame (+-2 % pitch)
+// Fractional delays use 3rd-order Lagrange interpolation (taps at base .. base + 3, base = max(0, floor(D) - 1)).
+// Property of that interpolator, kept on purpose: it is flat only at integer delays, so the far (delayed)
+// ear loses high frequencies depending on its fractional delay, i.e. on the azimuth. Worst case over the
+// lateral angle at 16 kHz (analytic, confirmed by measurement): -4.6 dB at 44.1 kHz, -3.2 dB at 48 kHz,
+// -0.2 dB at 96 kHz (-0.7 / -3.2 / -0.03 dB at 90 deg). A slowly moving lateral source therefore shows up to
+// about 3 dB (48 kHz) of level variation at 16 kHz on the far ear. The near ear's delay is the integer
+// kBaseDelayFrames and stays flat.
 // Head shadow alpha(theta_e) = kShadowAlphaBase + kShadowAlphaDepth cos(kShadowAlphaFreq theta_e),
 // normalised to alpha(pi / 2) (frontal incidence: flat), then clamped to [kShadowAlphaMin, kShadowAlphaMax]
 // (a guard only: the model's own range is [0.132, 2.644]).
@@ -102,6 +109,7 @@ void BinauralDesignInit(BinauralDesign* d, std::uint32_t sampleRate, std::uint32
 void ComputeBinauralParams(const BinauralDesign& d, const BinauralDirection& dir, BinauralParams* out) noexcept;
 // Ring length of BinauralDesignInit (power of two).
 std::uint32_t BinauralRingFrames(std::uint32_t sampleRate) noexcept;
+// --- State (caller memory, 64-byte aligned; the same pointer for Reset / Process / CurrentParams) ---
 std::size_t BinauralStateBytes(std::uint32_t sampleRate) noexcept;  // multiple of 64
 // Zeroes the state and sets the current params to p (no ramp). Writes every byte of
 // [state, state + bytes) (the memory may be dirty). With bytes < BinauralStateBytes the state is
