@@ -135,6 +135,37 @@ SND_API snd_result SND_CALL snd_advance_output(snd_system* sys, uint32_t periods
 /* Install notification callbacks (copied). NULL clears all. Thread: owner. */
 SND_API snd_result SND_CALL snd_set_callbacks(snd_system* sys, const snd_callbacks* callbacks);
 
+/* ---- Output device, output profiles, binaural (1.3, D-220..D-239) ---- */
+/* Any thread. State as of the latest snd_update(). INVALID_ARGUMENT: NULL, out->struct_size < 184. */
+SND_API snd_result SND_CALL snd_get_output_device_info(const snd_system* sys, snd_output_device_info* out);
+/* Owner thread (else WRONG_THREAD). fn runs on the owner thread inside snd_update() when any field but
+ * change_count changed; several changes between two updates = one call with the latest state; the state at
+ * snd_create() is not delivered; a change made while no fn was installed is delivered once at the first
+ * update after installation; independent of snd_callbacks; runs after the automatic profile input of that
+ * update was recorded and after that update's on_error device notices. NULL clears. */
+SND_API snd_result SND_CALL snd_set_device_callback(snd_system* sys, snd_device_changed_fn fn, void* user);
+/* Any thread, never from inside the device callback. Takes no OS lock, allocates nothing and never waits for the
+ * owner thread (nor the owner for a reporter); two threads reporting at the same instant spin against each other
+ * for one 160-byte copy, so report from one thread where possible. Replaces the previous report; applies at the
+ * next snd_update(). UNSUPPORTED: Sonus's own OS backend is the device. INVALID_ARGUMENT: NULL, struct_size <
+ * 168, kind > VIRTUAL, transport > VIRTUAL, raw_source > ANDROID, speaker_mask outside MASK_DEFINED,
+ * reserved != 0, latency NaN / infinite / >= 60. Nothing changes on error. */
+SND_API snd_result SND_CALL snd_report_output_device(snd_system* sys, const snd_output_device_report* report);
+/* Any registered thread; recorded, applied at the next block. INVALID_ARGUMENT: NULL, mode > OFF.
+ * Also THREAD_NOT_REGISTERED, COMMAND_BUFFER_FULL. */
+SND_API snd_result SND_CALL snd_set_output_profile_mode(snd_system* sys, snd_output_profile_mode mode);
+/* Sets the mode to MANUAL. profile != 0: the bank profile with that id (not loaded: the automatic choice,
+ * flag MANUAL_NOT_FOUND). profile == 0, kind != UNKNOWN: what automatic selection would choose for that
+ * kind. Both 0: keep the profile active now. INVALID_ARGUMENT: NULL, kind > VIRTUAL. */
+SND_API snd_result SND_CALL snd_select_output_profile(snd_system* sys, snd_device_kind kind, snd_id profile);
+/* Player calibration added to every profile's latency; [-1, 1] s, else INVALID_ARGUMENT. Recorded with the full
+ * double (the state query returns exactly the value set). */
+SND_API snd_result SND_CALL snd_set_output_latency_offset(snd_system* sys, double seconds);
+/* Any thread. State of the latest rendered block. INVALID_ARGUMENT: NULL, out->struct_size < 96. */
+SND_API snd_result SND_CALL snd_get_output_profile_state(const snd_system* sys, snd_output_profile_state* out);
+/* Any thread. INVALID_ARGUMENT: NULL, out->struct_size < 40. */
+SND_API snd_result SND_CALL snd_get_binaural_info(const snd_system* sys, snd_binaural_info* out);
+
 /* ========================================================================= */
 /* Banks (10.3, 10.4)                                                        */
 /* ========================================================================= */

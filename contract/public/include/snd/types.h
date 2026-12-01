@@ -395,6 +395,234 @@ typedef struct snd_callbacks {
                           uint64_t arg1);
 } snd_callbacks;
 
+/* ------------------------------------------------------------------------- */
+/* Output device facts (1.3, D-221..D-226)                                    */
+/* ------------------------------------------------------------------------- */
+/* What kind of device Sonus plays on. 0 = unknown: never guessed. Kinds, transports and
+ * layouts stay < 32 (D-221). */
+typedef uint32_t snd_device_kind;
+#define SND_DEVICE_KIND_UNKNOWN              0u
+#define SND_DEVICE_KIND_BUILTIN_SPEAKER      1u
+#define SND_DEVICE_KIND_BUILTIN_EARPIECE     2u
+#define SND_DEVICE_KIND_SPEAKERS             3u  /* external */
+#define SND_DEVICE_KIND_HEADPHONES           4u
+#define SND_DEVICE_KIND_HEADSET              5u  /* wired, with mic */
+#define SND_DEVICE_KIND_LINE_OUT             6u
+#define SND_DEVICE_KIND_HDMI                 7u  /* TV / monitor / receiver over HDMI or DisplayPort */
+#define SND_DEVICE_KIND_SPDIF                8u
+#define SND_DEVICE_KIND_BLUETOOTH            9u  /* form unknown */
+#define SND_DEVICE_KIND_BLUETOOTH_HEADPHONES 10u
+#define SND_DEVICE_KIND_BLUETOOTH_HEADSET    11u /* hands-free profile */
+#define SND_DEVICE_KIND_BLUETOOTH_SPEAKER    12u
+/* External audio interface on USB / Thunderbolt / FireWire / PCI; like BLUETOOTH a connection
+ * class: what is plugged into it (speakers, headphones, a headset) is NOT reported. */
+#define SND_DEVICE_KIND_EXTERNAL_DAC         13u
+#define SND_DEVICE_KIND_NETWORK              14u /* AirPlay, AVB, IP, remote session */
+#define SND_DEVICE_KIND_CAR_AUDIO            15u
+#define SND_DEVICE_KIND_HEARING_AID          16u
+#define SND_DEVICE_KIND_VIRTUAL              17u /* aggregate / software */
+
+typedef uint32_t snd_device_transport;
+#define SND_DEVICE_TRANSPORT_UNKNOWN      0u
+#define SND_DEVICE_TRANSPORT_BUILTIN      1u
+#define SND_DEVICE_TRANSPORT_ANALOG       2u
+#define SND_DEVICE_TRANSPORT_USB          3u
+#define SND_DEVICE_TRANSPORT_BLUETOOTH    4u
+#define SND_DEVICE_TRANSPORT_BLUETOOTH_LE 5u
+#define SND_DEVICE_TRANSPORT_HDMI         6u
+#define SND_DEVICE_TRANSPORT_DISPLAYPORT  7u
+#define SND_DEVICE_TRANSPORT_SPDIF        8u
+#define SND_DEVICE_TRANSPORT_THUNDERBOLT  9u
+#define SND_DEVICE_TRANSPORT_FIREWIRE     10u
+#define SND_DEVICE_TRANSPORT_PCI          11u
+#define SND_DEVICE_TRANSPORT_NETWORK      12u
+#define SND_DEVICE_TRANSPORT_VIRTUAL      13u
+
+/* Speaker positions = WAVEFORMATEXTENSIBLE dwChannelMask bits. */
+#define SND_SPEAKER_FRONT_LEFT            0x1u
+#define SND_SPEAKER_FRONT_RIGHT           0x2u
+#define SND_SPEAKER_FRONT_CENTER          0x4u
+#define SND_SPEAKER_LOW_FREQUENCY         0x8u
+#define SND_SPEAKER_BACK_LEFT             0x10u
+#define SND_SPEAKER_BACK_RIGHT            0x20u
+#define SND_SPEAKER_FRONT_LEFT_OF_CENTER  0x40u
+#define SND_SPEAKER_FRONT_RIGHT_OF_CENTER 0x80u
+#define SND_SPEAKER_BACK_CENTER           0x100u
+#define SND_SPEAKER_SIDE_LEFT             0x200u
+#define SND_SPEAKER_SIDE_RIGHT            0x400u
+#define SND_SPEAKER_TOP_CENTER            0x800u
+#define SND_SPEAKER_TOP_FRONT_LEFT        0x1000u
+#define SND_SPEAKER_TOP_FRONT_CENTER      0x2000u
+#define SND_SPEAKER_TOP_FRONT_RIGHT       0x4000u
+#define SND_SPEAKER_TOP_BACK_LEFT         0x8000u
+#define SND_SPEAKER_TOP_BACK_CENTER       0x10000u
+#define SND_SPEAKER_TOP_BACK_RIGHT        0x20000u
+#define SND_SPEAKER_MASK_DEFINED          0x3FFFFu
+#define SND_SPEAKER_MASK_TOP              0x3F800u
+
+/* Classified bed of speaker_mask (without the LFE and TOP bits), exact match. */
+typedef uint32_t snd_speaker_layout;
+#define SND_SPEAKER_LAYOUT_UNKNOWN    0u /* mask 0 */
+#define SND_SPEAKER_LAYOUT_MONO       1u /* 0x004 */
+#define SND_SPEAKER_LAYOUT_STEREO     2u /* 0x003 */
+#define SND_SPEAKER_LAYOUT_QUAD       3u /* 0x033 or 0x603 */
+#define SND_SPEAKER_LAYOUT_SURROUND_5 4u /* 0x037 or 0x607 */
+#define SND_SPEAKER_LAYOUT_SURROUND_7 5u /* 0x637 */
+#define SND_SPEAKER_LAYOUT_OTHER      6u /* any other non-zero mask */
+
+typedef uint32_t snd_device_info_source;
+#define SND_DEVICE_INFO_SOURCE_NONE     0u /* nobody said: unknown, name "" */
+#define SND_DEVICE_INFO_SOURCE_PLATFORM 1u /* Sonus's OS backend */
+#define SND_DEVICE_INFO_SOURCE_HOST     2u /* snd_report_output_device */
+
+/* snd_output_device_info.flags */
+#define SND_DEVICE_INFO_LOST             0x1u  /* the device is gone; other values = last known */
+#define SND_DEVICE_INFO_NAME_TRUNCATED   0x2u
+#define SND_DEVICE_INFO_NAME_REPLACED    0x4u  /* invalid UTF-8 / control / bidi replaced or removed */
+#define SND_DEVICE_INFO_HEIGHT_SPEAKERS  0x8u  /* TOP_* bits present, not rendered */
+#define SND_DEVICE_INFO_MULTIPLE_OUTPUTS 0x10u
+#define SND_DEVICE_INFO_LATENCY_REPORTED 0x20u /* latency came from the host's report */
+#define SND_DEVICE_NAME_BYTES 128u
+
+typedef struct snd_output_device_info {   /* 184 bytes; offsets 0..36 u32, 40 double, 48, 52, name 56 */
+  uint32_t struct_size;
+  snd_device_kind kind;
+  snd_device_transport transport;
+  snd_speaker_layout speaker_layout;
+  uint32_t speaker_mask;          /* SND_SPEAKER_*; 0 = unknown */
+  uint32_t speaker_count;         /* bits set in speaker_mask */
+  uint32_t channels;              /* stream channels Sonus delivers (IOutputDevice::Channels) */
+  uint32_t render_channels;       /* Config.output_channels as rendered (0 -> 2); fixed at create */
+  uint32_t sample_rate;           /* IOutputDevice::SampleRate */
+  uint32_t flags;                 /* SND_DEVICE_INFO_* */
+  double output_latency_seconds;  /* estimate fed to core (8.1); >= 0 */
+  uint32_t change_count;          /* changes since snd_create (0 = state at create) */
+  snd_device_info_source source;
+  char name[SND_DEVICE_NAME_BYTES]; /* UTF-8, NUL-terminated, zero-filled, "" = none */
+} snd_output_device_info;
+typedef void (SND_CALL *snd_device_changed_fn)(void* user, const snd_output_device_info* info);
+
+typedef uint32_t snd_device_raw_source;
+#define SND_DEVICE_RAW_NONE 0u
+#define SND_DEVICE_RAW_ANDROID 1u /* raw_type = AudioDeviceInfo.getType(); raw_channel_mask = CHANNEL_OUT_* mask or 0 */
+
+typedef struct snd_output_device_report { /* 168 bytes; double at 32, name at 40 */
+  uint32_t struct_size;
+  snd_device_kind kind;            /* 0 = not reported (raw may fill it) */
+  snd_device_transport transport;  /* 0 = not reported */
+  uint32_t speaker_mask;           /* SND_SPEAKER_* only; 0 = not reported */
+  snd_device_raw_source raw_source;
+  int32_t raw_type;
+  uint32_t raw_channel_mask;
+  uint32_t reserved;               /* 0 */
+  double output_latency_seconds;   /* < 0 = not reported; else [0, 60) */
+  char name[SND_DEVICE_NAME_BYTES];
+} snd_output_device_report;
+
+/* Fill `r` with "nothing reported": struct_size, zeros, latency -1.0, name all 0. Thread: any. */
+static inline void snd_output_device_report_init(snd_output_device_report* r) {
+  if (r == NULL) return;
+  r->struct_size = (uint32_t)sizeof(snd_output_device_report);
+  r->kind = SND_DEVICE_KIND_UNKNOWN;
+  r->transport = SND_DEVICE_TRANSPORT_UNKNOWN;
+  r->speaker_mask = 0u;
+  r->raw_source = SND_DEVICE_RAW_NONE;
+  r->raw_type = 0;
+  r->raw_channel_mask = 0u;
+  r->reserved = 0u;
+  r->output_latency_seconds = -1.0;
+  for (uint32_t i = 0u; i < SND_DEVICE_NAME_BYTES; ++i) r->name[i] = '\0';
+}
+
+/* ------------------------------------------------------------------------- */
+/* Output profiles (1.3, D-227..D-232)                                        */
+/* ------------------------------------------------------------------------- */
+typedef uint32_t snd_output_profile_mode;
+#define SND_OUTPUT_PROFILE_AUTO   0u /* follow the device: bank profile, else built-in */
+#define SND_OUTPUT_PROFILE_MANUAL 1u /* snd_select_output_profile */
+#define SND_OUTPUT_PROFILE_OFF    2u /* neutral: no snapshot, pan, no output stage, device latency */
+
+typedef uint32_t snd_spatial_mode;
+#define SND_SPATIAL_MODE_INHERIT  0u /* bank rows only: the built-in value */
+#define SND_SPATIAL_MODE_PAN      1u
+#define SND_SPATIAL_MODE_BINAURAL 2u
+
+typedef uint32_t snd_latency_policy;
+#define SND_LATENCY_POLICY_INHERIT            0u
+#define SND_LATENCY_POLICY_DEVICE             1u /* what the device reports */
+#define SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET 2u
+#define SND_LATENCY_POLICY_OFFSET_ONLY        3u
+
+typedef uint32_t snd_output_stage;
+#define SND_OUTPUT_STAGE_INHERIT         0u
+#define SND_OUTPUT_STAGE_OFF             1u
+#define SND_OUTPUT_STAGE_COMPACT_SPEAKER 2u /* low cut + stronger dynamics */
+#define SND_OUTPUT_STAGE_TELEVISION      3u /* mild */
+
+typedef uint32_t snd_output_profile_source;
+#define SND_OUTPUT_PROFILE_SOURCE_NONE    0u /* mode OFF */
+#define SND_OUTPUT_PROFILE_SOURCE_BUILTIN 1u
+#define SND_OUTPUT_PROFILE_SOURCE_BANK    2u
+
+/* snd_output_profile_state.flags */
+#define SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING  0x1u
+#define SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE   0x2u
+#define SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK 0x4u
+#define SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK 0x8u
+#define SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE     0x10u
+#define SND_OUTPUT_PROFILE_FLAG_TRANSITIONING     0x20u
+#define SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND  0x40u
+
+typedef struct snd_output_profile_state { /* 96 bytes; u32/float at 0..68, doubles at 72, 80, 88 */
+  uint32_t struct_size;
+  snd_output_profile_mode mode;
+  snd_output_profile_source source;
+  snd_id profile;                     /* OPRF id when source == BANK, else 0 */
+  snd_device_kind device_kind;        /* device the selection used (manual kind / live override included) */
+  snd_device_transport device_transport;
+  snd_speaker_layout device_layout;
+  uint32_t device_channels;
+  uint32_t render_channels;
+  snd_id snapshot;                    /* 0 = none */
+  snd_spatial_mode spatial_requested;
+  snd_spatial_mode spatial_effective; /* PAN or BINAURAL */
+  snd_latency_policy latency_policy;
+  snd_output_stage stage;
+  float stage_amount;                 /* 0..1 */
+  float transition_seconds;           /* of the last switch */
+  uint32_t flags;                     /* SND_OUTPUT_PROFILE_FLAG_* */
+  uint32_t change_count;              /* selection changes since create */
+  double device_latency_seconds;      /* sampled when the query runs (the device value is not part of the status write) */
+  double latency_offset_seconds;      /* profile offset + player offset; same status write as latency_policy */
+  double timing_latency_seconds;      /* (policy != OFFSET_ONLY ? device_latency_seconds : 0) + latency_offset_seconds */
+} snd_output_profile_state;
+
+/* ------------------------------------------------------------------------- */
+/* Binaural rendering (1.3, D-236, D-237)                                     */
+/* ------------------------------------------------------------------------- */
+typedef uint32_t snd_binaural_quality;
+#define SND_BINAURAL_QUALITY_BASIC 0u /* ITD + head shadow + rear shelf + near field */
+#define SND_BINAURAL_QUALITY_PINNA 1u /* + pinna reflections */
+
+/* snd_binaural_info.path */
+#define SND_BINAURAL_PATH_NONE        0u /* capacity 0 or mono render */
+#define SND_BINAURAL_PATH_VOICE       1u /* stereo render: per voice */
+#define SND_BINAURAL_PATH_VIRTUALISER 2u /* 4 / 6 / 8 channel render: speaker bed folded to L/R */
+
+typedef struct snd_binaural_info {   /* 40 bytes */
+  uint32_t struct_size;
+  uint32_t capacity;        /* max_binaural_voices after clamping; 0 = unavailable */
+  uint32_t render_channels;
+  uint32_t path;            /* SND_BINAURAL_PATH_* */
+  uint32_t requested;       /* 1 = the active profile's effective spatial mode is binaural */
+  float mode_weight;        /* 0..1 crossfade position at the last block */
+  uint32_t voice_limit;     /* effective limit at the last block (capacity, LOD) */
+  uint32_t voices_binaural; /* real voices with binaural weight > 0 (= kernels run); may exceed voice_limit while
+                               voices cross-fade, never above capacity + max(1, capacity / 2) */
+  uint32_t voices_full;     /* real voices with binaural weight 1 */
+  snd_binaural_quality quality;
+} snd_binaural_info;
+
 /* Local axes: line = right, rectangle = right and forward, box = all three. */
 typedef uint32_t snd_emitter_shape;
 #define SND_EMITTER_SHAPE_POINT     0u

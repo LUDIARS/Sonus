@@ -49,6 +49,7 @@ std::uint32_t NullOutputDevice::PeriodFrames() const { return periodFrames_; }
 std::uint32_t NullOutputDevice::SampleRate() const { return sampleRate_; }
 std::uint32_t NullOutputDevice::Channels() const { return channels_; }
 double NullOutputDevice::OutputLatencySeconds() const { return config_.latencySeconds; }
+void NullOutputDevice::SetLatencySeconds(double seconds) { config_.latencySeconds = seconds; }
 
 void NullOutputDevice::SetEventListener(DeviceEventFn fn, void* user) {
   listener_ = fn;
