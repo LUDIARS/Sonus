@@ -1,0 +1,11 @@
+{
+  "name": "io",
+  "description": "ファイル IO: IO スケジューラ、既定ファイルシステム",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^io/"
+    }
+  ]
+}

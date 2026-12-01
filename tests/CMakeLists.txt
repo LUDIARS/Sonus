@@ -18,6 +18,9 @@ snd_apply_options(sonus_testkit)
 
 add_library(sonus_testkit_main OBJECT framework/src/test_main.cpp)
 target_link_libraries(sonus_testkit_main PRIVATE sonus_testkit)
+if(WIN32)
+  target_link_libraries(sonus_testkit_main INTERFACE winmm)  # timeBeginPeriod (test_main.cpp)
+endif()
 snd_apply_options(sonus_testkit_main)
 
 add_library(sonus_testkit_rthooks OBJECT

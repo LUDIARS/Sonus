@@ -145,7 +145,10 @@ class Checker {
   Checker(const std::uint8_t* d, std::uint64_t n, CheckError* err, Crc32cFn crc) noexcept
       : d_(d), n_(n), err_(err), crc_(crc) {}
 
-  __attribute__((format(printf, 6, 7))) snd_result Fail(snd_result code, std::uint32_t chunk,
+#if defined(__GNUC__) || defined(__clang__)
+  __attribute__((format(printf, 6, 7)))
+#endif
+  snd_result Fail(snd_result code, std::uint32_t chunk,
                                                         std::uint32_t column, std::uint32_t row,
                                                         const char* fmt, ...) noexcept {
     if (err_ != nullptr) {

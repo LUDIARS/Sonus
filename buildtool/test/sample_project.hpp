@@ -13,12 +13,25 @@
 #include <string>
 #include <vector>
 
+// sonus: posix-includes-guarded (the POSIX header below is not used on Windows)
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#ifndef SND_TEST_GETPID
+#define SND_TEST_GETPID ::_getpid
+#endif
+#else
 #include <unistd.h>
+#ifndef SND_TEST_GETPID
+#define SND_TEST_GETPID ::getpid
+#endif
+#endif
 
 #include "snd/buildtool/wav.hpp"
 
+// CMake passes the absolute data directory; the default is the path from the source root
+// (static analysis, which takes no quoted definitions).
 #ifndef SND_BUILDTOOL_TEST_DATA
-#error "SND_BUILDTOOL_TEST_DATA must point at buildtool/test/data"
+#define SND_BUILDTOOL_TEST_DATA "buildtool/test/data"
 #endif
 
 namespace sample {
@@ -57,7 +70,7 @@ inline snd::buildtool::PcmData Tone(std::uint32_t channels, std::uint32_t rate, 
 // Fresh directory under the system temp dir (removed first; per process).
 inline fs::path TempDir(const std::string& name) {
   std::error_code ec;
-  const fs::path d = fs::temp_directory_path(ec) / ("sonus-test-" + name + "-" + std::to_string(::getpid()));
+  const fs::path d = fs::temp_directory_path(ec) / ("sonus-test-" + name + "-" + std::to_string(SND_TEST_GETPID()));
   fs::remove_all(d, ec);
   fs::create_directories(d, ec);
   return d;

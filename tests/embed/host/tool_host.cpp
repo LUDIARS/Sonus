@@ -6,7 +6,13 @@ static_assert(__cplusplus >= 202002L, "Sonus::tool_core must carry cxx_std_20 to
 #include <chrono>
 #include <cstdio>
 #include <thread>
+#if defined(_WIN32)
+#include <process.h>
+#define EMBED_GETPID ::_getpid
+#else
 #include <unistd.h>
+#define EMBED_GETPID ::getpid
+#endif
 
 #include "embed_game.hpp"
 #include "snd/tool/session.hpp"
@@ -21,7 +27,7 @@ int main() {
   embed::Game* game = nullptr;
   std::uint16_t port = 0;
   for (int i = 0; i < 32 && game == nullptr; ++i) {
-    port = static_cast<std::uint16_t>(30000 + (::getpid() * 7 + i * 101) % 20000);
+    port = static_cast<std::uint16_t>(30000 + (EMBED_GETPID() * 7 + i * 101) % 20000);
     if (embed::StartGame(port, &game) != 0) game = nullptr;
   }
   if (game == nullptr) {

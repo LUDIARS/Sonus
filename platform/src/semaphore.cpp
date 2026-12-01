@@ -9,6 +9,10 @@
 #include <cerrno>
 
 #include "snd/platform/clock.hpp"
+#elif defined(_WIN32)
+#include <climits>
+
+#include "windows/high_res_timer.hpp"
 #endif
 
 namespace snd::platform {
@@ -74,6 +78,49 @@ bool Semaphore::WaitFor(std::uint64_t timeoutNs) noexcept {
 }
 
 std::int32_t Semaphore::ValueApprox() const noexcept { return count_.load(std::memory_order_relaxed); }
+
+#elif defined(_WIN32)
+
+// std::counting_semaphore::try_acquire_for waits in whole scheduler ticks on MSVC
+// (WaitOnAddress), which made the IO scheduler's 100 us poll a 15 ms one.
+Semaphore::Semaphore(std::uint32_t initial) noexcept
+    : handle_(CreateSemaphoreW(nullptr, static_cast<LONG>(initial), LONG_MAX, nullptr)),
+      approx_(static_cast<std::int32_t>(initial)) {}
+Semaphore::~Semaphore() {
+  if (handle_ != nullptr) CloseHandle(static_cast<HANDLE>(handle_));
+}
+void Semaphore::Post(std::uint32_t count) noexcept {
+  if (count == 0u) return;
+  approx_.fetch_add(static_cast<std::int32_t>(count), std::memory_order_relaxed);
+  ReleaseSemaphore(static_cast<HANDLE>(handle_), static_cast<LONG>(count), nullptr);
+}
+void Semaphore::Wait() noexcept {
+  if (WaitForSingleObject(static_cast<HANDLE>(handle_), INFINITE) == WAIT_OBJECT_0) {
+    approx_.fetch_sub(1, std::memory_order_relaxed);
+  }
+}
+bool Semaphore::TryWait() noexcept {
+  if (WaitForSingleObject(static_cast<HANDLE>(handle_), 0) != WAIT_OBJECT_0) return false;
+  approx_.fetch_sub(1, std::memory_order_relaxed);
+  return true;
+}
+bool Semaphore::WaitFor(std::uint64_t timeoutNs) noexcept {
+  const HANDLE sem = static_cast<HANDLE>(handle_);
+  DWORD r = WAIT_TIMEOUT;
+  constexpr std::uint64_t kTickNs = 16000000u;  // longer than one default tick: a ms wait is fine
+  const HANDLE timer = timeoutNs < kTickNs ? windows::ArmThreadTimer(timeoutNs) : nullptr;
+  if (timer != nullptr) {
+    const HANDLE both[2] = {sem, timer};
+    r = WaitForMultipleObjects(2, both, FALSE, INFINITE);
+  } else {
+    const std::uint64_t ms = (timeoutNs + 999999u) / 1000000u;
+    r = WaitForSingleObject(sem, ms >= INFINITE ? INFINITE - 1u : static_cast<DWORD>(ms));
+  }
+  if (r != WAIT_OBJECT_0) return false;
+  approx_.fetch_sub(1, std::memory_order_relaxed);
+  return true;
+}
+std::int32_t Semaphore::ValueApprox() const noexcept { return approx_.load(std::memory_order_relaxed); }
 
 #else  // stub: std::counting_semaphore
 

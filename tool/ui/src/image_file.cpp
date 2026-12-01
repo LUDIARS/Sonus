@@ -1,5 +1,6 @@
 // PPM output of a Tela pixel surface.
 #include "snd/tool/ui/image_file.hpp"
+#include "snd/tool/file_open.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -20,7 +21,7 @@ bool WritePpm(const tela::PixelSurface& s, const std::string& path) {
       s.pixels.size() != static_cast<std::size_t>(s.width) * static_cast<std::size_t>(s.height) * 4u) {
     return false;
   }
-  std::FILE* f = std::fopen(path.c_str(), "wb");
+  std::FILE* f = snd::tool::OpenFileUtf8(path, "wb");
   if (f == nullptr) return false;
   std::fprintf(f, "P6\n%d %d\n255\n", s.width, s.height);
   std::vector<unsigned char> row(static_cast<std::size_t>(s.width) * 3u);

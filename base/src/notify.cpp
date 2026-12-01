@@ -116,18 +116,18 @@ void DestroyTripleBuffer(SnapshotTripleBuffer& tb, IAllocator& a) noexcept {
 
 void SetFrameHeader(SnapshotFrame& f, BlockIndex block, ClockSample clock, const snd_stats& stats,
                     std::uint32_t busCount) noexcept {
-  __atomic_store_n(&f.block, block, __ATOMIC_RELEASE);
-  __atomic_store_n(&f.clock, clock, __ATOMIC_RELEASE);
+  snd::base::AtomicStoreRelease(f.block, block);
+  snd::base::AtomicStoreRelease(f.clock, clock);
   AtomicCopyIn(&f.stats, &stats, sizeof(snd_stats));
-  __atomic_store_n(&f.busCount, busCount, __ATOMIC_RELEASE);
+  snd::base::AtomicStoreRelease(f.busCount, busCount);
 }
 
 FrameHeader GetFrameHeader(const SnapshotFrame& f) noexcept {
   FrameHeader h;
-  h.block = __atomic_load_n(&f.block, __ATOMIC_ACQUIRE);
-  h.clock = __atomic_load_n(&f.clock, __ATOMIC_ACQUIRE);
+  h.block = snd::base::AtomicLoadAcquire(f.block);
+  h.clock = snd::base::AtomicLoadAcquire(f.clock);
   AtomicCopyOut(&h.stats, &f.stats, sizeof(snd_stats));
-  h.busCount = __atomic_load_n(&f.busCount, __ATOMIC_ACQUIRE);
+  h.busCount = snd::base::AtomicLoadAcquire(f.busCount);
   return h;
 }
 

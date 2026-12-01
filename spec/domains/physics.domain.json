@@ -1,0 +1,11 @@
+{
+  "name": "physics",
+  "description": "物理音響: 接触・擦れ・足音から音を鳴らす",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^physics/"
+    }
+  ]
+}

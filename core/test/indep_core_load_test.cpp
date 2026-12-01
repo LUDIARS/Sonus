@@ -121,7 +121,7 @@ Result Measure(std::uint32_t workers, std::uint32_t voices) {
   a.channels = 1;
   a.rate = 44100;  // != internal rate: real resampling
   a.data.resize(44100);
-  for (std::size_t i = 0; i < a.data.size(); ++i) a.data[i] = 0.01f * std::sin(6.2831853 * 441.0 * double(i) / 44100.0);
+  for (std::size_t i = 0; i < a.data.size(); ++i) a.data[i] = static_cast<float>(0.01 * std::sin(6.2831853 * 441.0 * double(i) / 44100.0));
   b.assets.push_back(a);
   for (std::uint32_t i = 0; i < 16; ++i) {
     TEvent e;

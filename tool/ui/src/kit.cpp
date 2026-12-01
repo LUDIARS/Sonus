@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 
+#include "snd/base/format_conversion.hpp"
 #include "snd/tool/ui/app.hpp"
 #include "snd/tool/ui/control_math.hpp"
 #include "snd/tool/ui/layout_metrics.hpp"
@@ -75,6 +76,20 @@ std::string Clip(const std::string& s, std::size_t n) {
 
 Kit::Kit(tela::Document& doc, ViewContext& ctx) : doc_(doc), ctx_(ctx) {}
 
+namespace {
+
+// Digits of a width or precision (at most 8, the rest stay in the format);
+// none = `current` (the '*' value or the default).
+int ReadDigits(const char** p, int current) {
+  if (**p < '0' || **p > '9') return current;
+  int v = 0;
+  for (int i = 0; i < 8 && **p >= '0' && **p <= '9'; ++i) v = v * 10 + (*(*p)++ - '0');
+  while (**p >= '0' && **p <= '9') ++*p;
+  return v;
+}
+
+}  // namespace
+
 int VsnprintfFinite(char* out, std::size_t size, const char* fmt, std::va_list args) {
   std::string r;
   for (const char* p = fmt; *p != '\0';) {
@@ -89,40 +104,30 @@ int VsnprintfFinite(char* out, std::size_t size, const char* fmt, std::va_list a
       ++p;
       continue;
     }
-    int stars[2] = {0, 0};
-    int nstars = 0;
-    while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') ++p;
+    // Width and precision: digits, or '*' read from the arguments (printf's order).
+    base::ConversionSpec spec;
+    while (base::FormatFlagOf(*p) != 0u) spec.flags |= base::FormatFlagOf(*p++);
     if (*p == '*') {
-      stars[nstars++] = va_arg(args, int);
+      spec.width = va_arg(args, int);
       ++p;
     }
-    while (*p >= '0' && *p <= '9') ++p;
+    spec.width = ReadDigits(&p, spec.width);
     if (*p == '.') {
       ++p;
+      spec.precision = 0;
       if (*p == '*') {
-        stars[nstars++] = va_arg(args, int);
+        spec.precision = va_arg(args, int);
         ++p;
       }
-      while (*p >= '0' && *p <= '9') ++p;
+      spec.precision = ReadDigits(&p, spec.precision);
     }
     std::string len;
     while (*p == 'h' || *p == 'l' || *p == 'z' || *p == 'j' || *p == 't' || *p == 'L') len += *p++;
     const char conv = *p;
     if (conv == '\0') break;
     ++p;
-    const std::string spec(start, static_cast<std::size_t>(p - start));
     char b[512];
     b[0] = '\0';
-    auto put = [&](auto v) {
-      if (nstars == 2) std::snprintf(b, sizeof b, spec.c_str(), stars[0], stars[1], v);
-      else if (nstars == 1) std::snprintf(b, sizeof b, spec.c_str(), stars[0], v);
-      else std::snprintf(b, sizeof b, spec.c_str(), v);
-    };
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wformat-nonliteral"
-#pragma GCC diagnostic ignored "-Wformat-security"
-#endif
     switch (conv) {
       case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
         const double v = len == "L" ? static_cast<double>(va_arg(args, long double)) : va_arg(args, double);
@@ -131,31 +136,36 @@ int VsnprintfFinite(char* out, std::size_t size, const char* fmt, std::va_list a
           continue;
         }
         if (len == "L") std::snprintf(b, sizeof b, "%g", v);
-        else put(v);
+        else base::FormatFloating(b, sizeof b, spec, conv, v);
         break;
       }
-      case 's': put(va_arg(args, const char*)); break;
-      case 'c': put(va_arg(args, int)); break;
-      case 'p': put(va_arg(args, void*)); break;
-      case 'd': case 'i':
-        if (len == "ll") put(va_arg(args, long long));
-        else if (len == "l") put(va_arg(args, long));
-        else if (len == "z" || len == "t") put(va_arg(args, std::ptrdiff_t));
-        else if (len == "j") put(va_arg(args, std::intmax_t));
-        else put(va_arg(args, int));
+      case 's': base::FormatString(b, sizeof b, spec, va_arg(args, const char*)); break;
+      case 'c': base::FormatCharacter(b, sizeof b, spec, va_arg(args, int)); break;
+      case 'p': base::FormatPointer(b, sizeof b, spec, va_arg(args, void*)); break;
+      case 'd': case 'i': {
+        long long v = 0;
+        if (len == "ll") v = va_arg(args, long long);
+        else if (len == "l") v = va_arg(args, long);
+        else if (len == "z" || len == "t") v = va_arg(args, std::ptrdiff_t);
+        else if (len == "j") v = va_arg(args, std::intmax_t);
+        else v = va_arg(args, int);
+        base::FormatSigned(b, sizeof b, spec, v);
         break;
-      case 'u': case 'o': case 'x': case 'X':
-        if (len == "ll") put(va_arg(args, unsigned long long));
-        else if (len == "l") put(va_arg(args, unsigned long));
-        else if (len == "z" || len == "t") put(va_arg(args, std::size_t));
-        else if (len == "j") put(va_arg(args, std::uintmax_t));
-        else put(va_arg(args, unsigned));
+      }
+      case 'u': case 'o': case 'x': case 'X': {
+        unsigned long long v = 0;
+        if (len == "ll") v = va_arg(args, unsigned long long);
+        else if (len == "l") v = va_arg(args, unsigned long);
+        else if (len == "z" || len == "t") v = va_arg(args, std::size_t);
+        else if (len == "j") v = va_arg(args, std::uintmax_t);
+        else v = va_arg(args, unsigned);
+        base::FormatUnsigned(b, sizeof b, spec, conv, v);
         break;
-      default: r += spec; break;  // not a conversion the tool uses: as written
+      }
+      default:  // not a conversion the tool uses: as written
+        r.append(start, static_cast<std::size_t>(p - start));
+        break;
     }
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
     r += b;
   }
   if (size > 0u) {

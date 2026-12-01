@@ -52,12 +52,18 @@ snd_add_test(platform_adv_test SOURCES adv_platform_test.cpp LINK sonus_platform
 snd_add_test(platform_defect_timer_test SOURCES defect_timer_test.cpp LINK sonus_platform sonus_mocks)
 
 # SIMD abstraction (dsp team): every compiled path against the scalar path.
+# Compiler flags for the AVX2 + FMA kernels of the SIMD tests.
+if(MSVC)
+  set(_snd_avx2_options /arch:AVX2)
+else()
+  set(_snd_avx2_options -mavx2 -mfma)
+endif()
 snd_add_test(platform_simd_test
   SOURCES simd_test.cpp simd_kernels_scalar.cpp simd_kernels_native.cpp
   LINK sonus_platform)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   target_sources(platform_simd_test PRIVATE simd_kernels_avx2.cpp)
-  set_source_files_properties(simd_kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  set_source_files_properties(simd_kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "${_snd_avx2_options}")
   target_compile_definitions(platform_simd_test PRIVATE SND_SIMD_TEST_HAVE_AVX2=1)
 endif()
 
@@ -67,7 +73,7 @@ snd_add_test(platform_simd_indep_test
   LINK sonus_platform)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   target_sources(platform_simd_indep_test PRIVATE simd_indep_avx2.cpp)
-  set_source_files_properties(simd_indep_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  set_source_files_properties(simd_indep_avx2.cpp PROPERTIES COMPILE_OPTIONS "${_snd_avx2_options}")
   target_compile_definitions(platform_simd_indep_test PRIVATE SND_SIMD_TEST_HAVE_AVX2=1)
 endif()
 

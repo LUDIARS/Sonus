@@ -25,7 +25,7 @@ struct GoldenHeader {
 };
 static_assert(sizeof(GoldenHeader) == 32);
 
-std::string Format(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+std::string Format(const char* fmt, ...) SND_TEST_PRINTF(1, 2);
 std::string Format(const char* fmt, ...) {
   char buf[1024];
   va_list ap;

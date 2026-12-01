@@ -1,0 +1,11 @@
+{
+  "name": "api",
+  "description": "公開 C API と構成ルート",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^api/"
+    }
+  ]
+}

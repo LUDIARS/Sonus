@@ -1,5 +1,6 @@
 // Checking, building and diffing the document (doc_build.hpp).
 #include "snd/tool/doc_build.hpp"
+#include "snd/tool/file_open.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -703,14 +704,14 @@ DocBuild BuildDocument(const ProjectDocument& doc, const DocBuildOptions& option
       const fs::path p = fs::path(options.outDir) / rel;
       fs::create_directories(p.parent_path(), ec);
       std::vector<std::uint8_t> old;
-      std::FILE* f = std::fopen(p.string().c_str(), "rb");
+      std::FILE* f = snd::tool::OpenFile(p, "rb");
       if (f != nullptr) {
         std::uint8_t buf[65536];
         for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) old.insert(old.end(), buf, buf + n);
         std::fclose(f);
         if (old == bytes) return true;
       }
-      f = std::fopen(p.string().c_str(), "wb");
+      f = snd::tool::OpenFile(p, "wb");
       if (f == nullptr) return false;
       const bool ok = bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
       return std::fclose(f) == 0 && ok;

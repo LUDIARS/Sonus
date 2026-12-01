@@ -20,7 +20,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -110,8 +112,10 @@ struct Sandbox {
   }
   ~Sandbox() {
     if (!base.empty()) {
-      const std::string cmd = "rm -rf '" + base + "'";
-      if (std::system(cmd.c_str()) != 0) std::fprintf(stderr, "cleanup failed\n");
+      // remove_all deletes links themselves, never their targets (as rm -rf did).
+      std::error_code ec;
+      std::filesystem::remove_all(base, ec);
+      if (ec) std::fprintf(stderr, "cleanup failed\n");
     }
   }
   void Link(const std::string& target, const std::string& name) const {

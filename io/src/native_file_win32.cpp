@@ -202,7 +202,7 @@ NativeFile NativeRoot::OpenBeneath(const char* rel, std::uint64_t* size) noexcep
                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return kNoNativeFile;
   BY_HANDLE_FILE_INFORMATION info;
-  LARGE_INTEGER bytes;
+  LARGE_INTEGER bytes{};
   bool ok = GetFileType(h) == FILE_TYPE_DISK && GetFileInformationByHandle(h, &info) != 0 &&
             (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u && GetFileSizeEx(h, &bytes) != 0 &&
             bytes.QuadPart >= 0;

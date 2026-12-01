@@ -11,7 +11,9 @@
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "io_test_util.hpp"
@@ -52,8 +54,10 @@ struct Sandbox {
   }
   ~Sandbox() {
     if (!base.empty()) {
-      const std::string cmd = "rm -rf '" + base + "'";
-      if (std::system(cmd.c_str()) != 0) std::fprintf(stderr, "cleanup failed\n");
+      // remove_all deletes links themselves, never their targets (as rm -rf did).
+      std::error_code ec;
+      std::filesystem::remove_all(base, ec);
+      if (ec) std::fprintf(stderr, "cleanup failed\n");
     }
   }
   static void Write(const std::string& path, const std::vector<std::uint8_t>& data) {

@@ -1148,9 +1148,10 @@ void Destroy(snd_phys* p) noexcept {
 inline std::int64_t Cell(float pos, float grid) noexcept {
   const float q = pos / grid;  // in float: k * grid is cell k (physics.h)
   const double f = std::floor(static_cast<double>(q));
-  constexpr double kLim = 4.0e18;
-  if (!(f > -kLim)) return static_cast<std::int64_t>(-kLim);
-  if (!(f < kLim)) return static_cast<std::int64_t>(kLim);
+  constexpr std::int64_t kLimCell = 4000000000000000000;  // 4.0e18, exact in double and int64
+  constexpr double kLim = static_cast<double>(kLimCell);
+  if (!(f > -kLim)) return -kLimCell;
+  if (!(f < kLim)) return kLimCell;
   return static_cast<std::int64_t>(f);
 }
 

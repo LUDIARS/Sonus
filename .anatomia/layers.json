@@ -1,0 +1,481 @@
+{
+  "$comment": "One `<dir>/*` glob per tracked directory; the layer follows the module (spec/domains).",
+  "layers": [
+    {
+      "glob": "api/*",
+      "layer": "application"
+    },
+    {
+      "glob": "api/compose/*",
+      "layer": "application"
+    },
+    {
+      "glob": "api/include/snd/api/*",
+      "layer": "application"
+    },
+    {
+      "glob": "api/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "api/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "bank/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "bank/include/snd/bank/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "bank/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "bank/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "base/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "base/include/snd/base/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "base/src/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "base/test/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "buildtool/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/include/snd/buildtool/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/src/detail/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/assets/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/banks/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/buses/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/categories/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/events/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/groups/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/mix/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/music/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/parameters/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/physics/*",
+      "layer": "application"
+    },
+    {
+      "glob": "buildtool/test/data/sample/snapshots/*",
+      "layer": "application"
+    },
+    {
+      "glob": "cmake/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "codec/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "codec/include/snd/codec/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "codec/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "codec/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "codec/test/golden/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "contract/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "contract/internal/include/snd/format/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "contract/internal/include/snd/internal/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "contract/public/include/snd/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "contract/public/include/snd/ext/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "contract/test/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "core/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "core/include/snd/core/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "core/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "core/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "dsp/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "dsp/include/snd/dsp/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "dsp/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "dsp/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "dsp/test/golden/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "io/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "io/include/snd/io/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "io/src/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "io/test/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "jobs/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "jobs/include/snd/jobs/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "jobs/src/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "jobs/test/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "livelink/*",
+      "layer": "application"
+    },
+    {
+      "glob": "livelink/include/snd/livelink/*",
+      "layer": "application"
+    },
+    {
+      "glob": "livelink/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "livelink/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "music/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "music/include/snd/music/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "music/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "music/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "physics/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "physics/include/snd/physics/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "physics/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "physics/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "platform/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/include/snd/platform/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/src/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/src/apple/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/src/common/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/src/linux/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/src/windows/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "platform/test/*",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "source/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "source/include/snd/source/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "source/src/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "source/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "tests/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/embed/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/embed/host/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/framework/include/snd/test/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/framework/src/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/integration/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/integration/golden/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/mocks/include/snd/mocks/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/mocks/src/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/selftest/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/selftest/golden/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/celt/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/celt/arm/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/celt/x86/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/include/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/silk/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/silk/arm/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/silk/float/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/silk/float/x86/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/silk/x86/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "third_party/opus/src/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tool/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/app/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "tool/include/snd/tool/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/preview/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/preview/cli/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/preview/include/snd/tool/preview/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/preview/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/ui/include/snd/tool/ui/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "tool/ui/src/*",
+      "layer": "presentation"
+    }
+  ],
+  "mergeCouplingThreshold": 1,
+  "order": [
+    "shared",
+    "infrastructure",
+    "domain-logic",
+    "application",
+    "presentation"
+  ]
+}

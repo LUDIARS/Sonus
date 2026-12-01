@@ -379,7 +379,6 @@ class LiveSync {
   bool sessionLive_ = false;   // a session is up and the reconcile ran
   bool banksAsked_ = false;
   std::uint32_t banksSeq_ = 0;
-  std::uint32_t connects_ = 0;
   bool refused_ = false;
   bool decided_ = false;       // the user answered this mismatch
   std::uint16_t peerMinor_ = 0;

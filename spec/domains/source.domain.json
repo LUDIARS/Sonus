@@ -1,0 +1,11 @@
+{
+  "name": "source",
+  "description": "ソース: サンプル、ストリーム、合成 (オシレータ / ノイズ / グラニュラ / パッチ)",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^source/"
+    }
+  ]
+}

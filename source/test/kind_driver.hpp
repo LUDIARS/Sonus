@@ -7,6 +7,7 @@
 #ifndef SND_SOURCE_TEST_KIND_DRIVER_HPP
 #define SND_SOURCE_TEST_KIND_DRIVER_HPP
 
+#include "snd/test/aligned_alloc.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -50,7 +51,7 @@ class KindDriver {
     alloc_ = o.allocator != nullptr ? o.allocator : &snd::base::DefaultAllocator();
     // Bank.
     bankBytes_ = b.bank.size();
-    bank_.reset(static_cast<std::uint8_t*>(std::aligned_alloc(64, (bankBytes_ + 127) / 64 * 64)));
+    bank_.reset(static_cast<std::uint8_t*>(snd::test::AlignedAlloc64((bankBytes_ + 127) / 64 * 64)));
     std::memcpy(bank_.get(), b.bank.data(), bankBytes_);
     bk::ParseOptions po;
     po.platform = bfmt::kPlatformAny;
@@ -112,7 +113,7 @@ class KindDriver {
       snd::source::ISourceKind* kind = runtime.Kinds().kinds[static_cast<std::size_t>(k)];
       if (!ok_ || kind == nullptr) continue;
       const std::size_t bytes = kind->PoolBytes(lim_);
-      pools_.emplace_back(static_cast<std::uint8_t*>(std::aligned_alloc(64, (bytes + 127) / 64 * 64)), &std::free);
+      pools_.emplace_back(static_cast<std::uint8_t*>(snd::test::AlignedAlloc64((bytes + 127) / 64 * 64)), &snd::test::AlignedFree);
       ok_ = kind->Init(pools_.back().get(), bytes, lim_, services_);
       if (ok_) inited_.push_back(kind);
     }
@@ -322,7 +323,7 @@ class KindDriver {
   Opt opt_;
   snd::IAllocator* alloc_ = nullptr;
   bool ok_ = true;
-  std::unique_ptr<std::uint8_t, void (*)(void*)> bank_{nullptr, &std::free};
+  std::unique_ptr<std::uint8_t, void (*)(void*)> bank_{nullptr, &snd::test::AlignedFree};
   std::size_t bankBytes_ = 0;
   bk::BankView view_;
   std::vector<snd::source::SourceAsset> assets_;

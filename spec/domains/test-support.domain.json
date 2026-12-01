@@ -1,0 +1,11 @@
+{
+  "name": "test-support",
+  "description": "テスト基盤: テスト枠組み、モック、統合テスト、組み込みテスト",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^tests/"
+    }
+  ]
+}

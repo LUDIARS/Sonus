@@ -16,16 +16,30 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include "source_harness.hpp"
 
 using namespace srctest;
 
 namespace {
 bool ProcessCpuNs(std::uint64_t* ns) {
+#if defined(_WIN32)
+  FILETIME created, exited, kernel, user;
+  if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) return false;
+  const auto ticks = [](const FILETIME& t) {
+    return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+  };
+  *ns = (ticks(kernel) + ticks(user)) * 100ull;  // 100 ns units
+  return true;
+#else
   timespec ts{};
   if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return false;
   *ns = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(ts.tv_nsec);
   return true;
+#endif
 }
 // Percent of the block: process CPU time per RenderBlock (as the load tests measure it).
 double CpuPercent(std::uint32_t channels, std::uint32_t rate, int voices, bool spinner) {

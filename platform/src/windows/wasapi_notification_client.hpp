@@ -15,7 +15,7 @@ namespace snd::platform::detail::wasapi {
 class NotificationClient final : public IMMNotificationClient {
  public:
   NotificationClient() noexcept = default;
-  virtual ~NotificationClient() = default;
+  ~NotificationClient() = default;  // final class: not virtual (IMMNotificationClient has no virtual destructor)
   NotificationClient(const NotificationClient&) = delete;
   NotificationClient& operator=(const NotificationClient&) = delete;
 

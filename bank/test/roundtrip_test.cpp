@@ -2,6 +2,7 @@
 // the bank module validates and reads every bank, and BankManager loads them
 // through the memory file system (dependencies, language switch).
 // buildtool must not depend on bank, so this check lives on the bank side.
+#include "snd/test/aligned_alloc.hpp"
 #include <cstring>
 #include <string>
 #include <vector>
@@ -54,14 +55,14 @@ struct Loaded {
   snd_result result = SND_ERR_IO;
   ParseError err;
   explicit Loaded(const fs::path& p) : bytes(sample::ReadFile(p)) {
-    void* m = nullptr;
-    if (posix_memalign(&m, 64, bytes.empty() ? 1 : bytes.size()) != 0) return;
+    void* m = snd::test::AlignedAlloc(bytes.size(), 64);
+    if (m == nullptr) return;
     mem = static_cast<std::uint8_t*>(m);
     std::memcpy(mem, bytes.data(), bytes.size());
     result = ParseBank(mem, bytes.size(), ParseOptions{}, &view, &err);
     if (result != SND_OK) snd::test::Note("%s: %s", p.string().c_str(), err.message);
   }
-  ~Loaded() { std::free(mem); }
+  ~Loaded() { snd::test::AlignedFree(mem); }
 };
 
 }  // namespace

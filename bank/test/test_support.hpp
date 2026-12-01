@@ -2,6 +2,7 @@
 #ifndef SND_BANK_TEST_SUPPORT_HPP
 #define SND_BANK_TEST_SUPPORT_HPP
 
+#include "snd/test/aligned_alloc.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -18,9 +19,8 @@ class CountingAllocator final : public snd::IAllocator {
   void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag) override {
     std::lock_guard<std::mutex> lock(m_);
     if (failAt_ >= 0 && calls_++ == failAt_) return nullptr;
-    void* p = nullptr;
-    if (align < sizeof(void*)) align = sizeof(void*);
-    if (posix_memalign(&p, align, bytes) != 0) return nullptr;
+    void* p = snd::test::AlignedAlloc(bytes, align);
+    if (p == nullptr) return nullptr;
     live_.insert(p);
     ++total_;
     return p;
@@ -29,7 +29,7 @@ class CountingAllocator final : public snd::IAllocator {
     if (p == nullptr) return;
     std::lock_guard<std::mutex> lock(m_);
     if (live_.erase(p) == 0) ++badFrees_;
-    std::free(p);
+    snd::test::AlignedFree(p);
   }
   std::size_t Live() const {
     std::lock_guard<std::mutex> lock(m_);

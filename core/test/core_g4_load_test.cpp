@@ -7,6 +7,10 @@
 #include <ctime>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include "harness.hpp"
 
 using namespace coretest;
@@ -14,10 +18,20 @@ using snd::HashId;
 
 namespace {
 [[maybe_unused]] bool ProcessCpuNs(std::uint64_t* ns) {
+#if defined(_WIN32)
+  FILETIME created, exited, kernel, user;
+  if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) return false;
+  const auto ticks = [](const FILETIME& t) {
+    return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+  };
+  *ns = (ticks(kernel) + ticks(user)) * 100ull;  // 100 ns units
+  return true;
+#else
   timespec ts{};
   if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return false;
   *ns = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(ts.tv_nsec);
   return true;
+#endif
 }
 
 snd_config LoadConfig(std::uint32_t workers) {

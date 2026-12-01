@@ -6,6 +6,11 @@
 #include <cpuid.h>
 #include <xmmintrin.h>
 #define SND_PLATFORM_X86 1
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <immintrin.h>
+#include <intrin.h>
+#define SND_PLATFORM_X86 1
+#define SND_PLATFORM_X86_MSVC 1
 #elif defined(__aarch64__)
 #define SND_PLATFORM_ARM64 1
 #endif
@@ -14,7 +19,31 @@ namespace snd::platform {
 
 namespace {
 
-#if defined(SND_PLATFORM_X86)
+#if defined(SND_PLATFORM_X86_MSVC)
+std::uint64_t ReadXcr0() noexcept { return _xgetbv(0); }
+// <cpuid.h> equivalents. Bit positions are those of the Intel SDM (cpuid.h names).
+unsigned CpuidMax() noexcept {
+  int r[4];
+  __cpuid(r, 0);
+  return static_cast<unsigned>(r[0]);
+}
+bool Cpuid(unsigned leaf, unsigned sub, unsigned* a, unsigned* b, unsigned* c, unsigned* d) noexcept {
+  int r[4];
+  __cpuidex(r, static_cast<int>(leaf), static_cast<int>(sub));
+  *a = static_cast<unsigned>(r[0]);
+  *b = static_cast<unsigned>(r[1]);
+  *c = static_cast<unsigned>(r[2]);
+  *d = static_cast<unsigned>(r[3]);
+  return true;
+}
+constexpr unsigned bit_SSE2 = 1u << 26, bit_SSE3 = 1u << 0, bit_SSSE3 = 1u << 9, bit_SSE4_1 = 1u << 19,
+                   bit_SSE4_2 = 1u << 20, bit_OSXSAVE = 1u << 27, bit_AVX = 1u << 28, bit_FMA = 1u << 12,
+                   bit_F16C = 1u << 29, bit_AVX2 = 1u << 5, bit_AVX512F = 1u << 16;
+#elif defined(SND_PLATFORM_X86)
+unsigned CpuidMax() noexcept { return __get_cpuid_max(0, nullptr); }
+bool Cpuid(unsigned leaf, unsigned sub, unsigned* a, unsigned* b, unsigned* c, unsigned* d) noexcept {
+  return __get_cpuid_count(leaf, sub, a, b, c, d) != 0;
+}
 std::uint64_t ReadXcr0() noexcept {
   std::uint32_t lo = 0, hi = 0;
   __asm__ __volatile__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
@@ -27,8 +56,8 @@ CpuFeatures Detect() noexcept {
   f.logicalCores = HardwareConcurrency();
 #if defined(SND_PLATFORM_X86)
   unsigned a = 0, b = 0, c = 0, d = 0;
-  const unsigned maxLeaf = __get_cpuid_max(0, nullptr);
-  if (maxLeaf >= 1u && __get_cpuid(1, &a, &b, &c, &d)) {
+  const unsigned maxLeaf = CpuidMax();
+  if (maxLeaf >= 1u && Cpuid(1, 0, &a, &b, &c, &d)) {
     f.sse2 = (d & bit_SSE2) != 0u;
     f.sse3 = (c & bit_SSE3) != 0u;
     f.ssse3 = (c & bit_SSSE3) != 0u;
@@ -41,7 +70,7 @@ CpuFeatures Detect() noexcept {
     f.avx = ymm && (c & bit_AVX) != 0u;
     f.fma = f.avx && (c & bit_FMA) != 0u;
     f.f16c = f.avx && (c & bit_F16C) != 0u;
-    if (maxLeaf >= 7u && __get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+    if (maxLeaf >= 7u && Cpuid(7, 0, &a, &b, &c, &d)) {
       f.avx2 = f.avx && (b & bit_AVX2) != 0u;
       f.avx512f = zmm && (b & bit_AVX512F) != 0u;
     }

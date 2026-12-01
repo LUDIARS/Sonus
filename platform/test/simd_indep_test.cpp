@@ -21,6 +21,15 @@
 #include "simd_indep_kernels.hpp"
 #include "snd/test/test.hpp"
 
+#if defined(SND_SIMD_TEST_HAVE_AVX2)
+#include "snd/platform/cpu.hpp"
+// AVX2 + FMA usable on this CPU and OS (cpuid + XCR0; portable across compilers).
+static bool CpuHasAvx2Fma() noexcept {
+  const auto& f = snd::platform::GetCpuFeatures();
+  return f.avx2 && f.fma;
+}
+#endif
+
 using namespace simdindep;
 
 namespace {
@@ -306,7 +315,7 @@ std::unique_ptr<All> RunAll() {
   RunScalar(a->in, &a->scalar);
   RunNative(a->in, &a->native);
 #if defined(SND_SIMD_TEST_HAVE_AVX2)
-  if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+  if (CpuHasAvx2Fma()) {
     RunAvx2(a->in, &a->avx2);
     a->haveAvx2 = true;
   }

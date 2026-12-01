@@ -1,4 +1,5 @@
 // Public API types: C/C++ layout identity, config defaults, conversions.
+#include "snd/test/aligned_alloc.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -117,11 +118,11 @@ struct CountingAllocator final : snd::IAllocator {
   int allocs = 0, frees = 0;
   void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag) override {
     ++allocs;
-    return std::aligned_alloc(align, (bytes + align - 1) / align * align);
+    return snd::test::AlignedAlloc(bytes, align);
   }
   void Free(void* p, snd::MemTag) override {
     ++frees;
-    std::free(p);
+    snd::test::AlignedFree(p);
   }
 };
 }  // namespace

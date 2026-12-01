@@ -9,6 +9,7 @@
 //   out_c = dry * in_c + Reflections * ER_c + Reverb * late_c
 // Output levels are not calibrated against a reference implementation
 // ("近似", design 7).
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -50,7 +51,7 @@ inline std::uint32_t Next(std::uint32_t w, std::uint32_t size) noexcept {
 }
 
 float Hadamard(std::uint32_t r, std::uint32_t c) noexcept {
-  return (__builtin_popcount(r & c) & 1) ? -1.0f : 1.0f;
+  return (std::popcount(r & c) & 1) ? -1.0f : 1.0f;
 }
 
 // One-pole lowpass coefficient a (y += (1-a)(x-y)) with magnitude m at w.

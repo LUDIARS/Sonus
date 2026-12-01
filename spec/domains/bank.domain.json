@@ -1,0 +1,11 @@
+{
+  "name": "bank",
+  "description": "バンク: 形式の検査、読み込み、バンク管理",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^bank/"
+    }
+  ]
+}

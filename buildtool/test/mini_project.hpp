@@ -12,7 +12,18 @@
 #include <string>
 #include <vector>
 
+// sonus: posix-includes-guarded (the POSIX header below is not used on Windows)
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#ifndef SND_TEST_GETPID
+#define SND_TEST_GETPID ::_getpid
+#endif
+#else
 #include <unistd.h>
+#ifndef SND_TEST_GETPID
+#define SND_TEST_GETPID ::getpid
+#endif
+#endif
 
 #include "snd/buildtool/build.hpp"
 #include "snd/buildtool/wav.hpp"
@@ -56,7 +67,7 @@ class Project {
  public:
   explicit Project(const std::string& name) {
     std::error_code ec;
-    root_ = fs::temp_directory_path(ec) / ("sonus-it-" + name + "-" + std::to_string(::getpid()));
+    root_ = fs::temp_directory_path(ec) / ("sonus-it-" + name + "-" + std::to_string(SND_TEST_GETPID()));
     fs::remove_all(root_, ec);
     fs::create_directories(dir(), ec);
   }

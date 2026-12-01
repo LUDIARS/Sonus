@@ -153,7 +153,7 @@ SND_TEST(LivelinkWire, ValidatorsRejectBadEnumsAndFloats) {
   a.flags = 4;
   SND_CHECK_EQ(ll::CheckAudition(a), SND_ERR_INVALID_ARGUMENT);
   a.flags = ll::kAuditionAtPosition;
-  a.position[1] = 1.0f / 0.0f;
+  a.position[1] = std::numeric_limits<float>::infinity();
   SND_CHECK_EQ(ll::CheckAudition(a), SND_ERR_INVALID_ARGUMENT);
   SND_CHECK_EQ(ll::CheckOverrideParam(ll::OverrideParam{1, 2, 0.0f, 0}), SND_ERR_INVALID_ARGUMENT);
   SND_CHECK_EQ(ll::CheckOverrideParam(ll::OverrideParam{1, 1, 0.5f, 0}), SND_OK);

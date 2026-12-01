@@ -23,6 +23,8 @@ snd_add_test(buildtool_reserved_id_test
 snd_add_test(buildtool_json_wav_edge_test
   SOURCES json_wav_edge_test.cpp
   LINK sonus_buildtool sonus_mocks)
+# tests/posix: helpers only POSIX-only tests use (spawn_process.hpp, posix_spawn).
+target_include_directories(buildtool_json_wav_edge_test PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
 
 # Build edge cases: generated header compiled with the real compiler, real ID
 # collisions, references / cycles, transition warnings, determinism, cache,
@@ -30,6 +32,7 @@ snd_add_test(buildtool_json_wav_edge_test
 snd_add_test(buildtool_build_edge_test
   SOURCES build_edge_test.cpp
   LINK sonus_buildtool sonus_mocks)
+target_include_directories(buildtool_build_edge_test PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
 target_compile_definitions(buildtool_build_edge_test PRIVATE
   SND_TEST_CXX="${CMAKE_CXX_COMPILER}"
   SND_TEST_PUBLIC_INCLUDE="${PROJECT_SOURCE_DIR}/contract/public/include"
@@ -55,6 +58,7 @@ snd_add_test(buildtool_indep_s7_defects_test
 set_tests_properties(buildtool_indep_s7_defects_test PROPERTIES DISABLED TRUE)  # run per defect below
 foreach(_d Defect_ReadPatchChunkAcceptsOutOfRangeIndices)
   add_test(NAME buildtool_indep_s7_${_d} COMMAND buildtool_indep_s7_defects_test --filter ${_d})
+  snd_tests_follow_posix_stub(buildtool_indep_s7_defects_test RUNS buildtool_indep_s7_${_d})
 endforeach()
 
 # Re-check after D-180c: mutation fuzz of XPCH (consistency of what the reader accepts).

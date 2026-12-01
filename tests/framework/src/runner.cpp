@@ -17,7 +17,7 @@ bool gCurrentFailed = false;
 ExpectFailureScope* gExpect = nullptr;
 bool gUpdateGolden = false;
 
-void PrintLine(FILE* f, const char* fmt, ...) noexcept __attribute__((format(printf, 2, 3)));
+void PrintLine(FILE* f, const char* fmt, ...) noexcept SND_TEST_PRINTF(2, 3);
 void PrintLine(FILE* f, const char* fmt, ...) noexcept {
   // The framework may report from inside an RT scope; its own IO is not a violation.
   snd::rt::SuspendScope suspend;

@@ -17,8 +17,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -279,7 +281,8 @@ SND_TEST(IndepHostFix, FifoIsNeverOpenedForReading) {
                   sawReader.load());
   }
   fs.Shutdown();
-  const std::string cmd = "rm -rf '" + base + "'";
-  if (std::system(cmd.c_str()) != 0) std::fprintf(stderr, "cleanup failed\n");
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+  if (ec) std::fprintf(stderr, "cleanup failed\n");
 }
 #endif

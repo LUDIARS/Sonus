@@ -17,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "windows/high_res_timer.hpp"
 #else
 #include <pthread.h>
 #include <sched.h>
@@ -38,8 +40,16 @@ std::uint64_t MonotonicNanoseconds() noexcept {
                                         std::chrono::steady_clock::now().time_since_epoch())
                                         .count());
 }
+// The 50 to 100 us polls of the IO scheduler and the workers need finer sleeps than
+// Sleep() / sleep_for give (one scheduler tick): windows/high_res_timer.hpp.
 void SleepFor(std::uint64_t ns) noexcept {
   SND_RT_NOTE(Blocking);
+  if (ns == 0u) {
+    SwitchToThread();
+    return;
+  }
+  const HANDLE timer = windows::ArmThreadTimer(ns);
+  if (timer != nullptr && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0) return;
   std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 }
 void SleepUntil(std::uint64_t deadlineNs) noexcept {

@@ -1,0 +1,14 @@
+{
+  "name": "specification",
+  "description": "仕様と記録: 設計書、契約の決定、受け入れ記録、引き継ぎ、README",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^spec/"
+    },
+    {
+      "pathPattern": "^README.md$"
+    }
+  ]
+}

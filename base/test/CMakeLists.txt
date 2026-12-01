@@ -14,8 +14,11 @@ snd_add_header_checks(base_header_check
     snd/base/base_module.hpp snd/base/chain.hpp snd/base/handle.hpp snd/base/hash.hpp
     snd/base/log.hpp snd/base/mpmc.hpp snd/base/mutex.hpp snd/base/notify.hpp
     snd/base/pool.hpp snd/base/sparse_set.hpp snd/base/spsc.hpp
-    snd/base/crc32c.hpp snd/base/endian.hpp
+    snd/base/crc32c.hpp snd/base/endian.hpp snd/base/format_conversion.hpp
   LINK sonus_base)
+
+# One printf conversion with run-time flags (FormatLogEntry, the tool's SnprintfFinite).
+snd_add_test(base_format_conversion_test SOURCES format_conversion_test.cpp LINK sonus_base)
 
 # --- Independent (adversarial) tests: expected to pass --------------------------------
 snd_add_test(base_adv_queue_test SOURCES adv_queue_test.cpp LINK sonus_base sonus_mocks)

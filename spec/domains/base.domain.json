@@ -1,0 +1,11 @@
+{
+  "name": "base",
+  "description": "基盤: アロケータ、アトミック、通知、ログ、SPSC など全モジュールが使う部品 (設計書 12.1)",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^base/"
+    }
+  ]
+}

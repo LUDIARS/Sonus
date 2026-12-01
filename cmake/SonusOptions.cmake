@@ -4,16 +4,39 @@
 # sanitizers and the RT-check definition. Applied by snd_add_module(),
 # snd_add_test() and the contract checks.
 
-set(SND_C_WARNINGS   -Wall -Wextra -Wpedantic)
-set(SND_CXX_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
-                     -Wcast-align -Woverloaded-virtual)
-if(SND_WERROR)
-  list(APPEND SND_C_WARNINGS -Werror)
-  list(APPEND SND_CXX_WARNINGS -Werror)
+if(MSVC)
+  # cl and clang-cl. /utf-8: sources are UTF-8. /permissive-: standard conformance.
+  # /Zc:__cplusplus /Zc:preprocessor: standard __cplusplus value and preprocessor.
+  # /wd4324: padding from alignas is intended (cache-line separation).
+  set(SND_C_WARNINGS   /W4 /utf-8 /wd4324)
+  set(SND_CXX_WARNINGS /W4 /utf-8 /wd4324 /permissive- /Zc:__cplusplus)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # cl only: clang-cl already has a conforming preprocessor and rejects the flag.
+    list(APPEND SND_CXX_WARNINGS /Zc:preprocessor)
+  endif()
+  if(SND_WERROR)
+    list(APPEND SND_C_WARNINGS /WX)
+    list(APPEND SND_CXX_WARNINGS /WX)
+  endif()
+else()
+  set(SND_C_WARNINGS   -Wall -Wextra -Wpedantic)
+  set(SND_CXX_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
+                       -Wcast-align -Woverloaded-virtual)
+  if(SND_WERROR)
+    list(APPEND SND_C_WARNINGS -Werror)
+    list(APPEND SND_CXX_WARNINGS -Werror)
+  endif()
 endif()
 
 set(SND_SANITIZE_FLAGS "")
-if(SND_SANITIZE)
+if(SND_SANITIZE AND MSVC)
+  # MSVC has AddressSanitizer only (no UBSan / TSan).
+  if(NOT SND_SANITIZE STREQUAL "address")
+    message(FATAL_ERROR "SND_SANITIZE='${SND_SANITIZE}': MSVC supports only 'address'")
+  endif()
+  set(SND_SANITIZE_FLAGS /fsanitize=address)
+  add_compile_definitions(SND_SANITIZER_ACTIVE=1)
+elseif(SND_SANITIZE)
   set(SND_SANITIZE_FLAGS "-fsanitize=${SND_SANITIZE}" -fno-omit-frame-pointer)
   if(SND_SANITIZE MATCHES "undefined")
     # vptr checks need RTTI; the library is built without it.
@@ -39,13 +62,28 @@ endif()
 function(snd_apply_options target)
   # Determinism (design.md 2.5): no implicit FMA contraction by the compiler.
   # Explicit FMA intrinsics (snd/platform/simd.hpp AVX2+FMA / NEON) are unaffected.
-  target_compile_options(${target} PRIVATE -ffp-contract=off)
+  if(MSVC)
+    # /fp:precise does not contract into FMA unless /fp:contract is given.
+    target_compile_options(${target} PRIVATE /fp:precise)
+    # The CRT's *_s suggestions and min/max macros from <windows.h> are not used.
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  else()
+    target_compile_options(${target} PRIVATE -ffp-contract=off)
+  endif()
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:C>:${SND_C_WARNINGS}>
     $<$<COMPILE_LANGUAGE:CXX>:${SND_CXX_WARNINGS}>
     ${SND_SANITIZE_FLAGS})
   if(SND_NO_EXCEPTIONS)
-    target_compile_options(${target} PRIVATE
-      $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+    if(MSVC)
+      # RTTI off. The exception model is left to the build (CMAKE_CXX_FLAGS has /EHsc):
+      # overriding it per target makes cl print D9025, which cannot be silenced, and a
+      # different _HAS_EXCEPTIONS than the parent breaks the STL's ODR. Sonus code
+      # has no throw / try; the GCC and Clang builds (-fno-exceptions) enforce that.
+      target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR->)
+    else()
+      target_compile_options(${target} PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+    endif()
   endif()
 endfunction()

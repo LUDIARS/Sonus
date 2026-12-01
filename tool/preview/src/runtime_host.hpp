@@ -79,7 +79,7 @@ class RuntimeHost {
   HostOutput output() const { return output_; }
   const snd_config& config() const { return config_; }
 
-  core::System* system() { return sys_; }
+  core::System* core_system() { return sys_; }
   livelink::LiveRuntime* live() { return live_; }
   livelink::Server* server() { return server_; }
   music::MusicSystem& music() { return music_; }

@@ -6,6 +6,7 @@
 
 #include "fixture_writer.hpp"
 #include "snd/bank/bank_manager.hpp"
+#include "snd/bank/validate.hpp"
 #include "snd/id.hpp"
 #include "snd/mocks/deterministic_job_system.hpp"
 #include "snd/mocks/memory_file_system.hpp"
@@ -140,6 +141,7 @@ SND_TEST(BankManager, IoLatencyAndChunkedReads) {
 
 SND_TEST(BankManager, FailuresAreReportedAndDoNotLeak) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   const std::size_t base = env.alloc.Live();
   // Missing file.
   HandleRef h = env.m->RequestLoad("missing.sndb");
@@ -166,9 +168,9 @@ SND_TEST(BankManager, FailuresAreReportedAndDoNotLeak) {
   env.Settle(2);
   SND_CHECK_EQ(env.m->Result(c), SND_ERR_CORRUPT);
   SND_CHECK(std::strstr(env.m->FailureReason(c), "checksum") != nullptr);
-  // Platform mismatch.
+  // Platform mismatch: a bank for another platform than the one running the test.
   fixture::Bank w = SimpleBank("Win");
-  w.platform = bf::kPlatformWindows;
+  w.platform = RuntimePlatform() == bf::kPlatformWindows ? bf::kPlatformLinux : bf::kPlatformWindows;
   env.fs.AddFile("win.sndb", w.Build());
   HandleRef wh = env.m->RequestLoad("win.sndb");
   env.Settle(2);
@@ -233,6 +235,7 @@ SND_TEST(BankManager, AllocationFailuresNeverLeak) {
 
 SND_TEST(BankManager, Dependencies) {
   Env env(snd::mock::JobMode::Manual);
+  SND_REQUIRE(env.m != nullptr);
   fixture::Bank base = SimpleBank("Base", 0xAAAA);
   fixture::Bank level = SimpleBank("Level", 0xBBBB);
   level.deps.push_back(bf::Dependency{HashId("Base"), 0, 0xAAAA});
@@ -290,6 +293,7 @@ SND_TEST(BankManager, Dependencies) {
 
 SND_TEST(BankManager, DependencyCycleFails) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   fixture::Bank a = SimpleBank("CycA", 1);
   fixture::Bank b = SimpleBank("CycB", 2);
   a.deps.push_back(bf::Dependency{HashId("CycB"), 0, 2});
@@ -305,6 +309,7 @@ SND_TEST(BankManager, DependencyCycleFails) {
 
 SND_TEST(BankManager, SlotsAndCancellation) {
   Env env(snd::mock::JobMode::Manual, 2);
+  SND_REQUIRE(env.m != nullptr);
   env.fs.AddFile("a.sndb", SimpleBank("a").Build());
   env.fs.AddFile("b.sndb", SimpleBank("b").Build());
   env.fs.AddFile("c.sndb", SimpleBank("c").Build());
@@ -377,12 +382,14 @@ SND_TEST(BankManager, DspPoolHookRejects) {
 
 SND_TEST(BankManager, LanguageSwitch) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   for (const char* lang : {"ja", "en"}) {
     fixture::Bank v = SimpleBank("Voice");
     v.flags = bf::kFileLanguageBank;
     v.languageId = HashId(lang);
     env.fs.AddFile(std::string("vo/Voice.") + lang + ".sndb", v.Build());
   }
+  SND_REQUIRE(env.m != nullptr);
   const HandleRef ja = env.m->RequestLoad("vo/Voice.ja.sndb");
   env.Settle(2);
   SND_REQUIRE_EQ(env.m->State(ja), SND_BANK_STATE_LOADED);
@@ -411,6 +418,7 @@ SND_TEST(BankManager, LanguageSwitch) {
 
 SND_TEST(BankManager, DevOverlayLayer) {
   Env env(snd::mock::JobMode::Immediate, 4, true);
+  SND_REQUIRE(env.m != nullptr);
   env.fs.AddFile("dev.sndb", fixture::RichBank().Build());  // RichBank is a dev build
   const HandleRef h = env.m->RequestLoad("dev.sndb");
   env.Settle(2);
@@ -440,6 +448,7 @@ SND_TEST(BankManager, DevOverlayLayer) {
   SND_CHECK_EQ(FindWritableColumn(*pb, ch::BUSS, 99, &wc), SND_ERR_NOT_FOUND);
   // The bank image itself is untouched.
   const ByteSpan evnt = pb->view.Chunk(ch::EVNT);
+  SND_REQUIRE(pb->overlay.base != nullptr);  // a dev bank has its writable overlay
   SND_CHECK(evnt.data < pb->overlay.base || evnt.data >= pb->overlay.base + pb->overlay.bytes);
   // A release (non-dev) bank in a dev manager stays read-only.
   fixture::Bank rel = SimpleBank("Rel");
@@ -453,6 +462,7 @@ SND_TEST(BankManager, DevOverlayLayer) {
 // Decision b: the same bank (bankId + language) from a second path fails; the first stays.
 SND_TEST(BankManager, SameBankFromAnotherPathFails) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   const std::vector<std::uint8_t> bytes = SimpleBank("Dup").Build();
   env.fs.AddFile("a/Dup.sndb", bytes);
   env.fs.AddFile("b/Dup.sndb", bytes);
@@ -469,6 +479,7 @@ SND_TEST(BankManager, SameBankFromAnotherPathFails) {
 // Decision c: a retry of a failed slot resets `notified` so on_bank_loaded is delivered again.
 SND_TEST(BankManager, RetryResetsNotified) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   const HandleRef h = env.m->RequestLoad("late.sndb");
   env.Settle(2);
   SND_REQUIRE_EQ(env.m->State(h), SND_BANK_STATE_FAILED);
@@ -484,6 +495,7 @@ SND_TEST(BankManager, RetryResetsNotified) {
 // first fails for a missing dependency, so does the second, with that reason.
 SND_TEST(BankManager, SameBankTwiceWithMissingDependencyGivesTheRealReason) {
   Env env;
+  SND_REQUIRE(env.m != nullptr);
   fixture::Bank b = SimpleBank("Dep2");
   b.deps.push_back(bf::Dependency{HashId("Nowhere"), 0, 1});
   const std::vector<std::uint8_t> bytes = b.Build();

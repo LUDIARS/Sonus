@@ -1,0 +1,11 @@
+{
+  "name": "contract",
+  "description": "契約: 公開ヘッダと内部契約 (凍結。変更は CONTRACTS.md の手順)",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^contract/"
+    }
+  ]
+}

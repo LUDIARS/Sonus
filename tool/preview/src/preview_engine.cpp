@@ -67,7 +67,7 @@ PreviewEngine::~PreviewEngine() {
 }
 
 const snd_config& PreviewEngine::config() const { return host_->config(); }
-core::System* PreviewEngine::system() { return host_->system(); }
+core::System* PreviewEngine::core_system() { return host_->core_system(); }
 ll::Server* PreviewEngine::server() { return host_->server(); }
 ll::IConnector* PreviewEngine::connector() { return desc_.liveLink ? host_->connector() : nullptr; }
 
@@ -99,11 +99,11 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
   // engine holds no handle of them. LoadBankAsync of a loaded path gives its handle (a path that is
   // not loaded loads and is unloaded again: newest first, so at most the superseded files).
   for (auto it = rebuilt_.rbegin(); it != rebuilt_.rend(); ++it) {
-    const snd_bank_handle h = host_->system()->LoadBankAsync(it->c_str());
+    const snd_bank_handle h = host_->core_system()->LoadBankAsync(it->c_str());
     if (h.value == 0u) continue;
     std::string ignored;
     for (int i = 0; i < 100000; ++i) {  // until it settles (bounded by the bank timeout below)
-      const snd_bank_state st = host_->system()->GetBankState(h);
+      const snd_bank_state st = host_->core_system()->GetBankState(h);
       if (st != SND_BANK_STATE_LOADING) break;
       if (host_->output() == HostOutput::Manual) {
         host_->Step(nullptr);
@@ -111,7 +111,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
         host_->Pump();
       }
     }
-    if (host_->system()->GetBankState(h) == SND_BANK_STATE_LOADED) host_->UnloadBank(h, desc_.bankTimeoutMs);
+    if (host_->core_system()->GetBankState(h) == SND_BANK_STATE_LOADED) host_->UnloadBank(h, desc_.bankTimeoutMs);
     host_->fs().Remove(*it);
   }
   rebuilt_.clear();
@@ -168,7 +168,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
 }
 
 std::uint64_t PreviewEngine::Play(Id event, const EmitterPose* emitter) {
-  core::System* s = host_->system();
+  core::System* s = host_->core_system();
   snd_emitter_handle em{0};
   if (emitter != nullptr) {
     if (!Finite(*emitter)) {
@@ -206,7 +206,7 @@ bool PreviewEngine::MoveEmitter(std::uint64_t playback, const EmitterPose& pose)
     const snd_vec3 pos{pose.position.x, pose.position.y, pose.position.z};
     const snd_vec3 f{pose.forward.x, pose.forward.y, pose.forward.z};
     const snd_vec3 v{pose.velocity.x, pose.velocity.y, pose.velocity.z};
-    return host_->system()->SetTransform(snd_emitter_handle{p.emitter}, &pos, &f, &v) == SND_OK;
+    return host_->core_system()->SetTransform(snd_emitter_handle{p.emitter}, &pos, &f, &v) == SND_OK;
   }
   return false;
 }
@@ -219,15 +219,15 @@ bool PreviewEngine::SetListener(const ListenerPose& pose) {
   d.up = snd_vec3{pose.up.x, pose.up.y, pose.up.z};
   d.weight = 1.0f;
   d.enabled = 1;
-  return host_->system()->SetListener(0, &d) == SND_OK;
+  return host_->core_system()->SetListener(0, &d) == SND_OK;
 }
 
-bool PreviewEngine::SetParam(Id param, float value) { return host_->system()->SetParamGlobal(param, value) == SND_OK; }
+bool PreviewEngine::SetParam(Id param, float value) { return host_->core_system()->SetParamGlobal(param, value) == SND_OK; }
 
 bool PreviewEngine::SetMusicState(std::uint64_t playback, Id state, std::uint64_t atBlock) {
   if (playback == 0u || state == 0u) return false;
   if (atBlock <= NextBlock()) {
-    return host_->system()->SetMusicState(snd_playback_handle{playback}, state, nullptr) == SND_OK;
+    return host_->core_system()->SetMusicState(snd_playback_handle{playback}, state, nullptr) == SND_OK;
   }
   scheduled_.push_back(Scheduled{atBlock, playback, state});
   return true;
@@ -236,7 +236,7 @@ bool PreviewEngine::SetMusicState(std::uint64_t playback, Id state, std::uint64_
 void PreviewEngine::RunScheduled(std::uint64_t upTo) {
   for (std::size_t i = 0; i < scheduled_.size();) {
     if (scheduled_[i].block <= upTo) {
-      host_->system()->SetMusicState(snd_playback_handle{scheduled_[i].playback}, scheduled_[i].state, nullptr);
+      host_->core_system()->SetMusicState(snd_playback_handle{scheduled_[i].playback}, scheduled_[i].state, nullptr);
       scheduled_.erase(scheduled_.begin() + static_cast<std::ptrdiff_t>(i));
     } else {
       ++i;
@@ -247,7 +247,7 @@ void PreviewEngine::RunScheduled(std::uint64_t upTo) {
 void PreviewEngine::Forget(std::uint64_t playback) {
   for (std::size_t i = 0; i < playing_.size(); ++i) {
     if (playing_[i].playback != playback) continue;
-    if (playing_[i].emitter != 0u) host_->system()->DestroyEmitter(snd_emitter_handle{playing_[i].emitter});
+    if (playing_[i].emitter != 0u) host_->core_system()->DestroyEmitter(snd_emitter_handle{playing_[i].emitter});
     playing_.erase(playing_.begin() + static_cast<std::ptrdiff_t>(i));
     return;
   }
@@ -255,7 +255,7 @@ void PreviewEngine::Forget(std::uint64_t playback) {
 
 bool PreviewEngine::Stop(std::uint64_t playback) {
   const float fade = host_->config().tuning.short_fade_ms / 1000.0f;
-  const bool ok = host_->system()->Stop(snd_playback_handle{playback}, fade, nullptr) == SND_OK;
+  const bool ok = host_->core_system()->Stop(snd_playback_handle{playback}, fade, nullptr) == SND_OK;
   for (std::size_t i = 0; i < scheduled_.size();) {
     if (scheduled_[i].playback == playback) {
       scheduled_.erase(scheduled_.begin() + static_cast<std::ptrdiff_t>(i));
@@ -288,7 +288,7 @@ std::uint32_t PreviewEngine::Render(std::uint32_t blocks, std::vector<float>* ou
   }
   // Playbacks that ended are forgotten (their emitters go back).
   for (std::size_t i = 0; i < playing_.size();) {
-    const snd_playback_state st = host_->system()->GetPlaybackState(snd_playback_handle{playing_[i].playback});
+    const snd_playback_state st = host_->core_system()->GetPlaybackState(snd_playback_handle{playing_[i].playback});
     // NONE right after Play means "not known yet"; long after, the handle is gone.
     const bool gone = st == SND_PLAYBACK_STATE_NONE && NextBlock() > playing_[i].startBlock + 64u;
     if (st == SND_PLAYBACK_STATE_ENDED || gone) {

@@ -1,0 +1,11 @@
+{
+  "name": "dsp",
+  "description": "信号処理: エフェクト、フィルタ、リサンプラ、FFT、畳み込み、タイムストレッチ",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^dsp/"
+    }
+  ]
+}

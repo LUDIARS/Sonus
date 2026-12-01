@@ -132,7 +132,10 @@ Signal NoiseSig(std::uint32_t ch, std::uint32_t frames, std::uint32_t seed, floa
 // Strongest frequency in [lo, hi] with `step` Hz resolution.
 double PeakHz(const float* x, std::uint32_t n, double lo, double hi, double step, std::uint32_t rate = kRate) {
   double best = lo, bestA = -1.0;
-  for (double f = lo; f <= hi; f += step) {
+  // An integer counter: the frequencies are lo + i * step, without summing rounding errors.
+  const long steps = static_cast<long>((hi - lo) / step + 1e-9);
+  for (long i = 0; i <= steps; ++i) {
+    const double f = lo + static_cast<double>(i) * step;
     const double a = dsptest::ToneAmplitude(x, n, f, rate);
     if (a > bestA) {
       bestA = a;
@@ -172,6 +175,7 @@ double WorstResidual(const std::vector<float>& x, std::uint32_t from, std::uint3
       xc += x[i + j] * c;
     }
     const double det = ss * cc - sc * sc;
+    if (!(det != 0.0)) return 1.0;  // singular fit (w == 0): report the worst residual
     const double A = (xs * cc - xc * sc) / det, B = (xc * ss - xs * sc) / det;
     double r = 0.0;
     for (std::uint32_t j = 0; j < w; ++j) {

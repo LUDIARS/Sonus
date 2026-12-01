@@ -244,7 +244,7 @@ class LiveRuntime {
 
   // The System bound to the hooks (set by Bind, after System::Create).
   void Bind(core::System* sys) noexcept { system_.store(sys, std::memory_order_release); }
-  core::System* system() const noexcept { return system_.load(std::memory_order_acquire); }
+  core::System* core_system() const noexcept { return system_.load(std::memory_order_acquire); }
 
  private:
   LiveRuntime() noexcept = default;

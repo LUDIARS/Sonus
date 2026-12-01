@@ -72,9 +72,12 @@ class Out {
   std::uint32_t capacity() const { return cap_; }
   float* const* Arm(std::uint32_t max) {
     armed_ = max;
-    float s;
-    std::memcpy(&s, &kSentinelBits, 4);
-    for (auto& v : d_) std::fill(v.begin() + max, v.begin() + max + kTail, s);
+    // The sentinel is a signalling-NaN pattern: copy its bits into memory. Going
+    // through a float value lets the compiler quiet it (MSVC /O2 does), which would
+    // read back as a corrupted fence.
+    for (auto& v : d_) {
+      for (std::uint32_t i = max; i < max + kTail; ++i) std::memcpy(&v[i], &kSentinelBits, 4);
+    }
     return p_.data();
   }
   bool TailOk() const {

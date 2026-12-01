@@ -1,0 +1,11 @@
+{
+  "name": "core",
+  "description": "コア: ボイス、イベント、ミキサー、描画ブロック (ECS 風のテーブルとシステム)",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^core/"
+    }
+  ]
+}

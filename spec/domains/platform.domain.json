@@ -1,0 +1,11 @@
+{
+  "name": "platform",
+  "description": "OS と CPU の層: 出力デバイス (WASAPI / Core Audio / ALSA)、スレッド、時計、セマフォ、SIMD",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^platform/"
+    }
+  ]
+}

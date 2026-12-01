@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "mini_project.hpp"
+#include "spawn_process.hpp"
 #include "snd/buildtool/json.hpp"
 #include "snd/id.hpp"
 #include "snd/test/test.hpp"
@@ -54,22 +55,22 @@ int CompileHeader(const fs::path& header, std::string* log) {
     return std::vector<std::uint8_t>(t.begin(), t.end());
   }());
   const fs::path out = header.parent_path() / "compile.log";
-  const std::string cmd = std::string("\"") + SND_TEST_CXX + "\" -std=c++20 -fsyntax-only -Werror -I\"" +
-                          SND_TEST_PUBLIC_INCLUDE + "\" -I\"" + header.parent_path().string() + "\" \"" +
-                          src.string() + "\" > \"" + out.string() + "\" 2>&1";
-  const int rc = std::system(cmd.c_str());
+  const int rc = mini::RunProgram(SND_TEST_CXX,
+                                  {"-std=c++20", "-fsyntax-only", "-Werror", std::string("-I") + SND_TEST_PUBLIC_INCLUDE,
+                                   "-I" + header.parent_path().string(), src.string()},
+                                  out.string());
   *log = mini::ReadText(out);
-  return WIFEXITED(rc) ? WEXITSTATUS(rc) : 255;
+  return rc;
 }
 
+// `args` is written as on a command line (words, "quoted" paths).
 int RunCli(const std::string& args, std::string* log) {
   const std::string logFile = (fs::temp_directory_path() / ("sonus-cli-" + std::to_string(::getpid()) + ".log")).string();
-  const std::string cmd = std::string("\"") + SND_BUILD_EXE + "\" " + args + " > \"" + logFile + "\" 2>&1";
-  const int rc = std::system(cmd.c_str());
+  const int rc = mini::RunProgram(SND_BUILD_EXE, mini::SplitArgs(args), logFile);
   *log = mini::ReadText(logFile);
   std::error_code ec;
   fs::remove(logFile, ec);
-  return WIFEXITED(rc) ? WEXITSTATUS(rc) : 255;
+  return rc;
 }
 
 std::vector<std::string> ListFiles(const fs::path& dir) {
@@ -500,7 +501,10 @@ SND_TEST(BuildEdge, Defect_BuildDependsOnTheLocale) {
   bool haveLocale = std::setlocale(LC_NUMERIC, "de_DE.UTF-8") != nullptr;
   if (!haveLocale) {
     const std::string dir = "/tmp/sonus-test-locales-" + std::to_string(::getpid());
-    if (std::system(("mkdir -p " + dir + " && localedef -i de_DE -f UTF-8 " + dir + "/de_DE.UTF-8 >/dev/null 2>&1").c_str()) == 0) {
+    std::error_code mkdirError;
+    fs::create_directories(dir, mkdirError);
+    if (!mkdirError &&
+        mini::RunProgram("localedef", {"-i", "de_DE", "-f", "UTF-8", dir + "/de_DE.UTF-8"}, std::string()) == 0) {
       ::setenv("LOCPATH", dir.c_str(), 1);
       haveLocale = std::setlocale(LC_NUMERIC, "de_DE.UTF-8") != nullptr;
     }

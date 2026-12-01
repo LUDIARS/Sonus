@@ -1,0 +1,11 @@
+{
+  "name": "codec",
+  "description": "コーデック: PCM / IMA ADPCM / Opus のデコーダとエンコーダ",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^codec/"
+    }
+  ]
+}

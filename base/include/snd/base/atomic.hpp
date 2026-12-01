@@ -65,10 +65,35 @@ inline void AtomicCopyOut(void* dst, const void* src, std::size_t bytes) noexcep
   auto* s = static_cast<AliasU64*>(const_cast<void*>(src));
   for (std::size_t i = 0, n = bytes / 8u; i < n; ++i) d[i] = __atomic_load_n(&s[i], __ATOMIC_ACQUIRE);
 }
+#elif defined(_MSC_VER)
+// MSVC does not optimise on type-based aliasing, so the words are accessed as
+// uint64_t through std::atomic_ref (same release/acquire ordering as above).
+inline void AtomicCopyIn(void* dst, const void* src, std::size_t bytes) noexcept {
+  auto* d = static_cast<std::uint64_t*>(dst);
+  const auto* s = static_cast<const std::uint64_t*>(src);
+  for (std::size_t i = 0, n = bytes / 8u; i < n; ++i) std::atomic_ref<std::uint64_t>(d[i]).store(s[i], std::memory_order_release);
+}
+inline void AtomicCopyOut(void* dst, const void* src, std::size_t bytes) noexcept {
+  auto* d = static_cast<std::uint64_t*>(dst);
+  auto* s = static_cast<std::uint64_t*>(const_cast<void*>(src));
+  for (std::size_t i = 0, n = bytes / 8u; i < n; ++i) d[i] = std::atomic_ref<std::uint64_t>(s[i]).load(std::memory_order_acquire);
+}
 #else
 inline void AtomicCopyIn(void* dst, const void* src, std::size_t bytes) noexcept { std::memcpy(dst, src, bytes); }
 inline void AtomicCopyOut(void* dst, const void* src, std::size_t bytes) noexcept { std::memcpy(dst, src, bytes); }
 #endif
+
+// Acquire load / release store of a plain (non-std::atomic) field that other
+// threads access concurrently (seqlock headers, notify.hpp). `T` is a trivially
+// copyable integer and `obj` is naturally aligned.
+template <class T>
+inline T AtomicLoadAcquire(const T& obj) noexcept {
+  return std::atomic_ref<T>(const_cast<T&>(obj)).load(std::memory_order_acquire);
+}
+template <class T>
+inline void AtomicStoreRelease(T& obj, T v) noexcept {
+  std::atomic_ref<T>(obj).store(v, std::memory_order_release);
+}
 
 // Bit helpers.
 constexpr bool IsPowerOfTwo(std::uint64_t v) noexcept { return v != 0u && (v & (v - 1u)) == 0u; }

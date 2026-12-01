@@ -1,0 +1,11 @@
+{
+  "name": "vendored-third-party",
+  "description": "同梱の第三者コード (libopus)",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^third_party/"
+    }
+  ]
+}

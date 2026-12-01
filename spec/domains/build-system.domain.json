@@ -1,0 +1,41 @@
+{
+  "name": "build-system",
+  "description": "ビルド定義とリポの道具: ルート CMakeLists、cmake/、tools/、台帳と層の定義",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^CMakeLists.txt$"
+    },
+    {
+      "pathPattern": "^cmake/"
+    },
+    {
+      "pathPattern": "^tools/"
+    },
+    {
+      "pathPattern": "^.augur/"
+    },
+    {
+      "pathPattern": "^.anatomia/layers.json$"
+    },
+    {
+      "pathPattern": "^praesidium.json$"
+    },
+    {
+      "pathPattern": "^.gitignore$"
+    },
+    {
+      "pathPattern": "^.gitattributes$"
+    },
+    {
+      "pathPattern": "^.clang-format$"
+    },
+    {
+      "pathPattern": "^.editorconfig$"
+    },
+    {
+      "pathPattern": "^.revisor-version$"
+    }
+  ]
+}

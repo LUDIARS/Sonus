@@ -3,6 +3,7 @@
 #ifndef SND_SOURCE_TEST_REFERENCE_HPP
 #define SND_SOURCE_TEST_REFERENCE_HPP
 
+#include "snd/test/aligned_alloc.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -32,8 +33,8 @@ inline Decoded Reference(const Built& b, const std::string& name) {
   namespace bf = snd::bank_format;
   Decoded d;
   const std::size_t n = b.bank.size();
-  std::unique_ptr<std::uint8_t, void (*)(void*)> img(static_cast<std::uint8_t*>(std::aligned_alloc(64, (n + 127) / 64 * 64)),
-                                                     &std::free);
+  std::unique_ptr<std::uint8_t, void (*)(void*)> img(static_cast<std::uint8_t*>(snd::test::AlignedAlloc64((n + 127) / 64 * 64)),
+                                                     &snd::test::AlignedFree);
   std::memcpy(img.get(), b.bank.data(), n);
   bk::BankView v;
   bk::ParseOptions po;

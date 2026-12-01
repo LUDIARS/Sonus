@@ -127,7 +127,7 @@ ASST の列との対応: `codec, channels, sampleRate, totalFrames, preSkip, pre
 
 ## Opus（CONTRACTS.md D-56〜D-60、bank-format.md §6.5）
 
-同梱の libopus 1.5.2（`third_party/opus/`、`SND_CODEC_OPUS`、既定 ON）で組み込みにした。OFF のビルドでは `opus_decoder.cpp` /
+libopus 1.5.2（`third_party/opus/` のサブモジュール、`SND_CODEC_OPUS`、既定 ON）で組み込みにした。OFF のビルドでは `opus_decoder.cpp` /
 `encode_opus.cpp` はスタブになり、`OPUS` の要求は従来どおり `Find` → `OpusUnavailable`、`ValidateHeader` → `CodecUnavailable`、
 `EncodeOpus` → `CodecUnavailable` で失敗する（`OpusAvailable()` / `encode::OpusEncoderAvailable()` で判定できる）。
 ゲームが自前の Opus を `Config.plugins.codecs` に fourcc `OPUS` で登録すれば、組み込みより優先される（D-31）。
@@ -181,7 +181,7 @@ ce::BuildOpusSeekTable(e.header, out.data(), e.bytes, intervalFrames, seekFrames
   通しのデコードとビット単位で一致する（80 ms のプリロールでシーク・ループがサンプル単位で正確）。SILK / ハイブリッド（低ビットレートの
   音声）は近似。false にすると予測ありで、80 ms 後の誤差は ~1e-1。
 - `Encode()` / `EncodedBytes()` / `BuildSeekTable()` は固定長の組み込み用で、Opus には `BadHeader` / 0 を返す。
-- 差分ビルド: `kOpusEncoderVersion`（libopus の版を含む）。libopus を更新したら上げる（`third_party/opus/SONUS_README.md`）。
+- 差分ビルド: `kOpusEncoderVersion`（libopus の版を含む）。libopus を更新したら上げる（`third_party/opus.md`）。
 
 ## A0-2: `StateBytes` の実測
 

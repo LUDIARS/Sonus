@@ -4,6 +4,7 @@
 #ifndef SND_TESTS_INTEGRATION_PIPELINE_UTIL_HPP
 #define SND_TESTS_INTEGRATION_PIPELINE_UTIL_HPP
 
+#include "snd/test/aligned_alloc.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -42,7 +43,7 @@ class Image {
   explicit Image(const std::vector<std::uint8_t>& bytes) { Assign(bytes); }
   void Assign(const std::vector<std::uint8_t>& bytes) {
     size_ = bytes.size();
-    mem_.reset(static_cast<std::uint8_t*>(std::aligned_alloc(64, (size_ + 63) / 64 * 64 + 64)));
+    mem_.reset(static_cast<std::uint8_t*>(snd::test::AlignedAlloc64((size_ + 63) / 64 * 64 + 64)));
     if (size_ != 0) std::memcpy(mem_.get(), bytes.data(), size_);
   }
   const std::uint8_t* data() const { return mem_.get(); }
@@ -50,7 +51,7 @@ class Image {
 
  private:
   struct Free {
-    void operator()(std::uint8_t* p) const { std::free(p); }
+    void operator()(std::uint8_t* p) const { snd::test::AlignedFree(p); }
   };
   std::unique_ptr<std::uint8_t, Free> mem_;
   std::uint64_t size_ = 0;
@@ -144,7 +145,7 @@ inline std::vector<snd::EffectDesc> BusEffectDescs(const bk::BankView& v, std::u
     d.param_count = pc;
     d.initial_params = params->back().empty() ? nullptr : params->back().data();
     const std::uint64_t bb = v.Column<bk::col::EFFX_blobBytes>()[fx];
-    d.blob = bb != 0 ? efbl.data + v.Column<bk::col::EFFX_blobOffset>()[fx] : nullptr;
+    d.blob = bb != 0 && efbl.data != nullptr ? efbl.data + v.Column<bk::col::EFFX_blobOffset>()[fx] : nullptr;
     d.blob_bytes = bb;
     d.sample_rate = rate;
     out.push_back(d);

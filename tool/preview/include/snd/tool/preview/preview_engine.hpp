@@ -96,7 +96,7 @@ class PreviewEngine final : public IPreviewEngine {
   // Executed music transitions (oldest first). Manual: between Render calls.
   std::vector<PreviewTransition> Transitions() const;
   const snd_config& config() const;
-  core::System* system();               // tests (owner, between Render calls)
+  core::System* core_system();               // tests (owner, between Render calls)
   livelink::Server* server();           // tests
   void ResetErrors() { error_.clear(); }
 

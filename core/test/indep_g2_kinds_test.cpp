@@ -438,7 +438,9 @@ SND_TEST(IndepG2Kinds, PitchShifterRatioAndLatency) {
     Rig r({TEffect{dsp::kEffectPitchShifter, {ratio, 40.0f, 1.0f}}});
     r.AddSine("S", 600.0f);
     SND_REQUIRE(r.Load());
-    const std::size_t f0 = r.PlayAndRender("S", 100);
+    // Render past the analysed window [f0 + 9600, f0 + 9600 + 16384) whatever the block size.
+    const std::uint32_t blocks = (9600u + 16384u) / r.h.sys->BlockFrames() + 2u;
+    const std::size_t f0 = r.PlayAndRender("S", blocks < 100u ? 100u : blocks);
     const double shifted = r.Amp(f0 + 9600, 16384, 600.0 * ratio), orig = r.Amp(f0 + 9600, 16384, 600.0);
     std::printf("  pitch %.1f: %.0f Hz %.4f, 600 Hz %.4f\n", ratio, 600.0 * ratio, shifted, orig);
     SND_CHECK(shifted > 0.3 * kC);
@@ -473,16 +475,17 @@ SND_TEST(IndepG2Kinds, SurroundWidthOnStereo) {
   auto run = [&](float width, double* l300, double* l700, double* r700) {
     Rig r({TEffect{dsp::kEffectSurround, {width, -6.0f, 15.0f, 7000.0f, -60.0f}}});
     r.AddSig("St", 2e6f, 2);  // L sine 300 Hz, R sine 700 Hz, 0.5
-    if (!r.Load()) return;
+    if (!r.Load()) return false;
     const std::size_t f0 = r.PlayAndRender("St", 40);
     *l300 = r.Amp(f0 + 2400, 4096, 300.0, 0);
     *l700 = r.Amp(f0 + 2400, 4096, 700.0, 0);
     *r700 = r.Amp(f0 + 2400, 4096, 700.0, 1);
+    return true;
   };
   double a[3], b[3], c[3];
-  run(1.0f, &a[0], &a[1], &a[2]);
-  run(0.0f, &b[0], &b[1], &b[2]);
-  run(2.0f, &c[0], &c[1], &c[2]);
+  SND_REQUIRE(run(1.0f, &a[0], &a[1], &a[2]));
+  SND_REQUIRE(run(0.0f, &b[0], &b[1], &b[2]));
+  SND_REQUIRE(run(2.0f, &c[0], &c[1], &c[2]));
   std::printf("  width 1: L300 %.3f L700 %.3f R700 %.3f | 0: %.3f %.3f %.3f | 2: %.3f %.3f %.3f\n", a[0], a[1], a[2], b[0],
               b[1], b[2], c[0], c[1], c[2]);
   SND_CHECK(a[1] < 0.02);                   // width 1: L has no 700 Hz (unchanged)

@@ -6,6 +6,7 @@
 //    chunks, huge row / column counts, a column past its chunk) are CORRUPT.
 //  - The CRC function passed in is the one used for both checksums.
 //  - bank's ParseBank and CheckBank give the same result for every case.
+#include "snd/test/aligned_alloc.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -27,11 +28,10 @@ namespace {
 struct Exact {
   std::uint8_t* p = nullptr;
   explicit Exact(const std::uint8_t* src, std::size_t n) {
-    void* m = nullptr;
-    if (posix_memalign(&m, 64, n == 0 ? 1 : n) == 0) p = static_cast<std::uint8_t*>(m);
+    p = static_cast<std::uint8_t*>(snd::test::AlignedAlloc(n, 64));
     if (p != nullptr && n != 0) std::memcpy(p, src, n);
   }
-  ~Exact() { std::free(p); }
+  ~Exact() { snd::test::AlignedFree(p); }
   Exact(const Exact&) = delete;
   Exact& operator=(const Exact&) = delete;
 };

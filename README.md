@@ -16,7 +16,7 @@
 ## ビルドとテスト
 
 必要なもの: CMake 3.24 以上、Ninja、C++20 / C11 コンパイラ（gcc 13、clang 18 で確認）。サードパーティ依存は
-同梱の libopus だけ（`third_party/opus/`、ソースからビルドする。`SND_CODEC_OPUS=OFF` で外せる。下の「サードパーティのライセンス」）。
+上流の libopus だけ（`third_party/opus/` の Git サブモジュール、ソースからビルドする。`SND_CODEC_OPUS=OFF` で外せる。下の「サードパーティのライセンス」）。
 
 ```sh
 cmake -S . -B build -G Ninja

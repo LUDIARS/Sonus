@@ -7,6 +7,7 @@
 // and builds that the runtime would reject.
 //
 // Tests named Defect_* fail on the current implementation on purpose.
+#include "snd/test/aligned_alloc.hpp"
 #include <cstring>
 #include <string>
 #include <vector>
@@ -42,13 +43,14 @@ struct Loaded {
   snd_result result = SND_ERR_IO;
   ParseError err;
   explicit Loaded(const fs::path& p) : bytes(mini::ReadBytes(p)) {
-    void* m = nullptr;
-    if (bytes.empty() || posix_memalign(&m, 64, bytes.size()) != 0) return;
+    if (bytes.empty()) return;
+    void* m = snd::test::AlignedAlloc(bytes.size(), 64);
+    if (m == nullptr) return;
     mem = static_cast<std::uint8_t*>(m);
     std::memcpy(mem, bytes.data(), bytes.size());
     result = ParseBank(mem, bytes.size(), ParseOptions{}, &v, &err);
   }
-  ~Loaded() { std::free(mem); }
+  ~Loaded() { snd::test::AlignedFree(mem); }
   Loaded(const Loaded&) = delete;
   Loaded& operator=(const Loaded&) = delete;
 };
@@ -656,8 +658,8 @@ SND_TEST(BuildReadback, FuzzTheBuiltBank) {
     std::memcpy(w.data(), &wh, sizeof wh);
     wh.headerChecksum = bf::HeaderChecksum(w.data());  // format 2.0 (was Crc32c(w, 52))
     std::memcpy(w.data(), &wh, sizeof wh);
-    void* m = nullptr;
-    SND_REQUIRE(posix_memalign(&m, 64, w.size()) == 0);
+    void* m = snd::test::AlignedAlloc(w.size(), 64);
+    SND_REQUIRE(m != nullptr);
     std::memcpy(m, w.data(), w.size());
     BankView v;
     ParseError err;
@@ -671,7 +673,7 @@ SND_TEST(BuildReadback, FuzzTheBuiltBank) {
         (void)specwalk::DeepWalk(v);
       }
     }
-    std::free(m);
+    snd::test::AlignedFree(m);
   }
   snd::test::Note("built-bank fuzz: %u accepted of 20000", accepted);
   SND_CHECK_MSG(violations == 0, "%u violations, first: %s", violations, first.c_str());

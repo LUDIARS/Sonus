@@ -102,3 +102,7 @@ endif()
 if(SND_BUILD_TESTS)
   add_subdirectory(tests/integration)
 endif()
+
+if(SND_BUILD_TESTS)
+  snd_report_skipped_tests()
+endif()

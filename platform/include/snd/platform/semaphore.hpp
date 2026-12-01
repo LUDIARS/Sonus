@@ -4,8 +4,9 @@
 // audio thread and RT workers may use. Construct it at init (non-RT); after
 // that every member is RT-safe in the sense of principle 1: no allocation,
 // no mutex, no IO. Post never blocks. Wait/WaitFor block only in the kernel
-// (Linux: a futex on the counter; other OSes: std::counting_semaphore, which
-// is a stub for now and not verified RT-safe).
+// (Linux: a futex on the counter; Windows: a kernel semaphore, with WaitFor
+// using a high-resolution timer for sub-millisecond timeouts; other OSes:
+// std::counting_semaphore, which is a stub for now and not verified RT-safe).
 //
 // Memory ordering: a Post happens-before the Wait/TryWait that consumes it.
 #ifndef SND_PLATFORM_SEMAPHORE_HPP
@@ -14,7 +15,7 @@
 #include <atomic>
 #include <cstdint>
 
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(_WIN32)
 #include <semaphore>
 #endif
 
@@ -44,6 +45,9 @@ class Semaphore {
   bool TryTake() noexcept;
   std::atomic<std::int32_t> count_;
   std::atomic<std::int32_t> waiters_{0};
+#elif defined(_WIN32)
+  void* handle_;  // HANDLE of a kernel semaphore
+  std::atomic<std::int32_t> approx_;
 #else
   std::counting_semaphore<0x7FFFFFFF> sem_;
   std::atomic<std::int32_t> approx_;

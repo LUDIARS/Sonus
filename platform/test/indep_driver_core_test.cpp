@@ -134,7 +134,7 @@ struct Checker {
         ++silent;
         continue;
       }
-      Decoded d0;
+      Decoded d0{};
       bool ok = true;
       for (std::uint32_t c = 0; c < channels; ++c) {
         Decoded d;

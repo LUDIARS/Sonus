@@ -1,5 +1,6 @@
 // The editable project (document.hpp).
 #include "snd/tool/document.hpp"
+#include "snd/tool/file_open.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -194,7 +195,7 @@ std::string Lower(std::string s) {
 }
 
 bool ReadText(const fs::path& p, std::string* out) {
-  std::FILE* f = std::fopen(p.string().c_str(), "rb");
+  std::FILE* f = snd::tool::OpenFile(p, "rb");
   if (f == nullptr) return false;
   out->clear();
   char buf[8192];
@@ -210,7 +211,7 @@ bool ReadText(const fs::path& p, std::string* out) {
 bool WriteText(const fs::path& p, const std::string& text) {
   std::error_code ec;
   fs::create_directories(p.parent_path(), ec);
-  std::FILE* f = std::fopen(p.string().c_str(), "wb");
+  std::FILE* f = snd::tool::OpenFile(p, "wb");
   if (f == nullptr) return false;
   const bool ok = text.empty() || std::fwrite(text.data(), 1, text.size(), f) == text.size();
   return std::fclose(f) == 0 && ok;

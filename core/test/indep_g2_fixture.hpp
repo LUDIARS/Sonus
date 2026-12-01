@@ -390,6 +390,8 @@ inline double Db(double x) { return 20.0 * std::log10(x > 1e-30 ? x : 1e-30); }
 // Amplitude of `hz` in channel c of h.all over [from, from + n) (Goertzel, Hann).
 inline double ToneOf(const std::vector<float>& x, std::size_t stride, std::size_t ch, std::size_t from, std::size_t n,
                      double hz, double rate = 48000.0) {
+  // A window past the rendered frames is a test error: report it instead of reading out of range.
+  if (n == 0 || (from + n) * stride > x.size()) return -1.0;
   const double w = 6.283185307179586 * hz / rate;
   double re = 0, im = 0, ws = 0;
   for (std::size_t i = 0; i < n; ++i) {

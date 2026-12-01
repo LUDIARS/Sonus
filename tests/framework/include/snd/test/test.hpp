@@ -16,6 +16,13 @@
 #ifndef SND_TEST_TEST_HPP
 #define SND_TEST_TEST_HPP
 
+// printf-style argument checking (GCC / Clang only).
+#if defined(__GNUC__) || defined(__clang__)
+#define SND_TEST_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
+#else
+#define SND_TEST_PRINTF(fmt, args)
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -44,13 +51,13 @@ struct Registrar {
 void ReportFailure(const char* file, int line, const char* expression, const char* message) noexcept;
 // printf-style variant (the formatted text is truncated to 1 KiB).
 void ReportFailureF(const char* file, int line, const char* expression, const char* fmt, ...) noexcept
-    __attribute__((format(printf, 4, 5)));
+    SND_TEST_PRINTF(4, 5);
 
 bool CurrentTestFailed() noexcept;
 const char* CurrentTestName() noexcept;
 
 // Prints an informational line attributed to the running test.
-void Note(const char* fmt, ...) noexcept __attribute__((format(printf, 1, 2)));
+void Note(const char* fmt, ...) noexcept SND_TEST_PRINTF(1, 2);
 
 // Captures failures instead of failing the test (used to test the framework itself).
 class ExpectFailureScope {
@@ -120,7 +127,14 @@ bool CheckEq(const A& a, const B& b, const char* file, int line, const char* exp
   if constexpr (kCmpInt<A> && kCmpInt<B>) {
     same = std::cmp_equal(a, b);  // mixed signedness compares mathematically
   } else {
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4805)  // bool vs integer: compared as the language defines
+#endif
     same = (a == b);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
   }
   if (same == equal) return true;
   char l[128], r[128];

@@ -16,7 +16,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -218,8 +220,9 @@ struct TempDir {
   }
   ~TempDir() {
     if (!root.empty()) {
-      const std::string cmd = "rm -rf '" + root + "'";
-      if (std::system(cmd.c_str()) != 0) std::fprintf(stderr, "cleanup failed\n");
+      std::error_code ec;
+      std::filesystem::remove_all(root, ec);
+      if (ec) std::fprintf(stderr, "cleanup failed\n");
     }
   }
   void Write(const char* name, const std::vector<std::uint8_t>& d) const {

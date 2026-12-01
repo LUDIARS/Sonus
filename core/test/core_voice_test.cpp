@@ -295,5 +295,5 @@ SND_TEST(Core3D, DistanceAndDirection) {
   const float L = Mean(h, 3 * 256, 4 * 256, 0), R = Mean(h, 3 * 256, 4 * 256, 1);
   SND_CHECK(R > 0.45f && L < 0.05f);
   SND_CHECK_NEAR(L * L + R * R, 0.25f, 2e-3f);  // energy preserving at 1/2
-  (void)Db;
+  (void)&Db;
 }

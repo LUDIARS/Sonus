@@ -1,0 +1,11 @@
+{
+  "name": "jobs",
+  "description": "ジョブ: ワーカープールと実時間ワーカー",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^jobs/"
+    }
+  ]
+}

@@ -17,7 +17,8 @@ endfunction()
 foreach(_t model_test live_mixer_test live_profiler_test indep_sync_test core_host_test document_test
         event_editor_test mixer_editor_test curve_editor_test
         spatial_preview_test runtime_compare_test music_editor_test
-        material_editor_test patch_editor_test decisions_test model_fix_test model_fix3_test)
+        material_editor_test patch_editor_test decisions_test model_fix_test model_fix3_test
+        file_open_test)
   _snd_tool_test(${_t} "${_tool_core_test_link}")
 endforeach()
 
@@ -37,6 +38,7 @@ add_test(NAME tool_replay_cli COMMAND sonus-replay ${CMAKE_CURRENT_BINARY_DIR}/r
 set_tests_properties(tool_replay_cli PROPERTIES FIXTURES_REQUIRED tool_replay_report)
 add_test(NAME tool_replay_cli_bad_input COMMAND sonus-replay ${CMAKE_CURRENT_BINARY_DIR}/no-such-report)
 set_tests_properties(tool_replay_cli_bad_input PROPERTIES WILL_FAIL TRUE)
+snd_tests_follow_posix_stub(tool_replay_test NEEDS tool_replay_cli)
 
 # Independent tests of group P (tool/test/indep_s7_live_properties.md, written from the specs
 # before reading the code). The Defect_* tests are in their own executable, one CTest test each;
@@ -56,6 +58,7 @@ foreach(_d Defect_ReconnectKeepsCellsTheToolPutBackWhileOffline Defect_ResentBus
         Defect_TransitionPreviewUsesTheTargetsLeadInsteadOfTheBridges
         Defect_RememberedAnswerGoesToAnotherGameWhenTheHelloArrivesAfterPoll)
   add_test(NAME tool_indep_s7_live_${_d} COMMAND tool_indep_s7_live_defects_test --filter ${_d})
+  snd_tests_follow_posix_stub(tool_indep_s7_live_defects_test RUNS tool_indep_s7_live_${_d})
 endforeach()
 # sonus-replay's exit status on the reports indep_s7_live_replay_test leaves (0 ok, 1 mismatch,
 # 2 input error).
@@ -74,6 +77,8 @@ _snd_indep_live_cli(missing 2 ${_indep_live_reports}/missing)
 _snd_indep_live_cli(replayfail 2 ${_indep_live_reports}/replayfail)
 set_tests_properties(tool_indep_s7_live_cli_ok tool_indep_s7_live_cli_mismatch tool_indep_s7_live_cli_broken
                      tool_indep_s7_live_cli_missing tool_indep_s7_live_cli_replayfail PROPERTIES FIXTURES_REQUIRED tool_indep_live_reports)
+snd_tests_follow_posix_stub(tool_indep_s7_live_replay_test NEEDS tool_indep_s7_live_cli_ok tool_indep_s7_live_cli_mismatch
+                            tool_indep_s7_live_cli_broken tool_indep_s7_live_cli_missing tool_indep_s7_live_cli_replayfail)
 _snd_indep_live_cli(usage 2 --recording)
 _snd_indep_live_cli(no_recording 2 --recording ${_indep_live_reports}/none.snrec --banks ${_indep_live_reports})
 # A recording with absurd block numbers must not replay for ever (POSIX: the test forks).
@@ -111,6 +116,7 @@ foreach(_d Defect_NegativeZeroLosesItsSign Defect_SetSameValueReturnsFalse
         Defect_SaveIgnoresAFailedDeletion Defect_EmptyMaterialTableBuildIsUndefinedBehaviour
         Defect_SameValueSettersRewriteExplicitDefaults Defect_SaveToSameDirectoryOtherSpellingLeavesStaleFiles)
   add_test(NAME tool_indep_s7_${_d} COMMAND tool_indep_s7_defects_test --filter ${_d})
+  snd_tests_follow_posix_stub(tool_indep_s7_defects_test RUNS tool_indep_s7_${_d})
 endforeach()
 
 if(NOT SND_BUILD_TOOL)

@@ -1,0 +1,11 @@
+{
+  "name": "music",
+  "description": "音楽: トランスポートとインタラクティブミュージック",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^music/"
+    }
+  ]
+}

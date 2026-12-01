@@ -149,7 +149,7 @@ void LiveRuntime::Install(core::CoreDesc* d) noexcept {
   d->liveUser = this;
   d->liveCommand = [](void* u, cmd::CommandType t, const void* p) noexcept {
     LiveRuntime* rt = Self(u);
-    core::System* sys = rt->system();
+    core::System* sys = rt->core_system();
     if (sys != nullptr) rt->OnCommand(*sys, t, p);
   };
   d->liveTap.user = this;
@@ -181,7 +181,7 @@ void LiveRuntime::SetProfiler(std::uint32_t mask, std::uint32_t meterHz) noexcep
 
 snd_result LiveRuntime::PreparePlugin(PendingChunk& p) noexcept {
   if (!pluginPool_ || structEditor_ != &CoreStructEditor()) return SND_OK;
-  auto* sys = system();
+  auto* sys = core_system();
   return sys ? PrepareExternalEffect(*pluginPool_, *alloc_, config_, sys, p, config_.dev_reserve.bytes) : SND_ERR_NOT_READY;
 }
 
@@ -360,7 +360,7 @@ bool LiveRuntime::Admit(cmd::CommandType type, const void* payload) noexcept {
     return true;
   }
   if (revert) {  // an older session's revert: its own overrides only
-    core::System* sys = system();
+    core::System* sys = core_system();
     for (OverrideOwner& o : overrideOwners_) {
       if (o.used == 0u || o.session > session) continue;
       if (sys != nullptr) sys->LiveRemoveOverride(o.kind, o.id);

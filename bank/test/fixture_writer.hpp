@@ -4,6 +4,7 @@
 #ifndef SND_BANK_TEST_FIXTURE_WRITER_HPP
 #define SND_BANK_TEST_FIXTURE_WRITER_HPP
 
+#include "snd/test/aligned_alloc.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -190,12 +191,12 @@ struct Bank {
 class Image {
  public:
   explicit Image(const std::vector<std::uint8_t>& bytes) : size_(bytes.size()) {
-    void* p = nullptr;
-    if (posix_memalign(&p, 64, size_ == 0 ? 1 : size_) != 0) std::abort();
+    void* p = snd::test::AlignedAlloc(size_, 64);
+    if (p == nullptr) std::abort();
     data_ = static_cast<std::uint8_t*>(p);
     if (size_ > 0) std::memcpy(data_, bytes.data(), size_);
   }
-  ~Image() { std::free(data_); }
+  ~Image() { snd::test::AlignedFree(data_); }
   Image(const Image&) = delete;
   Image& operator=(const Image&) = delete;
   const std::uint8_t* data() const { return data_; }

@@ -79,7 +79,7 @@ struct Pipeline {
       const float wob = 1.0f + 0.01f * static_cast<float>((block % 8u)) / 8.0f;
       const float r1 = r0 * wob;
       const std::uint32_t need = ResamplerInputFrames(v.resampler.get(), kBlock, r0, r1);
-      const std::uint32_t n = v.table->size();
+      const std::uint32_t n = static_cast<std::uint32_t>(v.table->size());
       for (std::uint32_t c = 0; c < v.channels; ++c) {
         float* dst = in.Base(c) + pad;
         std::uint32_t p = static_cast<std::uint32_t>(v.pos % n);

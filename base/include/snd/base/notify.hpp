@@ -187,7 +187,7 @@ inline void EndSnapshot(SnapshotTripleBuffer& tb) noexcept {
 // a frame only if its seq equals its front sequence, which a rewritten frame
 // never does until a later SwapFront makes it the front again.
 inline std::uint32_t FrontSequence(const SnapshotFrame& f) noexcept {
-  return __atomic_load_n(&const_cast<SnapshotFrame&>(f).reserved, __ATOMIC_ACQUIRE);
+  return snd::base::AtomicLoadAcquire(f.reserved);
 }
 inline bool SwapFront(SnapshotTripleBuffer& tb) noexcept {
   if ((tb.middle.load(std::memory_order_relaxed) & snd::notify::kTripleDirtyBit) == 0u) return false;
@@ -195,7 +195,7 @@ inline bool SwapFront(SnapshotTripleBuffer& tb) noexcept {
   tb.front = prev & 3u;
   SnapshotFrame& f = tb.frames[tb.front];
   // The new front left `middle`, so Publish no longer writes it: seq is final.
-  __atomic_store_n(&f.reserved, f.seq.load(std::memory_order_acquire), __ATOMIC_RELEASE);
+  snd::base::AtomicStoreRelease(f.reserved, f.seq.load(std::memory_order_acquire));
   tb.frontPublished.store(tb.front, std::memory_order_release);
   return true;
 }

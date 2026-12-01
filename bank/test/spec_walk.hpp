@@ -22,7 +22,21 @@
 
 namespace specwalk {
 
+#if defined(__SIZEOF_INT128__)
 __extension__ typedef unsigned __int128 U128;
+#else
+// No 128-bit integer (MSVC): a saturating 64-bit product. Saturated values exceed
+// every chunk size, so the bound checks below give the same answer.
+struct U128 {
+  std::uint64_t v = 0;
+  U128(std::uint64_t x = 0) noexcept : v(x) {}  // NOLINT: implicit like the built-in type
+  friend U128 operator*(U128 a, U128 b) noexcept {
+    if (a.v != 0u && b.v > UINT64_MAX / a.v) return U128(UINT64_MAX);
+    return U128(a.v * b.v);
+  }
+  friend bool operator<=(U128 a, U128 b) noexcept { return a.v <= b.v; }
+};
+#endif
 namespace bf = snd::bank_format;
 using snd::bank::BankView;
 using snd::bank::ByteSpan;
@@ -354,14 +368,28 @@ inline std::uint64_t ResolveAllAliases(const BankView& v) {
   return sum;
 }
 
-// Every accessor of BankView, every reference followed into its target
-// (reading every column of the target row), every blob byte range touched.
-// Only call on a bank that passed CheckInvariants (otherwise this can read
-// out of bounds by design).
-inline std::uint64_t DeepWalk(const BankView& v) {
-  std::uint64_t sum = ReadAllColumns(v);
+// Every column of `row` in `table` (a reference followed into its target).
+inline std::uint64_t ReadRow(const BankView& v, std::uint32_t table, std::uint32_t row) {
+  const TableView* t = v.Table(table);
+  if (t == nullptr) return 0;
+  std::uint64_t sum = 0;
+  for (std::uint32_t k = 0; k < snd::bank::kMaxTableColumns; ++k) {
+    if (t->columns[k] == nullptr) continue;
+    const bf::ColumnInfo* ci = snd::bank::FindColumnInfo(table, k);
+    if (ci == nullptr) continue;
+    std::uint64_t x = 0;
+    const auto* p = static_cast<const std::uint8_t*>(t->columns[k]);
+    const std::uint32_t eb = bf::ColumnTypeBytes(ci->type);
+    std::memcpy(&x, p + std::uint64_t{row} * eb, eb);
+    sum += x;
+  }
+  return sum;
+}
+
+// The header, the dependencies and every chunk accessor (known and unknown FourCCs).
+inline std::uint64_t WalkHeaderAndChunks(const BankView& v) {
   const bf::FileHeader& h = v.header();
-  sum += h.bankId + v.languageId() + v.contentHash() + (v.devBuild() ? 1u : 0u) + v.fileBytes();
+  std::uint64_t sum = h.bankId + v.languageId() + v.contentHash() + (v.devBuild() ? 1u : 0u) + v.fileBytes();
   for (std::uint32_t d = 0; d <= v.dependencyCount(); ++d) sum += v.dependency(d).bankId + v.dependency(d).buildHash;
   for (const bf::ChunkInfo& ci : bf::kChunks) {
     sum += v.HasChunk(ci.fourcc) ? 1u : 0u;
@@ -375,26 +403,17 @@ inline std::uint64_t DeepWalk(const BankView& v) {
   for (std::uint32_t fc : {snd::Fourcc('X', 'T', 'R', 'A'), snd::Fourcc('Z', 'Z', 'Z', 'Z'), 0u, 0xFFFFFFFFu}) {
     sum += Touch(v.FindChunk(fc)) + Touch(v.ApplicationChunk(fc)) + Touch(v.Chunk(fc)) + v.Rows(fc);
   }
-  // Every row reference into its target: read all columns of the target row.
-  auto readRow = [&](std::uint32_t table, std::uint32_t row) {
-    const TableView* t = v.Table(table);
-    if (t == nullptr) return;
-    for (std::uint32_t k = 0; k < snd::bank::kMaxTableColumns; ++k) {
-      if (t->columns[k] == nullptr) continue;
-      const bf::ColumnInfo* ci = snd::bank::FindColumnInfo(table, k);
-      if (ci == nullptr) continue;
-      std::uint64_t x = 0;
-      const auto* p = static_cast<const std::uint8_t*>(t->columns[k]);
-      const std::uint32_t eb = bf::ColumnTypeBytes(ci->type);
-      std::memcpy(&x, p + std::uint64_t{row} * eb, eb);
-      sum += x;
-    }
-  };
+  return sum;
+}
+
+// Every row reference and row range into its target row.
+inline std::uint64_t WalkRowReferences(const BankView& v) {
+  std::uint64_t sum = 0;
   for (const RowRef& r : kRowRefs) {
     for (std::uint32_t i = 0; i < v.Rows(r.chunk); ++i) {
       std::uint64_t x = 0;
       Cell(v, r.chunk, r.col, i, &x);
-      if (x != bf::kNone) readRow(r.target, static_cast<std::uint32_t>(x));
+      if (x != bf::kNone) sum += ReadRow(v, r.target, static_cast<std::uint32_t>(x));
     }
   }
   for (const RangeRef& r : kRangeRefs) {
@@ -402,42 +421,56 @@ inline std::uint64_t DeepWalk(const BankView& v) {
       std::uint64_t first = 0, count = 0;
       Cell(v, r.chunk, r.first, i, &first);
       Cell(v, r.chunk, r.count, i, &count);
-      for (std::uint64_t k = 0; k < count && k < 4096; ++k) readRow(r.target, static_cast<std::uint32_t>(first + k));
-      if (count > 0) readRow(r.target, static_cast<std::uint32_t>(first + count - 1));
+      for (std::uint64_t k = 0; k < count && k < 4096; ++k) sum += ReadRow(v, r.target, static_cast<std::uint32_t>(first + k));
+      if (count > 0) sum += ReadRow(v, r.target, static_cast<std::uint32_t>(first + count - 1));
     }
   }
+  return sum;
+}
+
+// Every blob byte range, and the references whose target table depends on a kind column.
+inline std::uint64_t WalkBlobAndKindReferences(const BankView& v) {
+  std::uint64_t sum = 0;
   for (const BlobRef& r : kBlobRefs) {
     const ByteSpan blob = v.Chunk(r.target);
     for (std::uint32_t i = 0; i < v.Rows(r.chunk); ++i) {
       std::uint64_t off = 0, len = 0;
       Cell(v, r.chunk, r.off, i, &off);
       Cell(v, r.chunk, r.len, i, &len);
-      if (len > 0) sum += blob.data[off] + blob.data[off + len - 1];
+      if (len > 0 && blob.data != nullptr) sum += blob.data[off] + blob.data[off + len - 1];
     }
   }
   for (std::uint32_t i = 0; i < v.Rows(ch::CLIP); ++i) {
     const std::uint32_t k = v.Column<snd::bank::col::CLIP_kind>()[i];
     const std::uint32_t tgt[3] = {ch::ASST, ch::EVNT, ch::SYNP};
-    readRow(tgt[k], v.Column<snd::bank::col::CLIP_target>()[i]);
+    sum += ReadRow(v, tgt[k], v.Column<snd::bank::col::CLIP_target>()[i]);
   }
   for (std::uint32_t i = 0; i < v.Rows(ch::SNPV); ++i) {
     const std::uint32_t k = v.Column<snd::bank::col::SNPV_targetKind>()[i];
     const std::uint32_t tgt[3] = {ch::BUSS, ch::EFFX, ch::SEND};
-    readRow(tgt[k], v.Column<snd::bank::col::SNPV_targetRow>()[i]);
+    sum += ReadRow(v, tgt[k], v.Column<snd::bank::col::SNPV_targetRow>()[i]);
   }
   for (std::uint32_t i = 0; i < v.Rows(ch::DUCK); ++i) {
     const std::uint32_t k = v.Column<snd::bank::col::DUCK_kind>()[i];
-    readRow(k == 0 ? ch::BUSS : ch::CATG, v.Column<snd::bank::col::DUCK_source>()[i]);
+    sum += ReadRow(v, k == 0 ? ch::BUSS : ch::CATG, v.Column<snd::bank::col::DUCK_source>()[i]);
   }
-  // Follow every nesting chain and category chain to its end; the 2.0 order
-  // rules promise termination within `rows` steps.
+  return sum;
+}
+
+// Every category chain to its end; the 2.0 order rules promise termination within `rows` steps.
+inline std::uint64_t WalkCategoryChains(const BankView& v) {
+  std::uint64_t sum = 0;
   for (std::uint32_t r = 0; r < v.Rows(ch::CATG); ++r) {
     std::uint32_t at = r, steps = 0;
     while (at != bf::kNone && steps++ <= v.Rows(ch::CATG)) at = v.Column<snd::bank::col::CATG_parent>()[at];
     sum += steps;
   }
-  sum += ResolveAllAliases(v);
-  // Typed helpers, including out-of-range rows.
+  return sum;
+}
+
+// Typed asset and stream helpers, including out-of-range rows.
+inline std::uint64_t WalkAssetsAndStreams(const BankView& v) {
+  std::uint64_t sum = 0;
   const std::uint32_t assets = v.Rows(ch::ASST);
   for (std::uint32_t a = 0; a <= assets + 1; ++a) {
     sum += Touch(v.WaveData(a)) + Touch(v.AssetExtra(a)) + Touch(v.Preload(a));
@@ -453,6 +486,12 @@ inline std::uint64_t DeepWalk(const BankView& v) {
     const char* p = v.StreamPath(s);
     if (p != nullptr) sum += std::strlen(p);
   }
+  return sum;
+}
+
+// Strings, names and GUIDs, including out-of-range offsets and ids.
+inline std::uint64_t WalkStringsAndIds(const BankView& v) {
+  std::uint64_t sum = 0;
   for (std::uint64_t off : {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0xFFFFFFFFu}}) {
     const char* p = v.String(static_cast<std::uint32_t>(off));
     if (p != nullptr) sum += std::strlen(p);
@@ -469,7 +508,12 @@ inline std::uint64_t DeepWalk(const BankView& v) {
   }
   (void)v.Guid(0, nullptr, nullptr);
   (void)v.Name(0);
-  sum += v.DspNeed().instanceBytes + v.DspNeed().instanceCount;
+  return sum + v.DspNeed().instanceBytes + v.DspNeed().instanceCount;
+}
+
+// Every physics table, including the one past the end.
+inline std::uint64_t WalkPhysicsTables(const BankView& v) {
+  std::uint64_t sum = 0;
   const std::uint32_t pt = v.PhysTableCount();
   for (std::uint32_t i = 0; i <= pt && i < 100000; ++i) {
     snd::bank::PhysTableView t;
@@ -488,6 +532,23 @@ inline std::uint64_t DeepWalk(const BankView& v) {
     if (m > 0) sum += static_cast<std::uint64_t>(t.curves[m - 1].massToPitchCents[1] != 0.0f);
   }
   (void)v.PhysTable(pt, nullptr);
+  return sum;
+}
+
+// Every accessor of BankView, every reference followed into its target
+// (reading every column of the target row), every blob byte range touched.
+// Only call on a bank that passed CheckInvariants (otherwise this can read
+// out of bounds by design).
+inline std::uint64_t DeepWalk(const BankView& v) {
+  std::uint64_t sum = ReadAllColumns(v);
+  sum += WalkHeaderAndChunks(v);
+  sum += WalkRowReferences(v);
+  sum += WalkBlobAndKindReferences(v);
+  sum += WalkCategoryChains(v);
+  sum += ResolveAllAliases(v);
+  sum += WalkAssetsAndStreams(v);
+  sum += WalkStringsAndIds(v);
+  sum += WalkPhysicsTables(v);
   return sum;
 }
 

@@ -1,0 +1,11 @@
+{
+  "name": "buildtool",
+  "description": "ビルドツール: プロジェクトからバンクを作る",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^buildtool/"
+    }
+  ]
+}

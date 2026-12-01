@@ -10,6 +10,15 @@
 #include "snd/platform/simd.hpp"
 #include "snd/test/test.hpp"
 
+#if defined(SND_SIMD_TEST_HAVE_AVX2)
+#include "snd/platform/cpu.hpp"
+// AVX2 + FMA usable on this CPU and OS (cpuid + XCR0; portable across compilers).
+static bool CpuHasAvx2Fma() noexcept {
+  const auto& f = snd::platform::GetCpuFeatures();
+  return f.avx2 && f.fma;
+}
+#endif
+
 namespace {
 
 constexpr std::uint32_t kN = 128;
@@ -97,7 +106,7 @@ SND_TEST(Simd, NativeMatchesScalar) {
 
 #if defined(SND_SIMD_TEST_HAVE_AVX2)
 SND_TEST(Simd, Avx2MatchesScalar) {
-  if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) {
+  if (!CpuHasAvx2Fma()) {
     snd::test::Note("CPU without AVX2/FMA: AVX2 path not run");
     return;
   }

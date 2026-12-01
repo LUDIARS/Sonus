@@ -1,5 +1,6 @@
 // Recording files (design.md 11.3).
 #include "snd/tool/recording_file.hpp"
+#include "snd/tool/file_open.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -141,15 +142,18 @@ bool DecodeRecording(const std::uint8_t* data, std::uint64_t bytes, Recording* o
 bool SaveRecording(const std::string& path, const Recording& r, std::string* error) {
   const std::vector<std::uint8_t> bytes = EncodeRecording(r);
   const std::string tmp = path + ".sonus-tmp";
-  std::FILE* f = std::fopen(tmp.c_str(), "wb");
+  std::FILE* f = snd::tool::OpenFileUtf8(tmp, "wb");
   if (f == nullptr) {
     if (error != nullptr) *error = "cannot create '" + tmp + "'";
     return false;
   }
   const bool wrote = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
   const bool closed = std::fclose(f) == 0;
-  if (!wrote || !closed || std::rename(tmp.c_str(), path.c_str()) != 0) {
-    std::remove(tmp.c_str());
+  std::error_code ec;
+  if (wrote && closed) std::filesystem::rename(snd::tool::PathFromUtf8(tmp), snd::tool::PathFromUtf8(path), ec);
+  if (!wrote || !closed || ec) {
+    std::error_code ignored;
+    std::filesystem::remove(snd::tool::PathFromUtf8(tmp), ignored);
     if (error != nullptr) *error = "cannot write '" + path + "'";
     return false;
   }
@@ -157,7 +161,7 @@ bool SaveRecording(const std::string& path, const Recording& r, std::string* err
 }
 
 bool LoadRecording(const std::string& path, Recording* out, std::string* error) {
-  std::FILE* f = std::fopen(path.c_str(), "rb");
+  std::FILE* f = snd::tool::OpenFileUtf8(path, "rb");
   if (f == nullptr) {
     if (error != nullptr) *error = "cannot open '" + path + "'";
     return false;

@@ -18,3 +18,7 @@ compile_commands.json
 
 # エージェントの作業ツリー
 .claude/worktrees/
+
+# Anatomia: analysis caches (only the layer declaration is tracked)
+/.anatomia/*
+!/.anatomia/layers.json

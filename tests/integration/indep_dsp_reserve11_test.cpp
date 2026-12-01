@@ -6,6 +6,7 @@
 //  - compute not set: the bank's DSPN is reserved (fallback).
 //  - compute refuses: FAILED / SND_ERR_INVALID_ARGUMENT, reserve() never called, no leak.
 //  - reserve refuses: FAILED / SND_ERR_OUT_OF_BUDGET, nothing reserved, no leak.
+#include "snd/test/aligned_alloc.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -29,8 +30,8 @@ namespace {
 class Counting final : public snd::IAllocator {
  public:
   void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag) override {
-    void* p = nullptr;
-    if (posix_memalign(&p, align < sizeof(void*) ? sizeof(void*) : align, bytes == 0 ? 1 : bytes) != 0) return nullptr;
+    void* p = snd::test::AlignedAlloc(bytes, align);
+    if (p == nullptr) return nullptr;
     std::lock_guard<std::mutex> l(m_);
     live_.insert(p);
     return p;
@@ -39,7 +40,7 @@ class Counting final : public snd::IAllocator {
     if (p == nullptr) return;
     std::lock_guard<std::mutex> l(m_);
     live_.erase(p);
-    std::free(p);
+    snd::test::AlignedFree(p);
   }
   std::size_t Live() {
     std::lock_guard<std::mutex> l(m_);

@@ -1,0 +1,11 @@
+{
+  "name": "livelink",
+  "description": "ライブリンク: ツールと実行中のゲームを結ぶプロトコルとサーバ",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^livelink/"
+    }
+  ]
+}
