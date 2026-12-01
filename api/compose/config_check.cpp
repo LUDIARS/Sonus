@@ -6,17 +6,35 @@
 
 namespace snd::compose {
 
+namespace {
+
+// Bytes of the caller's struct to copy for a struct_size, 0 = not an accepted layout.
+// 1.0, 1.1 and the first 1.2 end on their last field; the 1.2-host and pre-1.3 layouts
+// are recognised by their sizeof, whose tail padding holds the start of the next field.
+std::size_t ConfigBytesToCopy(std::size_t size) noexcept {
+  if (size >= sizeof(snd_config)) return sizeof(snd_config);  // this version or a newer minor
+  if (size == kConfigSize10 || size == kConfigSize11 || size == kConfigSize12) return size;
+  if (size == kConfigSize12Host) return kConfigEnd12Host;
+  if (size == kConfigSizePre13) return kConfigEndPre13;
+  return 0u;
+}
+
+}  // namespace
+
 snd_result NormalizeConfig(const snd_config* in, snd_config* out) noexcept {
   if (in == nullptr || out == nullptr) return SND_ERR_INVALID_ARGUMENT;
   if ((in->contract_version >> 16) != SND_CONTRACT_VERSION_MAJOR) return SND_ERR_VERSION_MISMATCH;
   const std::size_t size = in->struct_size;
-  // A known layout end: 1.0, 1.1, the first 1.2 (before the host fields), this version, or
-  // a longer (newer minor) struct.
-  if (size != kConfigSize10 && size != kConfigSize11 && size != kConfigSize12 && size < sizeof(snd_config)) {
-    return SND_ERR_VERSION_MISMATCH;
-  }
+  const std::size_t copy = ConfigBytesToCopy(size);
+  if (copy == 0u) return SND_ERR_VERSION_MISMATCH;
   snd_config_init(out);  // defaults for the fields a shorter struct does not have
-  std::memcpy(static_cast<void*>(out), in, size < sizeof(snd_config) ? size : sizeof(snd_config));
+  std::memcpy(static_cast<void*>(out), in, copy);
+  if (size < sizeof(snd_config)) {
+    // 1.3 (F13, D-220): a game built against an earlier header keeps the sound it had.
+    out->output_profile_mode = SND_OUTPUT_PROFILE_OFF;
+    out->max_binaural_voices = 0u;
+    out->output_downmix = 0u;
+  }
   out->struct_size = static_cast<std::uint32_t>(sizeof(snd_config));
   out->contract_version = SND_CONTRACT_VERSION;
 #if !SND_LIVELINK
@@ -59,6 +77,15 @@ snd_result ValidateConfig(const snd_config& c, bool liveLink) noexcept {
     while (n < kMaxFileSystemRootBytes && c.file_system_root[n] != '\0') ++n;
     if (n + 1u >= kMaxFileSystemRootBytes) return SND_ERR_INVALID_ARGUMENT;  // as DefaultFileSystem::Init
   }
+  // 1.3 (D-228, D-232, D-236).
+  if (c.output_profile_mode > SND_OUTPUT_PROFILE_OFF) return SND_ERR_INVALID_ARGUMENT;
+  if (!std::isfinite(c.output_profile_transition_ms) || c.output_profile_transition_ms < 0.0f ||
+      c.output_profile_transition_ms > 10000.0f) {
+    return SND_ERR_INVALID_ARGUMENT;
+  }
+  if (c.max_binaural_voices > 0xFFFFu) return SND_ERR_INVALID_ARGUMENT;
+  if (c.binaural_quality > SND_BINAURAL_QUALITY_PINNA) return SND_ERR_INVALID_ARGUMENT;
+  if (c.output_downmix > 1u) return SND_ERR_INVALID_ARGUMENT;
   if (c.max_registered_threads == 0u) return SND_ERR_INVALID_ARGUMENT;
   if (liveLink && c.max_registered_threads >= 64u) return SND_ERR_INVALID_ARGUMENT;  // core takes at most 64
   return SND_OK;
