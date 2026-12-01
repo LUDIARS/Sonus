@@ -1136,6 +1136,70 @@
       ]
     },
     {
+      "file": "dsp/src/pan.cpp",
+      "standard": "c++20",
+      "includes": [
+        "dsp/include",
+        "dsp/src",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "platform/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "SND_SIMD_FORCE_SCALAR=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "dsp/src/binaural.cpp",
+      "standard": "c++20",
+      "includes": [
+        "dsp/include",
+        "dsp/src",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "platform/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "SND_SIMD_FORCE_SCALAR=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "dsp/test/binaural_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "dsp/include",
+        "base/include",
+        "platform/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "api/compose/c_api_device.cpp",
       "standard": "c++20",
       "includes": [

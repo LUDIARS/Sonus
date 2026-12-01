@@ -15,5 +15,7 @@ set(SND_DSP_SOURCES
   # Stage 7-D: FFT, time stretch, convolution (D-208..D-215).
   src/fft.cpp
   src/time_stretch.cpp
-  src/fx_convolution.cpp)
+  src/fx_convolution.cpp
+  # Device-adaptive audio: parametric binaural kernel (FINAL F8, S10).
+  src/binaural.cpp)
 snd_add_module(dsp SOURCES ${SND_DSP_SOURCES})
