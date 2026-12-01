@@ -79,6 +79,10 @@ enum class EventType : std::uint16_t {
   Underrun = 7,     // a = frames of silence inserted
   LodChange = 8,    // a = new LOD level, b = old level
   ReservationLate = 9,  // object = target handle, a = ReservationLateRule applied, b = deferrals
+  // 1.3 (D-229): output profile selected. detail = source, a = flags, object = profile | (uint64)snapshot << 32,
+  // b = cmd::PackOutputDevice(used device), c = spatialEffective | stage << 8 | latencyPolicy << 16 | mode << 24,
+  // arg0 = latency offset (double bits), arg1 = transition seconds (float bits). The game dispatch ignores it.
+  OutputProfile = 10,
 };
 
 struct EventRecord {

@@ -116,7 +116,7 @@ typedef uint32_t snd_output_kind;
   X(file_system_root, fileSystemRoot, const char*, const char*, NULL)                             \
   X(output_kind, outputKind, snd_output_kind, ::snd::OutputKind, SND_OUTPUT_PLATFORM)
 
-/* Top level, added in stage 3 (coverage, D-132; contract minor, version not bumped yet).
+/* Top level, added in stage 3 (coverage, D-132; contract 1.3 (D-220)).
  * Stored at the END of snd_config (after the 1.2 host fields): a shorter struct gets the
  * defaults. Heavy voice effects (7 "再生単位のフィルタ"): a fixed pool allocated at
  * snd_create (MemTag::DspPool) of max_voice_effects slots of voice_effect_bytes each.
@@ -141,6 +141,37 @@ typedef uint32_t snd_output_kind;
 #define SND_CONFIG_TOP_S3_SPATIAL(X) \
   X(doppler_factor, dopplerFactor, float, float, 1.0f) \
   X(speed_of_sound, speedOfSound, float, float, 343.0f)
+
+/* Top level, added in contract 1.3 (D-220, D-228, D-232, D-236): output profiles, binaural
+ * rendering and the bridge downmix. Stored at the END of snd_config (after the stage-3
+ * fields). A config whose struct_size is an accepted shorter layout (1.0, 1.1, first 1.2,
+ * 1.2 with the host fields, or the layout before 1.3) does NOT get the defaults of the first,
+ * third and fifth field: it gets output_profile_mode = SND_OUTPUT_PROFILE_OFF,
+ * max_binaural_voices = 0 and output_downmix = 0, so a game built against an earlier header
+ * sounds as before; output_profile_transition_ms and binaural_quality keep the defaults
+ * (they have no effect then).
+ *  - output_profile_mode: SND_OUTPUT_PROFILE_AUTO / MANUAL / OFF (types.h); above OFF:
+ *    SND_ERR_INVALID_ARGUMENT.
+ *  - output_profile_transition_ms: cross-fade of a profile switch; finite and in [0, 10000],
+ *    else SND_ERR_INVALID_ARGUMENT.
+ *  - max_binaural_voices: real voices rendered binaurally at once, 0..65535 (above:
+ *    SND_ERR_INVALID_ARGUMENT); clamped to max_real_voices + fade_reserve_voices. 0 = no
+ *    binaural memory.
+ *  - binaural_quality: SND_BINAURAL_QUALITY_BASIC / PINNA; above PINNA:
+ *    SND_ERR_INVALID_ARGUMENT.
+ *  - output_downmix (D-232): 1 = a render wider than the device (4 / 6 / 8 channels on fewer)
+ *    is folded with the ITU matrix; 0 = the extra render channels are dropped (D-95, the
+ *    behaviour before 1.3); above 1: SND_ERR_INVALID_ARGUMENT. As the fifth 4-byte field it
+ *    also makes the last field end at sizeof(snd_config) on LP64 / LLP64, so no 1.3 field
+ *    sits in tail padding.
+ * The first four are checked by snd_create and core::System::Create; output_downmix only by
+ * snd_create (core does not read it). */
+#define SND_CONFIG_TOP_1_3(X)                                                                             \
+  X(output_profile_mode, outputProfileMode, snd_output_profile_mode, ::snd::OutputProfileMode, SND_OUTPUT_PROFILE_AUTO) \
+  X(output_profile_transition_ms, outputProfileTransitionMs, float, float, 250.0f)                        \
+  X(max_binaural_voices, maxBinauralVoices, uint32_t, uint32_t, 16u)                                      \
+  X(binaural_quality, binauralQuality, snd_binaural_quality, ::snd::BinauralQuality, SND_BINAURAL_QUALITY_PINNA) \
+  X(output_downmix, outputDownmix, uint32_t, uint32_t, 1u)
 
 /* Memory budgets (3.3) ----------------------------------------------------- */
 #define SND_CONFIG_MEMORY(X)                                                                      \
@@ -277,6 +308,8 @@ typedef struct snd_config {
   /* --- stage 3 (coverage): voice effects (D-132) --- */
   SND_CONFIG_TOP_S3_VOICE_FX(SND_CONFIG_C_FIELD)
   SND_CONFIG_TOP_S3_SPATIAL(SND_CONFIG_C_FIELD)
+  /* --- contract 1.3 (D-220): output profiles, binaural, bridge downmix --- */
+  SND_CONFIG_TOP_1_3(SND_CONFIG_C_FIELD)
 } snd_config;
 
 /* Upper bound of max_pitch_ratio (= dsp kResamplerMaxRatio). */
@@ -300,6 +333,7 @@ static inline void snd_config_init(snd_config* cfg) {
   SND_CONFIG_TOP_1_2_HOST(SND_CONFIG_INIT_TOP)
   SND_CONFIG_TOP_S3_VOICE_FX(SND_CONFIG_INIT_TOP)
   SND_CONFIG_TOP_S3_SPATIAL(SND_CONFIG_INIT_TOP)
+  SND_CONFIG_TOP_1_3(SND_CONFIG_INIT_TOP)
   SND_CONFIG_MEMORY(SND_CONFIG_INIT_MEMORY)
   SND_CONFIG_COMMANDS(SND_CONFIG_INIT_COMMANDS)
   SND_CONFIG_JOBS(SND_CONFIG_INIT_JOBS)
