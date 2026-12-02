@@ -26,6 +26,8 @@
 #include "snd/base/mutex.hpp"
 #include "snd/codec/registry.hpp"
 #include "snd/core/core.hpp"
+#include "snd/core/output_profile.hpp"
+#include "snd/internal/common.hpp"
 #include "snd/ext/allocator.hpp"
 #include "snd/ext/file_system.hpp"
 #include "snd/ext/job_system.hpp"
@@ -159,6 +161,11 @@ struct snd_system {
   float focusGain = 1.0f;             // audio thread: SND_FOCUS_SILENCE ramp
   snd::compose::DeviceEventFlags deviceEvents;
   std::atomic<std::uint32_t> resumeRequested{0};  // snd_resume from a non-owner thread
+  // Audio thread only (1.3, F17): the bridge downmix for the last (core, device) channel pair;
+  // bridgeIn == 0 = not computed yet. Used when config.output_downmix != 0.
+  snd::PanMatrix bridgeMatrix{};
+  std::uint32_t bridgeIn = 0;
+  std::uint32_t bridgeOut = 0;
 
   // --- output device facts (1.3, D-223..D-226; device_info.hpp; owner thread unless noted) ---
   snd::compose::HostDeviceReportSlot hostReport;  // any thread writes, the owner reads (bounded)
@@ -173,6 +180,10 @@ struct snd_system {
   void* deviceCallbackUser = nullptr;
   mutable snd::base::Mutex deviceInfoLock;  // guards publishedInfo (owner writes, any thread reads)
   snd_output_device_info publishedInfo{};
+  // Owner thread (S4 / S5, device_profile_hook.cpp): the device last given to core's profile
+  // selection, and whether recording it failed (full arena): retried at the next snd_update.
+  snd::core::profile::DeviceInput deviceInput{};
+  bool deviceInputPending = false;
 
   // --- callbacks (owner thread) ----------------------------------------------------------
   // The game's callbacks. Core gets trampolines (user = this system): on_end of a synth

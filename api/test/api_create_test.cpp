@@ -524,17 +524,20 @@ SND_TEST(ApiCreate, OneThreeFieldBoundaries) {
   check([](snd_config& c) { c.output_downmix = 0u; }, SND_OK);
 }
 
-// 1.3 (D-238): the five remaining functions (profiles, binaural) are stubs until WP-08.
-SND_TEST(ApiCreate, OneThreeFunctionsAreStubs) {
+// 1.3 (WP-08): the five profile / binaural functions are implemented (api_output_profile_test);
+// with no system they refuse the call and write nothing.
+SND_TEST(ApiCreate, OneThreeFunctionsRefuseNull) {
   snd_output_profile_state state = snd::MakeOutputProfileState();
   snd_binaural_info bin = snd::MakeBinauralInfo();
-  // WP-05 (device facts) is implemented: api_output_device_test.
-  // WP-08: profiles and binaural.
-  SND_CHECK_EQ(snd_set_output_profile_mode(nullptr, SND_OUTPUT_PROFILE_AUTO), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_select_output_profile(nullptr, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_set_output_latency_offset(nullptr, 0.0), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_get_output_profile_state(nullptr, &state), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_get_binaural_info(nullptr, &bin), SND_ERR_NOT_IMPLEMENTED);
+  const snd_output_profile_state state0 = state;
+  const snd_binaural_info bin0 = bin;
+  SND_CHECK_EQ(snd_set_output_profile_mode(nullptr, SND_OUTPUT_PROFILE_AUTO), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_select_output_profile(nullptr, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_set_output_latency_offset(nullptr, 0.0), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_get_output_profile_state(nullptr, &state), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_get_binaural_info(nullptr, &bin), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK(std::memcmp(&state, &state0, sizeof(state)) == 0);
+  SND_CHECK(std::memcmp(&bin, &bin0, sizeof(bin)) == 0);
 }
 
 // 1.3 (D-238): the mock's latency can be changed by a test.
