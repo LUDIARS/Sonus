@@ -930,3 +930,41 @@ SND_TEST(ApiOutputDevice, BoundedOwnerRead) {
   SND_CHECK_EQ(snd_update(r.sys), SND_OK);
   SND_CHECK_EQ(rec.calls.size(), 1u);
 }
+
+// A device latency core cannot use at create (NaN, negative, >= 60 s) is fed to core as 0, the
+// value the query shows; a later usable 0.0 (device or host) and 0.02 keep both in agreement.
+SND_TEST(ApiOutputDevice, UnusableLatencyAtCreate) {
+  const snd_config cfg = SmallConfig();
+  const float ahead = static_cast<float>(double(cfg.render_ahead_blocks) * cfg.block_size / cfg.sample_rate);
+  for (double bad : {std::numeric_limits<double>::quiet_NaN(), -0.5, 70.0}) {
+    snd::mock::NullDeviceConfig dc;
+    dc.latencySeconds = bad;
+    Rig r(SmallConfig(), dc);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.0);
+    r.Step(2);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // The device now says 0.0: no change for the query, core still agrees.
+    r.device.SetLatencySeconds(0.0);
+    r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED));
+    r.Step();
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.0);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // A host report of exactly 0.0: accepted, LATENCY_REPORTED, still 0 in both.
+    const snd_output_device_report h0 = Report(0u, 0u, "", 0.0);
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &h0), SND_OK);
+    r.Step();
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(rec.calls[0].output_latency_seconds, 0.0);
+    SND_CHECK_EQ(rec.calls[0].flags, SND_DEVICE_INFO_LATENCY_REPORTED);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // 0.02 from the host: both follow.
+    const snd_output_device_report h2 = Report(0u, 0u, "", 0.02);
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &h2), SND_OK);
+    r.Step();
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.02);
+    SND_CHECK(WaitStatsLatency(r, ahead + 0.02f));
+  }
+}

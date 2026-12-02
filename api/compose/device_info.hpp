@@ -59,6 +59,10 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept;
 // Owner thread, inside snd_update: the game's device callback when a change is not delivered yet.
 void DeliverDeviceChanged(snd_system& sys) noexcept;
 
+// A device / host latency core and the query accept: finite and in [0, 60); anything else -> 0.
+// Used for the value at create (CoreDesc, SetOutputLatency), so core and the query agree from the start.
+double UsableLatency(double seconds) noexcept;
+
 // snd_report_output_device is refused (UNSUPPORTED) when Sonus's own OS backend is the device.
 bool ReportAllowed(std::uint32_t source) noexcept;
 // Pure: the error list of snd_report_output_device for a struct already completed to our size.

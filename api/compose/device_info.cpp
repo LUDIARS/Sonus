@@ -53,6 +53,8 @@ void Publish(snd_system& sys) noexcept {
 
 }  // namespace
 
+double UsableLatency(double seconds) noexcept { return LatencyUsable(seconds) ? seconds : 0.0; }
+
 bool ReportAllowed(std::uint32_t source) noexcept { return source != SND_DEVICE_INFO_SOURCE_PLATFORM; }
 
 snd_result ValidateDeviceReport(const snd_output_device_report& r) noexcept {
@@ -176,7 +178,7 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
 
   snd_output_device_info next = BuildDeviceInfo(in);
   if (!initial && SameDeviceState(next, sys.deviceInfo)) return;
-  if (next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
+  if (initial || next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
     sys.core->SetOutputLatency(next.output_latency_seconds);  // 8.1: notification timing follows the device
   }
   next.change_count = initial ? 0u : sys.deviceInfo.change_count + 1u;
