@@ -159,3 +159,5 @@ set_tests_properties(core_output_stage_test PROPERTIES TIMEOUT 600)
 # Output stage load: 128 real voices with the COMPACT_SPEAKER stage < 30 % of the block (enforced in Release).
 snd_add_test(core_output_stage_load_test SOURCES core_output_stage_load_test.cpp LINK ${_core_test_link})
 set_tests_properties(core_output_stage_load_test PROPERTIES TIMEOUT 300)
+# Bank format 2.2 OPRF rows through the core reader (seam S7, WP-09): banks built by the build tool.
+snd_add_test(core_output_profile_bank_test SOURCES core_output_profile_bank_test.cpp LINK ${_core_test_link})
