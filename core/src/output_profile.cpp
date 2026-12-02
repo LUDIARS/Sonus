@@ -179,7 +179,12 @@ void Refresh(Impl& im, double offset) noexcept {
   const std::uint32_t slot = SnapSlotOf(im, f.snapshot);
   if (slot != p.snapSlot) {
     float seconds = 0.0f;
-    RampSnapshot(im, slot, TransitionFrames(im, f, slot, &seconds));
+    const std::uint32_t frames = TransitionFrames(im, f, slot, &seconds);
+    RampSnapshot(im, slot, frames);
+    if (slot != kNoSnap) {  // the snapshot ramps in (its bank registered late): report the ramp
+      p.flags |= SND_OUTPUT_PROFILE_FLAG_TRANSITIONING;
+      if (im.clock + frames > p.transitionEnd) p.transitionEnd = im.clock + frames;
+    }
   }
   if (f.snapshot != 0u && slot == kNoSnap) {
     p.flags |= SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING;
