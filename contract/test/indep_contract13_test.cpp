@@ -846,7 +846,8 @@ SND_TEST(IndepContract13, LatencyOffsetRoundTripExponentSweep) {
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int i = 0; i < 100000; ++i) CheckOffsetRoundTrip(u(rng));
   // Small magnitudes (all decades down to the subnormals).
-  for (double x = 1.0; x > 0.0; x *= 0.5) {
+  for (int e = 0; e >= -1074; --e) {
+    const double x = std::ldexp(1.0, e);
     CheckOffsetRoundTrip(x);
     CheckOffsetRoundTrip(-x);
   }
