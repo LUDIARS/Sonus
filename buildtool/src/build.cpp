@@ -19,6 +19,7 @@
 #include "snd/base/hash.hpp"
 #include "project.hpp"
 #include "self_check.hpp"
+#include "output_profile_emit.hpp"
 #include "snd/buildtool/bank_writer.hpp"
 #include "snd/buildtool/json.hpp"
 #include "patch_runtime.hpp"
@@ -135,7 +136,7 @@ struct BankTables {
       snap{ch::SNAP}, snpv{ch::SNPV}, vlgr{ch::VLGR}, duck{ch::DUCK}, asst{ch::ASST}, seek{ch::SEEK},
       strm{ch::STRM}, synp{ch::SYNP}, mseg{ch::MSEG}, mpls{ch::MPLS}, mple{ch::MPLE}, mstm{ch::MSTM},
       msta{ch::MSTA}, mtrn{ch::MTRN}, mstg{ch::MSTG}, mmrk{ch::MMRK}, mtmp{ch::MTMP}, name{ch::NAME},
-      guid{ch::GUID}, alis{ch::ALIS};
+      guid{ch::GUID}, alis{ch::ALIS}, oprf{ch::OPRF};
   std::vector<std::uint8_t> wave, prel, spth, efbl, strs, phys, ptch;
   std::map<const Object*, std::pair<std::uint32_t, std::uint32_t>> patchRanges;
   std::vector<patch::Program> programs;               // provisional XPCH chunk (patch.hpp)
@@ -258,6 +259,7 @@ bool Builder::Run() {
   }
   std::vector<const Object*> order;
   if (!OrderBanks(&order) || d_.errors() > 0) return false;
+  detail::CheckOutputProfiles(p_, [this](const std::string& a, const std::string& b) { return CanReach(a, b); }, d_);
   for (const Object* b : order) {
     if (bankIsLanguage_[b->name]) {
       if (languages_.empty()) {
@@ -2124,6 +2126,10 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
     t.duck.F32(col::DUCK_releaseMs, r, static_cast<float>(p_.Num(*dk, dk->doc, "releaseMs", 200, d_)));
     t.duck.F32(col::DUCK_thresholdDb, r, static_cast<float>(p_.Num(*dk, dk->doc, "thresholdDb", 0, d_)));
   }
+  for (const Object* op : detail::EmitOutputProfiles(p_, bn, t.oprf)) {  // OPRF (bank 2.2, D-233)
+    AddName(t, op->id, op->name, bf::NameKind::OutputProfile);
+    AddGuid(t, *op, bf::NameKind::OutputProfile);
+  }
 
   // ---- physics material tables (9.1, 9.3) -> PHYS ----
   std::vector<const Object*> mats;
@@ -2263,7 +2269,8 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
     // Aliases of objects that have a row in this bank.
     const bool here = (o.kind == Kind::Event && eventRow.count(&o)) || (o.kind == Kind::Bus && busRow.count(&o)) ||
                       (o.kind == Kind::Category && catRow.count(&o)) || (o.kind == Kind::Parameter && params.count(&o)) ||
-                      (o.kind == Kind::Asset && assetRow.count(&o)) || (o.kind == Kind::Snapshot && inBank(&o));
+                      (o.kind == Kind::Asset && assetRow.count(&o)) || (o.kind == Kind::Snapshot && inBank(&o)) ||
+                      (o.kind == Kind::OutputProfile && inBank(&o));
     if (!here) continue;
     for (const Value& a : al->items) {
       if (!a.IsString()) continue;
@@ -2273,6 +2280,7 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
                              : o.kind == Kind::Parameter ? bf::NameKind::Param
                              : o.kind == Kind::Category ? bf::NameKind::Category
                              : o.kind == Kind::Snapshot ? bf::NameKind::Snapshot
+                             : o.kind == Kind::OutputProfile ? bf::NameKind::OutputProfile
                                                         : bf::NameKind::Other;
       const Id oldId = HashId(a.text);
       auto ins = aliasRows.emplace(oldId, std::make_pair(o.id, static_cast<std::uint32_t>(k)));
@@ -2314,7 +2322,7 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
   b.file = bn + (language.empty() ? "" : "." + language) + ".sndb";
   for (TableBuilder* tb : {&t.evnt, &t.trak, &t.clip, &t.actn, &t.buss, &t.send, &t.effx, &t.efpv, &t.parm, &t.curv,
                            &t.cpnt, &t.catg, &t.snap, &t.snpv, &t.vlgr, &t.duck, &t.asst, &t.seek, &t.strm, &t.synp,
-                           &t.mseg, &t.mpls, &t.mple, &t.mstm, &t.msta, &t.mtrn, &t.mstg, &t.mmrk, &t.mtmp, &t.alis}) {
+                           &t.mseg, &t.mpls, &t.mple, &t.mstm, &t.msta, &t.mtrn, &t.mstg, &t.mmrk, &t.mtmp, &t.alis, &t.oprf}) {
     b.writer.AddTable(*tb);
   }
   if (!t.wave.empty()) b.writer.AddBlob(ch::WAVE, t.wave);
@@ -2361,6 +2369,9 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
   for (const auto& [o, idx] : t.programIndex) AddIdEntry("patch", o->name, o->guidText, b.file);
   for (const Object* s : p_.OfKind(Kind::Snapshot)) {
     if (inBank(s)) AddIdEntry("snapshot", s->name, s->guidText, b.file);
+  }
+  for (const Object* op : p_.OfKind(Kind::OutputProfile)) {
+    if (inBank(op)) AddIdEntry("outputProfile", op->name, op->guidText, b.file);
   }
   AddIdEntry("bank", bn, bank.guidText, b.file);
   for (const Object* e : events) {

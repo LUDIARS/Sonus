@@ -1,0 +1,413 @@
+// Output profiles read from registered banks (bank format 2.2 OPRF; seam S7, WP-09).
+//
+// Banks are built by the build tool from in-memory projects (project-format.md "outputProfile"), so
+// this is the whole path: project JSON -> OPRF row -> core's row reader -> selection -> render.
+// Expected values come from the design, never from the implementation's output:
+//   selection   specificity (transport 2 + layout 1) -> priority -> bank registered last -> row
+//               (name order); INHERIT fields take the built-in value of the device (D-227);
+//   ramp        the profile weight of the snapshot is linear 0 -> 1 over F = round(T x rate) frames from
+//               the switch block's start clock; the snapshot is Sfx -12 dB, the bus fader ramps per
+//               block, so the first sample of block k + 1 carries the gain of the end clock of block k
+//               (the pattern of core_output_profile_test / core_mix_test);
+//   conversion  OPRF latencyOffsetMs / transitionMs are milliseconds, the state reports seconds.
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "harness.hpp"
+#include "snd/buildtool/build.hpp"
+#include "snd/buildtool/source.hpp"
+#include "snd/buildtool/wav.hpp"
+#include "snd/core/output_profile.hpp"
+#include "snd/test/rt_guard.hpp"
+
+using namespace coretest;
+using snd::HashId;
+namespace bt = snd::buildtool;
+namespace pf = snd::core::profile;
+
+namespace {
+
+constexpr double kRate = 48000.0;
+constexpr snd::Id kQuiet = HashId("Quiet");
+
+// --- in-memory projects ----------------------------------------------------------------------
+class MemSource final : public bt::ProjectSource {
+ public:
+  void Add(const std::string& path, const std::string& text) { files_[path] = std::vector<std::uint8_t>(text.begin(), text.end()); }
+  void Add(const std::string& path, std::vector<std::uint8_t> bytes) { files_[path] = std::move(bytes); }
+  void ListObjectFiles(std::vector<std::string>* out) const override {
+    for (const auto& [p, b] : files_) {
+      if (p.size() > 5 && p.compare(p.size() - 5, 5, ".json") == 0) out->push_back(p);
+    }
+  }
+  bool ReadFile(const std::string& path, std::vector<std::uint8_t>* out) const override {
+    auto it = files_.find(path);
+    if (it == files_.end()) return false;
+    *out = it->second;
+    return true;
+  }
+
+ private:
+  std::map<std::string, std::vector<std::uint8_t>> files_;
+};
+
+std::uint32_t g_guid = 0x100;
+std::string Guid() {
+  char b[48];
+  std::snprintf(b, sizeof(b), "6f1c0e8a-0000-4000-8000-%012x", g_guid++);
+  return b;
+}
+
+// Bank "Main": Master <- Sfx, a looping DC asset (0.5) played by event "dc" on Sfx, snapshot Quiet =
+// Sfx -12 dB. `banks` adds more banks ({name, dependsOn}); `objects` adds files.
+std::map<std::string, std::vector<std::uint8_t>> Build(const std::vector<std::pair<std::string, std::string>>& banks,
+                                                       const std::vector<std::string>& objects) {
+  MemSource s;
+  s.Add("banks/Main.json", "{\"type\": \"bank\", \"guid\": \"" + Guid() + "\", \"name\": \"Main\"}");
+  for (const auto& [name, dep] : banks) {
+    s.Add("banks/" + name + ".json", "{\"type\": \"bank\", \"guid\": \"" + Guid() + "\", \"name\": \"" + name + "\"" +
+                                         (dep.empty() ? "" : ", \"dependsOn\": [\"" + dep + "\"]") + "}");
+  }
+  s.Add("buses/Master.json", "{\"type\": \"bus\", \"guid\": \"" + Guid() + "\", \"name\": \"Master\", \"bank\": \"Main\"}");
+  s.Add("buses/Sfx.json",
+        "{\"type\": \"bus\", \"guid\": \"" + Guid() + "\", \"name\": \"Sfx\", \"bank\": \"Main\", \"parent\": \"Master\"}");
+  bt::PcmData pcm;
+  pcm.channels = 1;
+  pcm.sampleRate = 48000;
+  pcm.frames = 48000;
+  pcm.samples.assign(48000, 0.5f);
+  s.Add("audio/dc.wav", bt::WriteWav(pcm, bt::WavSampleFormat::Float32));
+  s.Add("assets/dc.json", "{\"type\": \"asset\", \"guid\": \"" + Guid() +
+                              "\", \"name\": \"dc\", \"file\": \"audio/dc.wav\", \"convert\": {\"default\": {\"codec\": \"PCMF\"}}}");
+  s.Add("events/dc.json", "{\"type\": \"event\", \"guid\": \"" + Guid() +
+                              "\", \"name\": \"dc\", \"bank\": \"Main\", \"bus\": \"Sfx\", "
+                              "\"tracks\": [{\"clips\": [{\"asset\": \"dc\", \"loopCount\": 0}]}]}");
+  s.Add("snapshots/Quiet.json", "{\"type\": \"snapshot\", \"guid\": \"" + Guid() +
+                                    "\", \"name\": \"Quiet\", \"bank\": \"Main\", "
+                                    "\"values\": [{\"kind\": \"busVolume\", \"bus\": \"Sfx\", \"value\": -12}]}");
+  std::uint32_t i = 0;
+  for (const std::string& o : objects) s.Add("outputProfiles/p" + std::to_string(i++) + ".json", o);
+  bt::BuildOptions opt;
+  opt.source = &s;
+  opt.projectDir = "mem";
+  std::vector<bt::OutputFile> files;
+  opt.memoryOutput = &files;
+  bt::Diagnostics d;
+  bt::BuildResult r;
+  const bool ok = bt::Build(opt, d, &r);
+  std::string why;
+  for (const bt::Diagnostic& x : d.items()) why += bt::Diagnostics::Format(x) + "\n";
+  SND_CHECK_MSG(ok, "%s", why.c_str());
+  std::map<std::string, std::vector<std::uint8_t>> out;
+  for (bt::OutputFile& f : files) out[f.path] = std::move(f.bytes);
+  return out;
+}
+
+std::string Profile(const std::string& name, const std::string& bank, const std::string& members) {
+  return "{\"type\": \"outputProfile\", \"guid\": \"" + Guid() + "\", \"name\": \"" + name + "\", \"bank\": \"" + bank +
+         "\", " + members + "}";
+}
+
+snd_config Config() {
+  snd_config c = SmallConfig();
+  c.tuning.lod_down_blocks = 0;
+  c.output_profile_mode = SND_OUTPUT_PROFILE_AUTO;
+  return c;
+}
+
+pf::DeviceInput Dev(std::uint32_t kind, std::uint32_t transport = 0, std::uint32_t layout = SND_SPEAKER_LAYOUT_STEREO,
+                    std::uint32_t channels = 2) {
+  return pf::DeviceInput{kind, transport, layout, channels};
+}
+
+snd_output_profile_state State(const Harness& h) {
+  snd_output_profile_state s{};
+  SND_CHECK_EQ(h.sys->GetOutputProfileState(&s), SND_OK);
+  return s;
+}
+
+void Select(Harness& h, const pf::DeviceInput& d) {
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(d), SND_OK);
+  h.Step();
+}
+
+double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
+double Gain(double w) { return std::pow(10.0, -12.0 * w / 20.0); }
+
+}  // namespace
+
+SND_TEST(CoreOutputProfileBank, BankRowBeatsBuiltinAndRamps) {
+  auto banks = Build({}, {Profile("Spk", "Main",
+                                  "\"deviceKinds\": [\"speakers\"], \"snapshot\": \"Quiet\", \"transitionMs\": 50")});
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("Main.sndb", banks["Main.sndb"])), SND_BANK_STATE_LOADED);
+  SND_REQUIRE(h.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+  h.Steps(8);
+  const float ref = h.At(h.TotalFrames() - 1, 0);
+  SND_REQUIRE(ref > 0.1f);
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB)), SND_OK);
+  const std::size_t c0 = h.TotalFrames();
+  const double F = 0.05 * kRate;  // 2400 frames
+  for (std::uint32_t k = 0; k < 14; ++k) {
+    const std::size_t blockStart = h.TotalFrames();
+    h.Step();
+    const double p = Clamp01((static_cast<double>(blockStart) - static_cast<double>(c0)) / F);
+    SND_CHECK_NEAR(h.At(blockStart, 0) / ref, Gain(p), 2e-5);
+  }
+  const snd_output_profile_state s = State(h);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+  SND_CHECK_EQ(s.profile, HashId("Spk"));
+  SND_CHECK_EQ(s.snapshot, kQuiet);
+  SND_CHECK_EQ(s.transition_seconds, 0.05f);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);  // inherit: the built-in of SPEAKERS
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING, 0u);
+  // A device of another kind: the built-in (no snapshot), ramping back.
+  Select(h, Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI));
+  SND_CHECK_EQ(State(h).source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(State(h).snapshot, 0u);
+  SND_CHECK_EQ(State(h).stage, SND_OUTPUT_STAGE_TELEVISION);  // HDMI stereo built-in
+}
+
+SND_TEST(CoreOutputProfileBank, InheritTakesTheBuiltinAndUnitsConvert) {
+  auto banks = Build({}, {Profile("Hp", "Main",
+                                  "\"deviceKinds\": [\"headphones\", \"builtinSpeaker\"], \"snapshot\": \"Quiet\", "
+                                  "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 40")});
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  h.Load("Main.sndb", banks["Main.sndb"]);
+  Select(h, Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG));
+  snd_output_profile_state s = State(h);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+  SND_CHECK_EQ(s.spatial_requested, SND_SPATIAL_MODE_BINAURAL);  // inherit -> built-in of headphones
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(s.latency_policy, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET);
+  SND_CHECK_NEAR(s.latency_offset_seconds, 0.04, 1e-7);  // 40 ms (float column)
+  SND_CHECK_EQ(s.transition_seconds, 0.25f);             // not authored: the config time (250 ms)
+  // The same row on a built-in speaker: its built-in stage, pan.
+  Select(h, Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN));
+  s = State(h);
+  SND_CHECK_EQ(s.profile, HashId("Hp"));
+  SND_CHECK_EQ(s.spatial_requested, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+}
+
+SND_TEST(CoreOutputProfileBank, SpecificityPriorityAndRowOrder) {
+  auto banks = Build({}, {
+      Profile("A", "Main", "\"deviceKinds\": [\"headphones\"], \"priority\": 5"),
+      Profile("B", "Main", "\"deviceKinds\": [\"headphones\"], \"transports\": [\"usb\"]"),
+      Profile("C", "Main", "\"deviceKinds\": [\"headphones\"], \"speakerLayouts\": [\"stereo\"], \"priority\": 9"),
+      Profile("D", "Main", "\"deviceKinds\": [\"headphones\"], \"transports\": [\"usb\"], \"speakerLayouts\": [\"stereo\"]"),
+      Profile("E", "Main", "\"deviceKinds\": [\"headphones\"], \"priority\": 6"),
+      Profile("F", "Main", "\"deviceKinds\": [\"headphones\", \"speakers\"]"),
+      Profile("G", "Main", "\"deviceKinds\": [\"speakers\"]"),
+  });
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  h.Load("Main.sndb", banks["Main.sndb"]);
+  const struct {
+    pf::DeviceInput d;
+    const char* winner;
+  } cases[] = {
+      {Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO), "D"},      // 3
+      {Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_MONO, 1), "B"},     // 2
+      {Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO), "C"},   // 1
+      {Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_MONO, 1), "E"},  // 0, priority 6
+      {Dev(SND_DEVICE_KIND_SPEAKERS), "F"},                                                            // 0, 0, row F < G
+  };
+  for (const auto& c : cases) {
+    Select(h, c.d);
+    SND_CHECK_MSG(State(h).profile == HashId(c.winner), "device %u/%u/%u: profile %08x, expected %s", c.d.kind,
+                  c.d.transport, c.d.layout, State(h).profile, c.winner);
+  }
+  // Manual selection by profile id (no Matches test), and an id that is in no bank.
+  SND_REQUIRE_EQ(h.sys->SelectOutputProfile(0u, HashId("G")), SND_OK);
+  Select(h, Dev(SND_DEVICE_KIND_HDMI));
+  SND_CHECK_EQ(State(h).profile, HashId("G"));
+  SND_CHECK_EQ(State(h).flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, 0u);
+  SND_REQUIRE_EQ(h.sys->SelectOutputProfile(0u, HashId("Nope")), SND_OK);
+  h.Step();
+  SND_CHECK(State(h).flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND);
+}
+
+// Bank registration order across banks; unloading falls back.
+SND_TEST(CoreOutputProfileBank, LastRegisteredBankWinsAndUnloadFallsBack) {
+  auto banks = Build({{"X1", "Main"}, {"X2", "Main"}},
+                     {Profile("InMain", "Main", "\"deviceKinds\": [\"speakers\"], \"stage\": \"off\""),
+                      Profile("One", "X1", "\"deviceKinds\": [\"speakers\"], \"stage\": \"compactSpeaker\""),
+                      Profile("Two", "X2", "\"deviceKinds\": [\"speakers\"], \"stage\": \"television\"")});
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  const snd_bank_handle main = h.Load("Main.sndb", banks["Main.sndb"]);
+  Select(h, Dev(SND_DEVICE_KIND_SPEAKERS));
+  SND_CHECK_EQ(State(h).profile, HashId("InMain"));
+  const snd_bank_handle x2 = h.Load("X2.sndb", banks["X2.sndb"]);
+  SND_CHECK_EQ(State(h).profile, HashId("Two"));
+  const snd_bank_handle x1 = h.Load("X1.sndb", banks["X1.sndb"]);
+  SND_CHECK_EQ(State(h).profile, HashId("One"));  // registered last
+  SND_CHECK_EQ(State(h).stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_REQUIRE_EQ(h.sys->UnloadBank(x1, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  h.Steps(8);
+  SND_CHECK_EQ(State(h).profile, HashId("Two"));
+  SND_REQUIRE_EQ(h.sys->UnloadBank(x2, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  h.Steps(8);
+  SND_CHECK_EQ(State(h).profile, HashId("InMain"));
+  SND_REQUIRE_EQ(h.sys->UnloadBank(main, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  h.Steps(8);
+  SND_CHECK_EQ(State(h).source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(State(h).profile, 0u);
+}
+
+SND_TEST(CoreOutputProfileBank, LateBankLoadRampsIn) {
+  // The build tool never writes a profile whose snapshot is in no reachable bank, and the runtime
+  // refuses to unload a bank another one depends on (SND_ERR_BANK_IN_USE). A hand-written bank
+  // without a dependency (another tool, an older project) can still name a snapshot that arrives
+  // later: SNAPSHOT_MISSING first, then the snapshot ramps in when its bank registers.
+  bt::TableBuilder oprf(bf::chunk::OPRF);
+  const std::uint32_t r = oprf.AddRow();
+  oprf.U32(bf::col::OPRF_id, r, HashId("Late"));
+  oprf.U32(bf::col::OPRF_kindMask, r, 1u << SND_DEVICE_KIND_SPEAKERS);
+  oprf.U32(bf::col::OPRF_snapshot, r, kQuiet);
+  oprf.F32(bf::col::OPRF_transitionMs, r, 50.0f);
+  bt::BankWriter w;
+  w.AddTable(oprf);
+  bt::BankHeaderInfo info;
+  info.bankId = HashId("Prof");
+  const std::vector<std::uint8_t> prof = w.Finish(info);
+  auto banks = Build({}, {});
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("Prof.sndb", prof)), SND_BANK_STATE_LOADED);
+  Select(h, Dev(SND_DEVICE_KIND_SPEAKERS));
+  SND_CHECK_EQ(State(h).profile, HashId("Late"));
+  SND_CHECK_EQ(State(h).snapshot, kQuiet);
+  SND_CHECK(State(h).flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+  h.Load("Main.sndb", banks["Main.sndb"]);
+  SND_CHECK_EQ(State(h).flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING, 0u);
+  SND_CHECK_EQ(State(h).profile, HashId("Late"));
+  // Play DC: the profile weight of Quiet ramps from where the registration put it to 1 (-12 dB).
+  SND_REQUIRE(h.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+  h.Steps(16);  // > 50 ms after the registration
+  const float quiet = h.At(h.TotalFrames() - 1, 0);
+  // Reference: a line output has a neutral built-in (no snapshot, no stage); the weight ramps back to 0
+  // over the config time (250 ms = 47 blocks).
+  Select(h, Dev(SND_DEVICE_KIND_LINE_OUT));
+  h.Steps(60);
+  const float ref = h.At(h.TotalFrames() - 1, 0);
+  SND_REQUIRE(ref > 0.1f);
+  SND_CHECK_NEAR(quiet / ref, Gain(1.0), 2e-5);
+}
+
+// The core reader and the test setter give the same selection for the same rows (seam S7).
+SND_TEST(CoreOutputProfileBank, BankRowsEqualSetterRows) {
+  const std::vector<std::string> profiles = {
+      Profile("Hp", "Main",
+              "\"deviceKinds\": [\"headphones\", \"bluetoothHeadphones\"], \"transports\": [\"bluetooth\", \"bluetoothLe\"], "
+              "\"snapshot\": \"Quiet\", \"spatial\": \"binaural\", \"latency\": \"devicePlusOffset\", "
+              "\"latencyOffsetMs\": 40, \"stage\": \"off\", \"stageAmount\": 1, \"transitionMs\": 300"),
+      Profile("Tv", "Main",
+              "\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"stereo\", \"mono\"], \"stage\": \"television\", "
+              "\"stageAmount\": 0.25, \"latency\": \"offsetOnly\", \"latencyOffsetMs\": -12.5, \"priority\": 3"),
+      Profile("Any", "Main", "\"deviceKinds\": [\"unknown\", \"speakers\", \"hdmi\"], \"spatial\": \"pan\", \"transitionMs\": 0"),
+  };
+  // The same rows by hand, from project-format.md / bank-format.md (rows in name order: Any, Hp, Tv).
+  pf::Candidate rows[3];
+  rows[0].id = HashId("Any");
+  rows[0].kindMask = (1u << SND_DEVICE_KIND_UNKNOWN) | (1u << SND_DEVICE_KIND_SPEAKERS) | (1u << SND_DEVICE_KIND_HDMI);
+  rows[0].fields.spatial = SND_SPATIAL_MODE_PAN;
+  rows[0].fields.transitionSeconds = 0.0f;
+  rows[1].id = HashId("Hp");
+  rows[1].kindMask = (1u << SND_DEVICE_KIND_HEADPHONES) | (1u << SND_DEVICE_KIND_BLUETOOTH_HEADPHONES);
+  rows[1].transportMask = (1u << SND_DEVICE_TRANSPORT_BLUETOOTH) | (1u << SND_DEVICE_TRANSPORT_BLUETOOTH_LE);
+  rows[1].fields.snapshot = kQuiet;
+  rows[1].fields.spatial = SND_SPATIAL_MODE_BINAURAL;
+  rows[1].fields.latency = SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET;
+  rows[1].fields.latencyOffsetSeconds = 40.0f / 1000.0f;
+  rows[1].fields.stage = SND_OUTPUT_STAGE_OFF;
+  rows[1].fields.transitionSeconds = 300.0f / 1000.0f;
+  rows[2].id = HashId("Tv");
+  rows[2].kindMask = 1u << SND_DEVICE_KIND_HDMI;
+  rows[2].layoutMask = (1u << SND_SPEAKER_LAYOUT_STEREO) | (1u << SND_SPEAKER_LAYOUT_MONO);
+  rows[2].fields.stage = SND_OUTPUT_STAGE_TELEVISION;
+  rows[2].fields.stageAmount = 0.25f;
+  rows[2].fields.latency = SND_LATENCY_POLICY_OFFSET_ONLY;
+  rows[2].fields.latencyOffsetSeconds = -12.5f / 1000.0f;
+  rows[2].priority = 3;
+  for (std::uint32_t r = 0; r < 3; ++r) {
+    rows[r].bankSerial = 1;  // the first registration
+    rows[r].row = r;
+  }
+  auto withRows = Build({}, profiles);
+  auto without = Build({}, {});
+  Harness a(Config()), b(Config());
+  SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
+  // The setter's rows are offered from the block the bank registers in, like the bank's own rows.
+  b.sys->SetOutputProfileRowsForTesting(rows, 3u);
+  a.Load("Main.sndb", withRows["Main.sndb"]);
+  b.Load("Main.sndb", without["Main.sndb"]);
+  const pf::DeviceInput devices[] = {
+      Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH),
+      Dev(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH_LE),
+      Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_UNKNOWN),
+      Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI),
+      Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_SURROUND_5, 6),
+      Dev(SND_DEVICE_KIND_SPEAKERS),
+      Dev(SND_DEVICE_KIND_UNKNOWN, 0, SND_SPEAKER_LAYOUT_UNKNOWN, 0),
+      Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN),
+  };
+  for (const pf::DeviceInput& d : devices) {
+    Select(a, d);
+    Select(b, d);
+    snd_output_profile_state sa = State(a), sb = State(b);
+    sa.device_latency_seconds = sb.device_latency_seconds = 0.0;  // sampled at query time
+    sa.timing_latency_seconds = sb.timing_latency_seconds = 0.0;
+    if (std::memcmp(&sa, &sb, sizeof(sa)) != 0) {
+      const auto* pa = reinterpret_cast<const std::uint32_t*>(&sa);
+      const auto* pb = reinterpret_cast<const std::uint32_t*>(&sb);
+      for (std::size_t w = 0; w < sizeof(sa) / 4; ++w) {
+        if (pa[w] != pb[w]) snd::test::Note("word %zu: %08x vs %08x", w, pa[w], pb[w]);
+      }
+    }
+    SND_CHECK_MSG(std::memcmp(&sa, &sb, sizeof(sa)) == 0, "device %u/%u/%u: bank %08x / setter %08x", d.kind, d.transport,
+                  d.layout, sa.profile, sb.profile);
+  }
+  SND_CHECK_EQ(a.all.size(), b.all.size());
+  SND_CHECK(a.all == b.all);  // same output, sample for sample
+  b.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+}
+
+// Several banks of 64 rows each: the selection reads them on the audio thread without allocating.
+SND_TEST(CoreOutputProfileBank, ManyRowsUnderTheRtHooks) {
+  std::vector<std::pair<std::string, std::string>> extra;
+  std::vector<std::string> profiles;
+  const char* kinds[] = {"speakers", "headphones", "hdmi", "lineOut"};
+  for (std::uint32_t b = 0; b < 4; ++b) {
+    const std::string bank = "Many" + std::to_string(b);
+    extra.emplace_back(bank, "Main");
+    for (std::uint32_t r = 0; r < 64; ++r) {
+      profiles.push_back(Profile(bank + "_" + std::to_string(100 + r), bank,
+                                 std::string("\"deviceKinds\": [\"") + kinds[r % 4] + "\"], \"priority\": " +
+                                     std::to_string(r)));
+    }
+  }
+  auto banks = Build(extra, profiles);
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  h.Load("Main.sndb", banks["Main.sndb"]);
+  for (std::uint32_t b = 0; b < 4; ++b) {
+    const std::string f = "Many" + std::to_string(b) + ".sndb";
+    h.Load(f, banks[f]);
+  }
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_LINE_OUT)), SND_OK);
+  h.sys->Update();
+  {
+    SND_RT_SCOPE();
+    h.sys->RenderBlock(h.out.data());
+  }
+  SND_CHECK_EQ(snd::test::rt::UnexpectedTotal(), 0u);
+  // Highest priority for lineOut is row 63 (63 % 4 == 3); the bank registered last wins the tie.
+  SND_CHECK_EQ(State(h).profile, HashId("Many3_163"));
+}
