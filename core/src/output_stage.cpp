@@ -134,8 +134,8 @@ void RunRange(OutputStagePriv& st, float* out, ClockSample c0, std::uint32_t fro
   if (RampValue(r, c0 + from) == 0.0f && RampValue(r, c0 + to) == 0.0f) return;  // linear: 0 throughout
   ++st.processedRanges;
   const std::uint32_t n = st.frames, len = to - from, ch = st.channels;
-  const float* in[kMaxChannels];
-  float* wet[kMaxChannels];
+  const float* in[kMaxChannels] = {};  // value-initialised: gcc -O3 cannot see the loop fill them
+  float* wet[kMaxChannels] = {};
   for (std::uint32_t c = 0; c < ch; ++c) {
     float* w = st.wet + std::size_t{c} * n + from;
     std::memcpy(w, out + std::size_t{c} * n + from, sizeof(float) * len);
