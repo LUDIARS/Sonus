@@ -381,10 +381,11 @@ void RenderRun(Impl& im, RenderSet& set, std::uint32_t chunk, std::uint32_t firs
       ItemInput& in = set.inputs[k];
       in.status = status[k - i];
       const std::size_t itemMark = scratch.used;
+      const std::uint32_t channels = in.channels;  // one count for the loops below
       float* voiceOut[kMaxChannels];
       if ((in.flags & kItemSourceRate) != 0u) {
         bool ok = true;
-        for (std::uint32_t c = 0; c < in.channels; ++c) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
           voiceOut[c] = static_cast<float*>(scratch.Take(sizeof(float) * frames));
           if (voiceOut[c] == nullptr) ok = false;
         }
@@ -398,14 +399,14 @@ void RenderRun(Impl& im, RenderSet& set, std::uint32_t chunk, std::uint32_t firs
         const std::uint32_t pad = dsp::ResamplerPadFrames(dsp::ResamplerGetQuality(rs), im.cfg.maxPitchRatio);
         float* inBase[kMaxChannels];
         float* outAt[kMaxChannels];
-        for (std::uint32_t c = 0; c < in.channels; ++c) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
           inBase[c] = it.out[c] - pad;
           if (in.frameOffset != 0u) std::memset(voiceOut[c], 0, sizeof(float) * in.frameOffset);
           outAt[c] = voiceOut[c] + in.frameOffset;
         }
         dsp::ResamplerProcess(rs, inBase, it.framesRequested, outAt, frames - in.frameOffset, in.ratio0, in.ratio1);
       } else {
-        for (std::uint32_t c = 0; c < in.channels; ++c) voiceOut[c] = it.out[c];
+        for (std::uint32_t c = 0; c < channels; ++c) voiceOut[c] = it.out[c];
       }
       PostProcessItem(im, set, it, in, chunk, voiceOut, t);
       scratch.used = itemMark;

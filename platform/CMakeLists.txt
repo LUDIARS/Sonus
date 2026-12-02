@@ -24,6 +24,8 @@ set(_snd_platform_sources
   src/audio_driver.cpp
   src/workgroup_common.cpp
   src/common/device_callback.cpp
+  src/common/device_kind.cpp
+  src/common/device_name.cpp
   src/common/sample_format.cpp
   src/common/stream_policy.cpp)
 

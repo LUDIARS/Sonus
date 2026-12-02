@@ -126,7 +126,7 @@ void MixBuses(Impl& im) noexcept {
     const BusDef& def = im.busDefs[s];
     const std::uint32_t ch = def.channels == 0u || def.channels > kMaxChannels ? im.cfg.outChannels : def.channels;
     float* buf = BusBuffer(im, s);
-    float* chans[kMaxChannels];
+    float* chans[kMaxChannels] = {};
     for (std::uint32_t c = 0; c < ch; ++c) chans[c] = buf + std::size_t{c} * frames;
     if (rd.busGen[s] != br.generation[s]) {  // new bus row: start at its target, fresh meters
       rd.busGen[s] = br.generation[s];
