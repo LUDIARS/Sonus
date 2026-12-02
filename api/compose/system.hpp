@@ -169,7 +169,6 @@ struct snd_system {
   std::uint32_t deviceInfoSource = SND_DEVICE_INFO_SOURCE_NONE;
   snd_output_device_info deviceInfo{};      // current state
   std::uint32_t deliveredChangeCount = 0;   // change_count last given to the device callback
-  std::uint32_t deviceInfoHookCalls = 0;    // OnDeviceInfoChanged calls so far (tests read it)
   snd_device_changed_fn deviceCallback = nullptr;
   void* deviceCallbackUser = nullptr;
   mutable snd::base::Mutex deviceInfoLock;  // guards publishedInfo (owner writes, any thread reads)

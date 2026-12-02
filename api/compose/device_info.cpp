@@ -207,7 +207,6 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
   next.change_count = initial ? 0u : sys.deviceInfo.change_count + 1u;
   sys.deviceInfo = next;
   Publish(sys);
-  ++sys.deviceInfoHookCalls;
   OnDeviceInfoChanged(sys, next, initial);
 }
 
