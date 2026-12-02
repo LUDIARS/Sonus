@@ -154,7 +154,10 @@ SND_TEST(CoreBinauralLoad, Real128VoicesWithBinauralWithinBudget) {
   totals[0] = pan.cpuAvgUs;
   for (int i = 0; i < 4; ++i) {
     rig.h.sys->SetSpatialModeForTesting(true, limits[i], 0.0f);
-    rig.h.Steps(8);  // steady state: the nearest `limit` are full members
+    // Steady state: the nearest `limit` are full members (8 blocks, more if late chunks froze
+    // some of them while they ramped).
+    rig.h.Steps(8);
+    for (int k = 0; k < 400 && rig.h.sys->GetBinauralInfo().voicesFull != limits[i]; ++k) rig.h.Step();
     std::uint32_t worst = 0;
     bool heldBefore = false;
     const Timing t = rig.Measure([](std::uint32_t) {}, [&] {
