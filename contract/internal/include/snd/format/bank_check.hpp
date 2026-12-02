@@ -15,6 +15,7 @@
 #ifndef SND_FORMAT_BANK_CHECK_HPP
 #define SND_FORMAT_BANK_CHECK_HPP
 
+#include <bit>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include "snd/ext.h"
 #include "snd/format/patch_program.hpp"
 #include <cmath>
+#include <limits>
 
 namespace snd::bank_format::check {
 
@@ -209,6 +211,7 @@ class Checker {
   snd_result CheckChunks() noexcept;
   snd_result CheckTable(int idx) noexcept;
   snd_result CheckReferences() noexcept;
+  snd_result CheckOutputProfiles() noexcept;  // 2.2 OPRF (D-233)
   snd_result CheckBlobs() noexcept;
 
   // Column reader: one known column of one table, typed by its ColumnInfo.
@@ -241,7 +244,15 @@ class Checker {
     c.p = tables_[idx].columns[id];
     c.bytes = bf::ColumnTypeBytes(info->type);
     c.isFloat = info->type == bf::ColumnType::F32;
-    c.def = static_cast<std::uint64_t>(info->defaultValue);
+    // The default as the column's bits (2.2: OPRF.transitionMs defaults to -1, which has no
+    // unsigned value; a float default is its binary32 pattern, like a stored cell).
+    if (c.isFloat) {
+      c.def = std::bit_cast<std::uint32_t>(static_cast<float>(info->defaultValue));
+    } else if (info->type == bf::ColumnType::I64) {
+      c.def = static_cast<std::uint64_t>(static_cast<std::int64_t>(info->defaultValue));
+    } else {
+      c.def = static_cast<std::uint64_t>(info->defaultValue);
+    }
     return c;
   }
   std::uint32_t RowsOf(std::uint32_t chunk) const noexcept {
@@ -281,8 +292,13 @@ class Checker {
 
 inline bool OptionalChunk(std::uint32_t fourcc) noexcept {
   return fourcc == bf::chunk::STRS || fourcc == bf::chunk::NAME || fourcc == bf::chunk::GUID ||
-         fourcc == bf::chunk::PTCH;
+         fourcc == bf::chunk::PTCH || fourcc == bf::chunk::OPRF;
 }
+
+// OPRF (2.2, D-233): runtime limit of rows and the ranges of the float columns (bank-format.md §6).
+inline constexpr std::uint32_t kMaxOutputProfileRows = 64;
+inline constexpr float kMaxLatencyOffsetMs = 1000.0f;
+inline constexpr float kMaxTransitionMs = 10000.0f;
 
 inline snd_result Checker::CheckHeader(const CheckOptions& opt) noexcept {
   if (n_ < sizeof(bf::FileHeader)) {
@@ -884,6 +900,48 @@ inline snd_result Checker::CheckReferences() noexcept {
   return SND_OK;
 }
 
+// OPRF (2.2): at most 64 rows, kindMask non-zero, ids unique (O(n^2) with n <= 64), the float
+// columns finite and in range. Enum values and mask bits above the known ones are accepted
+// (forward compatibility: readers take unknown enums as INHERIT and ignore unknown bits).
+inline snd_result Checker::CheckOutputProfiles() noexcept {
+  namespace ch = bf::chunk;
+  namespace c = bf::col;
+  const std::uint32_t rows = RowsOf(ch::OPRF);
+  if (rows == 0) return SND_OK;
+  if (rows > kMaxOutputProfileRows) {
+    return Fail(SND_ERR_CORRUPT, ch::OPRF, kNoCol, kNoRow, "%u output profiles (limit %u)", rows,
+                kMaxOutputProfileRows);
+  }
+  const Col id = C(ch::OPRF, c::OPRF_id);
+  const Col kinds = C(ch::OPRF, c::OPRF_kindMask);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    if (kinds.Get(r) == 0u) return Fail(SND_ERR_CORRUPT, ch::OPRF, c::OPRF_kindMask, r, "kindMask is 0");
+    for (std::uint32_t q = 0; q < r; ++q) {
+      if (id.Get(q) == id.Get(r)) {
+        return Fail(SND_ERR_CORRUPT, ch::OPRF, c::OPRF_id, r, "profile id %08llx also in row %u",
+                    static_cast<unsigned long long>(id.Get(r)), q);
+      }
+    }
+  }
+  const struct {
+    std::uint16_t col;
+    float lo, hi;
+  } ranges[3] = {{c::OPRF_latencyOffsetMs, -kMaxLatencyOffsetMs, kMaxLatencyOffsetMs},
+                 {c::OPRF_stageAmount, 0.0f, 1.0f},
+                 {c::OPRF_transitionMs, std::numeric_limits<float>::lowest(), kMaxTransitionMs}};
+  for (const auto& rg : ranges) {
+    const Col col = C(ch::OPRF, rg.col);
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      const float v = std::bit_cast<float>(static_cast<std::uint32_t>(col.Get(r)));
+      if (!std::isfinite(v) || v < rg.lo || v > rg.hi) {
+        return Fail(SND_ERR_CORRUPT, ch::OPRF, rg.col, r, "value %g is not finite or outside [%g, %g]",
+                    static_cast<double>(v), static_cast<double>(rg.lo), static_cast<double>(rg.hi));
+      }
+    }
+  }
+  return SND_OK;
+}
+
 inline snd_result Checker::CheckBlobs() noexcept {
   namespace ch = bf::chunk;
   const int dspn = KnownChunkIndex(ch::DSPN);
@@ -938,6 +996,7 @@ inline snd_result Checker::Run(const CheckOptions& opt, CheckedBank* out) noexce
     tables_[name] = TableView{};
   }
   SND_BANK_CHECK_TRY(CheckReferences());
+  SND_BANK_CHECK_TRY(CheckOutputProfiles());
   SND_BANK_CHECK_TRY(CheckBlobs());
   out->header = h_;
   for (std::uint32_t i = 0; i < kKnownChunkCount; ++i) {

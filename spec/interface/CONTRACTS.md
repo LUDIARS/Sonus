@@ -5,7 +5,7 @@
 
 - 契約の版: **1.3**（`SND_CONTRACT_VERSION_MAJOR = 1`, `SND_CONTRACT_VERSION_MINOR = 3`、`contract/public/include/snd/version.h`）。1.1 の変更は 3 節の D-43〜D-55、1.2 の変更は D-88〜D-99、D-102〜D-104 と 7 節、1.3 の変更は D-220〜D-239（「契約 1.3」の節）と 7 節
 - 1.2 への版の更新は受け入れ側の決定（ユーザー承認）。凍結ファイルの変更は `version.h` の MINOR と、`contract/test/contract11_test.cpp` の版の検査を「major が 1、minor が 1 以上」に緩めたこと。1.2 は新しいコマンド種別を足さず、既存の予約欄を `variant` にして表した（1.1 の記録は 0 を書いていたので互換）
-- バンク形式: **2.1**（`snd::bank_format::kFormatMajor/Minor`）。2.1 の変更は D-07（`SYNP` の列 9〜16、粒の `CurveTarget`、`CurveCompose::AddLinear`、`PTCH` v1。bank-format.md §7）
+- バンク形式: **2.2**（`snd::bank_format::kFormatMajor/Minor`）。2.1 の変更は D-07（`SYNP` の列 9〜16、粒の `CurveTarget`、`CurveCompose::AddLinear`、`PTCH` v1。bank-format.md §7）、2.2 の変更は D-233〜D-234（チャンク `OPRF`、「契約 1.3」の節）
 - ライブリンク: **1.1**（`snd::livelink::kProtocolMajor/Minor`）。1.1 の変更は D-170〜D-175（段階 7-C の節、`livelink-protocol.md` §8）
 
 ## 1. 凍結対象のファイル
@@ -426,6 +426,7 @@ bank / buildtool:
 | 1.2（段階 7-D ソース組 1） | 2026-11-20 | D-190〜D-199（D-197〜D-199 は独立テスト後の受け入れの決定）: source に Oscillator（PolyBLEP / PolyBLAMP、ウェーブテーブル）、Noise（白・ピンク・ブラウン、カウンタ方式の乱数）、Input（ゲームが書く入力ポート）の種別。内部の `RenderItem` の末尾に `dutyOffset` / `tablePositionOffset`、`SourceStartResult::reserved` の注記（入力のレート）。公開ヘッダに `snd_write_input`（C++ `WriteInput`、有限でない標本は 0）、`c_api.cpp` の末尾に実体。版は 1.2 のまま、コマンド種別は足していない |
 | 1.2（段階 7-D dsp） | 2026-11-20 | D-208〜D-215: dsp に自前の実数 FFT（`fft.hpp`）、WSOLA のタイムストレッチ（`time_stretch.hpp`）、コンボリューション（`convolution.hpp`、標準エフェクト `snd.fx.convolution` = `EffectKind::Convolution` 14、`Count` 15、準備済み IR の登録表と IrSlot、ブロブ形式 SCIR）。契約ヘッダ・版・バンク形式（2.0）は変えない。`bank-format.md` 6.4 の表への 1 行の追記を依頼（D-11）。ボイスへの配線は依頼（D-10）。差し戻し D-217〜D-219: タイムストレッチ（NaN の maxSpeed は 1、チャンネルごとの相関の和、探索 ±12 ms、端点を先に切り詰め、1 回の呼び出しの上限 2^20、過渡の文面）、コンボリューション（IR の切り替えのクロスフェード、IrSlot は呼び出し全体の終わりの値、容量に直接形の分を含める、世代つきの登録番号 1..2^24−1、有限でない IR の拒否）。`effects.cpp` の `kConvolutionParams`（D が足した行）の IrSlot の範囲を 0..16777215 に。既存の dsp の行の変更案は依頼 D-12 |
 | 1.3 | 2026-12-01 | D-220〜D-232、D-236〜D-238: 出力機器の種類・配置の検知と照会・通知・ホストの報告、出力プロファイル（自動調整、上書き、出力段、遅延の方針）、バイノーラル（データ不要のモデル）。`snd_config` 末尾 5 項目と受け取る大きさ 2 つ、`cmd::ApplySnapshot` の variant 2〜4。段階 7 の未採番の追加もこの版に含む（提案 `proposals/2026-12-01-device-adaptive-audio.md`） |
+| 1.3（バンク形式 2.2） | 2026-12-02 | D-233〜D-234: チャンク `OPRF`、`NameKind::OutputProfile`、プロジェクトの `outputProfile` |
 
 ## 段階 7-A（physics、設計書 9 章）
 
@@ -600,7 +601,7 @@ bank / buildtool:
 
 ## 契約 1.3（出力機器の検知と自動調整）での決定
 
-提案: proposals/2026-12-01-device-adaptive-audio.md。バンク形式 2.2 とライブリンク 1.2 は同じブランチの後のコミットで反映する。
+提案: proposals/2026-12-01-device-adaptive-audio.md。バンク形式 2.2 は D-233〜D-234 で反映した。ライブリンク 1.2 は同じブランチの後のコミットで反映する。
 
 | # | 決定 | 理由 |
 | --- | --- | --- |
@@ -617,7 +618,7 @@ bank / buildtool:
 | D-230 | **出力段**: 実行側が描画のチャンネル数ぶんの ParamEq と Compressor を持ち、量（0〜1）をランプで動かす。先読みはしない。LOD では切らない。プリセットは COMPACT_SPEAKER（低音を切り、音量差を強く縮める）と TELEVISION（穏やか）。どの設定でも `snd_create` で確保する（短い配置のゲームでも。ツールの機器のふりがどのゲームでもプロファイルを動かせるように）。確保するバイト数と処理時間の測定値は実装後に追記する | 組み込みのプロファイルにはスナップショットが無いので、小さなスピーカーとテレビの補正は実行側で持つ。前の版のゲームでも確保が少し増えることは提案 3 節に書いた（段階 3 のボイスエフェクトのプールと同じ前例） |
 | D-231 | **遅延の方針**: 方針（DEVICE / DEVICE_PLUS_OFFSET / OFFSET_ONLY）と補正値は、報告する遅延（`snd_timing.audible_delay_seconds`、`output_latency_s`）だけを変え、音を鳴らす時刻は変えない。方針と補正値は 1 回の `snd_update` で 1 組として読む（切り替えの前に描いたイベントにも、読んだ時点の組が掛かる。機器の遅延と同じ扱い）。Bluetooth の遅延が音響上正しいかは主張しない | 方針と補正値を別々に読むと、ちぐはぐな組が報告に出る。Bluetooth で OS が報告する遅延が実際の遅れと一致するかは、ここでは確かめられない |
 | D-232 | **サラウンドと出力の橋渡し**: サラウンドはモードではなくフラグ。配置が QUAD / SURROUND_5 / SURROUND_7 で、描画が 4 / 6 / 8 チャンネルなら `SURROUND_ACTIVE`、そうでなければ `SURROUND_FALLBACK`。既定の 2 チャンネルの描画では後方へ配置しない（ゲームは作った直後に照会し、配置がサラウンドなら `output_channels` を 6 / 8 にして作り直す）。出力の橋渡しは、`output_downmix` が 1 で core が機器より広い（core のチャンネル数 > 機器、core が 4 以上）とき `dsp::ComputeDownmixMatrix`（ITU の係数）で畳む。0 なら D-95 のとおり余る core のチャンネルを捨てる。短い配置は 0 | 描画のチャンネル数は `snd_create` で決まり、あとから変えられない（提案 2 節の 5）。D-95 は凍結の決定なので、畳み込みは 1.3 のヘッダで作ったゲームだけに効く、止められる既定にした（提案 2 節の 11） |
-| D-233 | **バンク形式 2.2 の `OPRF`**: Table チャンク `OPRF` を `ALIS` の後に置く（13 列: id、kindMask、transportMask、layoutMask、snapshot、spatialMode、latencyPolicy、latencyOffsetMs、stagePreset、stageAmount、transitionMs、priority、flags。64 行まで）。検証は `bank_check.hpp` の `CheckOutputProfiles`、名前の種類は `NameKind::OutputProfile` = 8 | プロファイルはプロジェクトごとのデータなのでバンクに置く。2.1 の実行側は未知のチャンクを読み飛ばすので互換 |
+| D-233 | **バンク形式 2.2 の `OPRF`**: Table チャンク `OPRF` を `ALIS` の後に置く（13 列: id、kindMask、transportMask、layoutMask、snapshot、spatialMode、latencyPolicy、latencyOffsetMs、stagePreset、stageAmount、transitionMs、priority、flags。64 行まで）。検証は `bank_check.hpp` の `CheckOutputProfiles`（64 行まで、`kindMask` ≠ 0、`id` の重複なし、`latencyOffsetMs` は有限で −1000〜1000、`stageAmount` は有限で 0〜1、`transitionMs` は有限で 10000 以下。違反は `SND_ERR_CORRUPT`。知らない列挙値とマスクのビットは拒否せず、実行側が INHERIT / 無視として読む）。`OPRF` は任意のチャンク（知らない版のものは無視）。名前の種類は `NameKind::OutputProfile` = 8。core は登録されたすべてのバンク（登録済みと解放中）の全行を毎回の選択で読む（`core/src/output_profile_bank.cpp`、キャッシュなし、1 バンク 64 行まで）。列 `transitionMs` の既定値 −1 は形式で初めての負の既定値なので、検査の既定値の読み方を型どおりにした（浮動小数は binary32 のビット） | プロファイルはプロジェクトごとのデータなのでバンクに置く。2.1 の実行側は未知のチャンクを読み飛ばすので互換 |
 | D-234 | **プロジェクト形式の `outputProfile`**: 種類・接続・配置・方式は名前で書く（`builtinSpeaker`、`bluetoothHeadphones`、`displayPort`、`surround5`、`devicePlusOffset`、`compactSpeaker` など）。どのバンクにも無いスナップショットを指す行はビルドエラー | 数値でなく名前で書けるようにする。実行時に見つからない参照を作らない |
 | D-235 | **ライブリンク 1.2**: `OverrideOutput`（0x001D、ツール → ゲーム、24 バイト。機器のふり）、`QueryOutput`（0x001E、ツール → ゲーム、0 バイト）、`OutputState`（0x010D、ゲーム → ツール、96 バイト = `snd_output_profile_state`）。`OPRF` のセルをライブで編集できる。機器の名前はライブリンクに出さない | 実機を差し替えずに、ツールから各機器でのプロファイルを確かめられるようにする |
 | D-236 | **バイノーラルのモデルと設定**: データ不要のパラメトリックなモデル（Woodworth の ITD、頭の影の 1 次フィルタ、後方のシェルフ、近距離の ILD、PINNA では耳介の反射）を dsp に自前で書く。定数は Sonus の値とする。設定は `max_binaural_voices`（既定 16、0〜65535、`max_real_voices + fade_reserve_voices` で頭打ち、0 ならメモリを取らない）と `binaural_quality`（BASIC / PINNA、既定 PINNA）。照会は `snd_get_binaural_info`（40 バイト）。メモリと CPU（定常、入れ替わり続ける場面、仮想スピーカーの平均・p99・最大）の測定値は実装後に追記する | HRTF のデータもサードパーティのコードも使わないので、依存表と D-56 を変えずに済み、Structor を通すものも無い（提案 2 節の 7・8） |

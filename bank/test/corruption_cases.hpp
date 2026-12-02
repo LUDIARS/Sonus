@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fixture_writer.hpp"
+#include "snd/id.hpp"
 #include "snd/types.h"
 
 namespace corruption {
@@ -25,7 +26,40 @@ struct Case {
   std::function<void(std::vector<std::uint8_t>&)> bytes;  // may be empty
   bool resign;
   snd_result expected;
+  // Where the check must point (2.2 OPRF cases): CheckError chunk / column / row.
+  bool located = false;
+  std::uint32_t chunk = 0, column = 0xFFFFFFFFu, row = 0xFFFFFFFFu;
 };
+
+// OPRF cell edits of fixture::RichBank() (2 rows).
+inline void SetF32(fixture::Bank& b, std::uint16_t column, std::uint32_t row, float v) {
+  std::uint32_t u;
+  std::memcpy(&u, &v, 4);
+  b.SetU32(ch::OPRF, column, row, u);
+}
+inline float FromBits(std::uint32_t u) {
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+// Replaces the OPRF table by `rows` valid rows (ids 1..rows, kind HEADPHONES).
+inline void OprfRows(fixture::Bank& b, std::uint32_t rows) {
+  fixture::Chunk* t = b.Find(ch::OPRF);
+  t->rows = rows;
+  t->columns.clear();
+  fixture::Column id, kind;
+  id.id = c::OPRF_id;
+  kind.id = c::OPRF_kindMask;
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    const std::uint32_t idv = r + 1u, kindv = 1u << 4;
+    const auto* pi = reinterpret_cast<const std::uint8_t*>(&idv);
+    const auto* pk = reinterpret_cast<const std::uint8_t*>(&kindv);
+    id.data.insert(id.data.end(), pi, pi + 4);
+    kind.data.insert(kind.data.end(), pk, pk + 4);
+  }
+  t->columns.push_back(id);
+  t->columns.push_back(kind);
+}
 
 template <class F>
 std::function<void(std::vector<std::uint8_t>&)> Header(F f) {
@@ -102,6 +136,41 @@ inline std::vector<Case> Cases() {
       nullptr, true, SND_ERR_CORRUPT);
   add("ALIS self", [](B& b) { b.Table(ch::ALIS, 1, {fixture::U32(c::ALIS_oldId, {7}), fixture::U32(c::ALIS_id, {7})}); },
       nullptr, true, SND_ERR_CORRUPT);
+  // 2.2 OPRF (bank-format.md §8): rejected with the offending chunk / column / row.
+  auto at = [&](const char* n, std::function<void(B&)> e, std::uint32_t column, std::uint32_t row) {
+    v.push_back(Case{n, std::move(e), nullptr, true, SND_ERR_CORRUPT, true, ch::OPRF, column, row});
+  };
+  const std::uint32_t kNoCell = 0xFFFFFFFFu;
+  at("OPRF kindMask 0", [](B& b) { b.SetU32(ch::OPRF, c::OPRF_kindMask, 1, 0); }, c::OPRF_kindMask, 1);
+  at("OPRF 65 rows", [](B& b) { OprfRows(b, 65); }, kNoCell, kNoCell);
+  at("OPRF duplicate id", [](B& b) { b.SetU32(ch::OPRF, c::OPRF_id, 1, snd::HashId("Headphones")); }, c::OPRF_id, 1);
+  const float nan = FromBits(0x7FC00000u), nanPayload = FromBits(0xFFA00001u), inf = FromBits(0x7F800000u);
+  const float above1000 = FromBits(0x447A0001u);   // next float after 1000
+  const float above1 = FromBits(0x3F800001u);      // next float after 1
+  const float above10000 = FromBits(0x461C4001u);  // next float after 10000
+  const struct {
+    const char* name;
+    std::uint16_t col;
+    float value;
+  } floats[] = {{"OPRF latencyOffsetMs NaN", c::OPRF_latencyOffsetMs, nan},
+                {"OPRF latencyOffsetMs NaN payload", c::OPRF_latencyOffsetMs, nanPayload},
+                {"OPRF latencyOffsetMs +inf", c::OPRF_latencyOffsetMs, inf},
+                {"OPRF latencyOffsetMs -inf", c::OPRF_latencyOffsetMs, -inf},
+                {"OPRF latencyOffsetMs above 1000", c::OPRF_latencyOffsetMs, above1000},
+                {"OPRF latencyOffsetMs below -1000", c::OPRF_latencyOffsetMs, -above1000},
+                {"OPRF stageAmount NaN", c::OPRF_stageAmount, nan},
+                {"OPRF stageAmount +inf", c::OPRF_stageAmount, inf},
+                {"OPRF stageAmount above 1", c::OPRF_stageAmount, above1},
+                {"OPRF stageAmount below 0", c::OPRF_stageAmount, -FromBits(1u)},
+                {"OPRF transitionMs NaN", c::OPRF_transitionMs, nan},
+                {"OPRF transitionMs +inf", c::OPRF_transitionMs, inf},
+                {"OPRF transitionMs -inf", c::OPRF_transitionMs, -inf},
+                {"OPRF transitionMs above 10000", c::OPRF_transitionMs, above10000}};
+  for (const auto& f : floats) {
+    const std::uint16_t col = f.col;
+    const float value = f.value;
+    at(f.name, [col, value](B& b) { SetF32(b, col, 1, value); }, col, 1);
+  }
   add("DSPN size", [](B& b) { b.Find(ch::DSPN)->blob.resize(8); }, nullptr, true, SND_ERR_CORRUPT);
   add("PHYS size", [](B& b) { b.Find(ch::PHYS)->blob.resize(40); }, nullptr, true, SND_ERR_CORRUPT);
   return v;

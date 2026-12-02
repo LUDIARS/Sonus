@@ -422,5 +422,139 @@ SND_TEST(BankValidate, SharedCorruptionCases) {
     ParseError e;
     const snd_result r = Parse(corruption::Build(k), &e);
     SND_CHECK_MSG(r == k.expected, "%s: got %d (%s), expected %d", k.name, r, e.message, k.expected);
+    if (k.located) {
+      SND_CHECK_MSG(e.chunk == k.chunk && e.column == k.column && e.row == k.row,
+                    "%s: located at %08x col %u row %u (%s), expected %08x col %u row %u", k.name, e.chunk, e.column,
+                    e.row, e.message, k.chunk, k.column, k.row);
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Bank format 2.2: OPRF (D-233)
+// ---------------------------------------------------------------------------
+namespace {
+std::uint32_t Bits(float f) {
+  std::uint32_t u;
+  std::memcpy(&u, &f, 4);
+  return u;
+}
+}  // namespace
+
+SND_TEST(BankValidate, OutputProfilesParseAndReadBack) {
+  const std::vector<std::uint8_t> bytes = fixture::RichBank().Build();
+  Image img(bytes);
+  BankView v;
+  SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
+  SND_REQUIRE_EQ(v.Rows(ch::OPRF), 2u);
+  // Row 0: every column as written by fixture::RichBank (bank-format.md §6 OPRF).
+  SND_CHECK_EQ(v.Column<col::OPRF_id>()[0], HashId("Headphones"));
+  SND_CHECK_EQ(v.Column<col::OPRF_kindMask>()[0], (1u << SND_DEVICE_KIND_HEADPHONES) | (1u << SND_DEVICE_KIND_BLUETOOTH_HEADPHONES));
+  SND_CHECK_EQ(v.Column<col::OPRF_transportMask>()[0], 1u << SND_DEVICE_TRANSPORT_BLUETOOTH);
+  SND_CHECK_EQ(v.Column<col::OPRF_layoutMask>()[0], 1u << SND_SPEAKER_LAYOUT_STEREO);
+  SND_CHECK_EQ(v.Column<col::OPRF_snapshot>()[0], HashId("Quiet"));
+  SND_CHECK_EQ(v.Column<col::OPRF_spatialMode>()[0], SND_SPATIAL_MODE_BINAURAL);
+  SND_CHECK_EQ(v.Column<col::OPRF_latencyPolicy>()[0], SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET);
+  SND_CHECK_EQ(v.Column<col::OPRF_latencyOffsetMs>()[0], 40.0f);
+  SND_CHECK_EQ(v.Column<col::OPRF_stagePreset>()[0], SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(v.Column<col::OPRF_stageAmount>()[0], 0.5f);
+  SND_CHECK_EQ(v.Column<col::OPRF_transitionMs>()[0], 300.0f);
+  SND_CHECK_EQ(v.Column<col::OPRF_priority>()[0], 7u);
+  SND_CHECK_EQ(v.Column<col::OPRF_flags>()[0], 0u);
+  SND_CHECK_EQ(v.Column<col::OPRF_transitionMs>()[1], -1.0f);
+}
+
+SND_TEST(BankValidate, OutputProfilesAbsentOrDefaulted) {
+  // A bank without OPRF (every 2.1 bank): zero rows, every column reads its default.
+  Bank b = fixture::RichBank();
+  b.formatMinor = 1;
+  for (std::size_t i = 0; i < b.chunks.size(); ++i) {
+    if (b.chunks[i].fourcc == ch::OPRF) b.chunks.erase(b.chunks.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+  {
+    const std::vector<std::uint8_t> bytes = b.Build();
+    Image img(bytes);
+    BankView v;
+    SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
+    SND_CHECK(!v.HasChunk(ch::OPRF));
+    SND_CHECK_EQ(v.Rows(ch::OPRF), 0u);
+    SND_CHECK_EQ(v.Column<col::OPRF_id>().rows(), 0u);
+  }
+  // Only the required columns: the optional ones take the documented defaults.
+  Bank m;
+  m.Table(ch::OPRF, 1, {fixture::U32(c::OPRF_id, {5}), fixture::U32(c::OPRF_kindMask, {1u << 4})});
+  const std::vector<std::uint8_t> bytes = m.Build();
+  Image img(bytes);
+  BankView v;
+  SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
+  SND_CHECK_EQ(v.Column<col::OPRF_transportMask>()[0], 0u);
+  SND_CHECK_EQ(v.Column<col::OPRF_snapshot>()[0], 0u);
+  SND_CHECK_EQ(v.Column<col::OPRF_spatialMode>()[0], 0u);
+  SND_CHECK_EQ(v.Column<col::OPRF_latencyOffsetMs>()[0], 0.0f);
+  SND_CHECK_EQ(v.Column<col::OPRF_stageAmount>()[0], 1.0f);
+  SND_CHECK_EQ(v.Column<col::OPRF_transitionMs>()[0], -1.0f);
+  SND_CHECK_EQ(v.Column<col::OPRF_priority>()[0], 0u);
+  // A required column missing is rejected like any table.
+  Bank k;
+  k.Table(ch::OPRF, 1, {fixture::U32(c::OPRF_id, {5})});
+  ParseError e;
+  SND_CHECK_EQ(ParseFixture(k, &e), SND_ERR_CORRUPT);
+  SND_CHECK_EQ(e.chunk, ch::OPRF);
+  SND_CHECK_EQ(e.column, static_cast<std::uint32_t>(c::OPRF_kindMask));
+}
+
+SND_TEST(BankValidate, OutputProfilesForwardCompatibleValues) {
+  // Unknown enum values, mask bits above the known ones, an unknown extra column, the range ends
+  // and 64 rows are accepted (bank-format.md §6 / §8).
+  Bank b = fixture::RichBank();
+  b.SetU32(ch::OPRF, c::OPRF_kindMask, 1, 0xFFFFFFFFu);
+  b.SetU32(ch::OPRF, c::OPRF_transportMask, 1, 0xFFFFFFFFu);
+  b.SetU32(ch::OPRF, c::OPRF_layoutMask, 1, 0x80000000u);
+  b.SetU32(ch::OPRF, c::OPRF_spatialMode, 1, 0xFFFFFFFFu);
+  b.SetU32(ch::OPRF, c::OPRF_latencyPolicy, 1, 4u);
+  b.SetU32(ch::OPRF, c::OPRF_stagePreset, 1, 99u);
+  b.SetU32(ch::OPRF, c::OPRF_flags, 1, 0xFFFFFFFFu);
+  b.SetU32(ch::OPRF, c::OPRF_latencyOffsetMs, 1, Bits(-1000.0f));
+  b.SetU32(ch::OPRF, c::OPRF_stageAmount, 1, Bits(-0.0f));
+  b.SetU32(ch::OPRF, c::OPRF_transitionMs, 1, Bits(10000.0f));
+  b.SetU32(ch::OPRF, c::OPRF_latencyOffsetMs, 0, Bits(1000.0f));
+  b.SetU32(ch::OPRF, c::OPRF_transitionMs, 0, Bits(-3.0e38f));  // any negative = not authored
+  b.Find(ch::OPRF)->columns.push_back(fixture::U32(13, {1, 2}));  // a newer minor's column
+  SND_CHECK_EQ(ParseFixture(b), SND_OK);
+  Bank s = fixture::RichBank();
+  s.SetU32(ch::OPRF, c::OPRF_stageAmount, 0, Bits(1.0f));
+  s.SetU32(ch::OPRF, c::OPRF_stageAmount, 1, Bits(0.0f));
+  s.SetU32(ch::OPRF, c::OPRF_latencyOffsetMs, 1, 1u);  // subnormal
+  SND_CHECK_EQ(ParseFixture(s), SND_OK);
+  Bank full = fixture::RichBank();
+  corruption::OprfRows(full, 64);
+  SND_CHECK_EQ(ParseFixture(full), SND_OK);
+  Bank none = fixture::RichBank();
+  corruption::OprfRows(none, 0);
+  SND_CHECK_EQ(ParseFixture(none), SND_OK);
+  // An OPRF chunk with an unknown layout version is ignored (optional chunk): no rows.
+  Bank ver = fixture::RichBank();
+  ver.Find(ch::OPRF)->version = 2;
+  ver.SetU32(ch::OPRF, c::OPRF_kindMask, 0, 0u);  // would be rejected if read
+  const std::vector<std::uint8_t> bytes = ver.Build();
+  Image img(bytes);
+  BankView v;
+  SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
+  SND_CHECK_EQ(v.Rows(ch::OPRF), 0u);
+}
+
+// What a 2.1 reader does with a 2.2 bank: OPRF is a chunk it does not know, and unknown chunks are
+// skipped (bank-format.md §5 / §7; CheckChunks: an unknown fourcc is not read at all). Modelled by
+// giving the chunk a fourcc this reader does not know: the bank loads although the chunk's content
+// would fail the 2.2 checks, and nothing of it is visible.
+SND_TEST(BankValidate, OutputProfilesSkippedAsAnUnknownChunk) {
+  Bank b = fixture::RichBank();
+  b.SetU32(ch::OPRF, c::OPRF_kindMask, 0, 0u);
+  b.Find(ch::OPRF)->fourcc = snd::Fourcc('O', 'P', 'R', 'Z');
+  const std::vector<std::uint8_t> bytes = b.Build();
+  Image img(bytes);
+  BankView v;
+  SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
+  SND_CHECK_EQ(v.Rows(ch::OPRF), 0u);
+  SND_CHECK_EQ(v.Rows(ch::EVNT), 3u);
 }
