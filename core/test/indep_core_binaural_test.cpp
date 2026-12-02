@@ -1755,3 +1755,18 @@ SND_TEST(IndepBinaural, LeavingEligibilityWhileBinauralIsClean) {
     }
   }
 }
+
+// Eligibility needs a point share (orchestrator note, correction of the brief's step 2): a 3D voice whose
+// dominant seat has spread exactly 1 (no point share) takes no slot; a farther point voice gets it.
+SND_TEST(IndepBinaural, NoPointShareTakesNoSlot) {
+  for (const char* wide : {"spread1", "st3dSpread1"}) {
+    Rig r;
+    r.Mode(true, 1u, 0.0f);
+    const snd_playback_handle pw = r.Play(wide, r.Emitter({0, 0, 1}));
+    const snd_playback_handle pp = r.Play("n3d", r.Emitter({0, 0, 3}));
+    r.h.Steps(8);
+    SND_CHECK_MSG(r.W(pw) == 0.0f, "%s (no point share, nearer) has weight %g", wide, double(r.W(pw)));
+    SND_CHECK_MSG(r.W(pp) == 1.0f, "%s: the farther point voice has weight %g", wide, double(r.W(pp)));
+    SND_CHECK_EQ(r.I().voicesBinaural, 1u);
+  }
+}
