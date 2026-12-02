@@ -75,6 +75,67 @@
 
 `kind`（`sidechain`: `source` はバス / `rule`: `source` はカテゴリ）, `source`, `target`（バス）, `amountDb`（必須）, `attackMs`, `releaseMs`, `thresholdDb`。
 
+### outputProfile → `OPRF`（バンク形式 2.2、D-233 / D-234。`bank` 必須の扱い：所属バンクにだけ出る）
+
+出力機器の種類（と、書けば接続・スピーカー配置）ごとに、既存のスナップショット・空間の方式・遅延の方針・出力段を決める。
+1 ファイル 1 プロファイル（フォルダの例 `outputProfiles`）。実行時は登録されたすべてのバンクの行から、特定度
+（`transports` を書けば 2、`speakerLayouts` を書けば 1 の和）→ `priority` → 後から登録したバンク → バンクの中の行（名前順）の順で 1 つを選ぶ。
+当てはまる行が無い機器は組み込みの表（ヘッドホン類はバイノーラル、内蔵スピーカーは小型スピーカー用の出力段、HDMI のステレオはテレビ用の出力段）。
+
+```json
+{ "type": "outputProfile", "guid": "6f1c0e8a-0000-4000-8000-000000000001", "name": "HeadphonesBluetooth", "bank": "Main",
+  "deviceKinds": ["headphones", "bluetoothHeadphones"], "transports": ["bluetooth", "bluetoothLe"], "speakerLayouts": [],
+  "snapshot": "HeadphoneMix", "spatial": "binaural", "latency": "devicePlusOffset", "latencyOffsetMs": 40,
+  "stage": "off", "stageAmount": 1, "transitionMs": 300, "priority": 0 }
+```
+
+| メンバ | 値 | 列 | 既定 |
+| --- | --- | --- | --- |
+| `deviceKinds` | 機器の種類の名前の配列（空は不可） | `kindMask` | 必須 |
+| `transports` | 接続の名前の配列 | `transportMask` | `[]` = どの接続でも |
+| `speakerLayouts` | スピーカー配置の名前の配列 | `layoutMask` | `[]` = どの配置でも |
+| `snapshot` | スナップショットの参照（GUID か名前） | `snapshot`（ランタイム ID） | なし |
+| `spatial` | `inherit` / `pan` / `binaural` | `spatialMode` | `inherit` |
+| `latency` | `inherit` / `device` / `devicePlusOffset` / `offsetOnly` | `latencyPolicy` | `inherit` |
+| `latencyOffsetMs` | 数値 −1000〜1000 | `latencyOffsetMs` | 0 |
+| `stage` | `inherit` / `off` / `compactSpeaker` / `television` | `stagePreset` | `inherit` |
+| `stageAmount` | 数値 0〜1 | `stageAmount` | 1 |
+| `transitionMs` | 数値 0〜10000。書かなければ作成時の設定の切り替え時間 | `transitionMs` | −1（書かれていない） |
+| `priority` | 整数 0〜4294967295 | `priority` | 0 |
+
+`inherit` は、選ばれた機器の組み込みの値を使うという意味。名前は大文字小文字を区別する（値は `snd/types.h`、名前の表は
+`buildtool/include/snd/buildtool/output_profile_names.hpp`）:
+
+- 機器の種類: `unknown`, `builtinSpeaker`, `builtinEarpiece`, `speakers`, `headphones`, `headset`, `lineOut`, `hdmi`, `spdif`,
+  `bluetooth`, `bluetoothHeadphones`, `bluetoothHeadset`, `bluetoothSpeaker`, `externalDac`, `network`, `carAudio`, `hearingAid`, `virtual`
+- 接続: `unknown`, `builtin`, `analog`, `usb`, `bluetooth`, `bluetoothLe`, `hdmi`, `displayPort`, `spdif`, `thunderbolt`, `firewire`,
+  `pci`, `network`, `virtual`
+- スピーカー配置: `unknown`, `mono`, `stereo`, `quad`, `surround5`, `surround7`, `other`
+
+書くときの注意:
+
+- 機器の種類と接続は OS が言ったときだけ決まる。`bluetooth` と `externalDac` は「つながり方は分かるが先に何がつながっているか
+  （形）は分からない」という種類。Android の Bluetooth LE のヘッドセットは `bluetoothHeadphones` として届く。iOS のヘッドホン端子と
+  ライン出力、Android の一部の種類は接続が `unknown` で届く。**接続だけで当てるプロファイル（`transports` を書いたもの）は、接続が
+  分からない機器には当たらない**。種類で書けるものは種類で書く。
+- プロファイルのスナップショットが動かせるのは、バンクにすでにあるもの（バスの音量、既存のエフェクトのパラメータ、センド）だけ。
+  エフェクトを差し込むことはできない。機器に合わせた補正の EQ やダイナミクスは、実行側の出力段（`stage`）が受け持つ。
+
+エラー（ビルドは失敗する）:
+
+- `deviceKinds` が無い・空・配列でない・知らない名前。`transports` / `speakerLayouts` / `spatial` / `latency` / `stage` の知らない名前。
+- 数値が範囲の外、数でない、有限でない。`priority` が整数でない・範囲の外。
+- `outputProfile 'X' maps snapshot 'Y', which is in no bank`（`bank` の無いスナップショットはどのバンクにも出ないので、
+  どのバンクにも無い ID を運ぶ行になる）。解決できないスナップショットの参照は `unknown snapshot '…'`。
+- スナップショットのバンクにプロファイルのバンクが（推移的に）依存していない（3 節の規則、`snapshot 'Y' belongs to bank 'Z' but bank 'B' does not depend on it`）。
+- 1 つのバンクに 65 個以上（`bank 'B' has more than 64 output profiles`。実行側は 1 バンク 64 行まで）。
+
+警告:
+
+- `bank` の無いプロファイル（`outputProfile without "bank" is not built into any bank`）。
+- 同じバンクの 2 つが同じ機器に当たりうる（種類が重なり、接続と配置も重なるか書かれていない）うえに特定度と `priority` が同じ
+  （`… wins by name order`。名前順で先のものが勝つ）。
+
 ### asset → `ASST`, `WAVE`, `PREL`, `SEEK`, `STRM`, `SPTH`
 
 | メンバ | 内容 |
@@ -256,7 +317,7 @@ event の `music`:
 
 ## 3. バンクへの割り当て
 
-- `bank` を持つ event / snapshot / ducking / materialTable はそのバンクに入る。
+- `bank` を持つ event / snapshot / ducking / materialTable / outputProfile はそのバンクに入る。
 - バス・カテゴリ・ボイスリミットグループ・パラメータ・アセット・音楽オブジェクト・パッチは、そのバンクの Event 等が参照するものが
   **そのバンクに複製**される（形式 1.0 の行参照は同じバンク内に限るため）。バスは親とセンド先まで閉包をとる。
   同じ ID の行が複数バンクに現れうるので、ランタイム（core）は ID で同一視する。
@@ -265,7 +326,7 @@ event の `music`:
   （バンク形式 2.0 §6.0。同順位は名前順）。
 - アクションの対象（Event / スナップショット / パラメータ）と材質表の Event のように**ランタイム ID で参照するもの**も同じ規則に従う
   （別バンクの Event なら、そのバンクへの依存が必要）。
-- `bank` の無い ducking はどのバンクにも入らない（警告）。
+- `bank` の無い ducking と outputProfile はどのバンクにも入らない（警告）。
 
 ## 4. バスの並び（graph order）
 

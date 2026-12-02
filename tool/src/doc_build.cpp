@@ -227,6 +227,11 @@ std::vector<FieldColumn> MakeFields() {
   C("ducking", "attackMs", ch::DUCK, co::DUCK_attackMs, R::Duck);
   C("ducking", "releaseMs", ch::DUCK, co::DUCK_releaseMs, R::Duck);
   C("ducking", "thresholdDb", ch::DUCK, co::DUCK_thresholdDb, R::Duck);
+  // outputProfile (D-233): structure for now; WP-11 makes the cells live-editable.
+  for (const char* p : {"deviceKinds", "deviceKinds[#]", "transports", "transports[#]", "speakerLayouts", "speakerLayouts[#]",
+                        "snapshot", "spatial", "latency", "latencyOffsetMs", "stage", "stageAmount", "transitionMs", "priority"}) {
+    S("outputProfile", p);
+  }
   // asset: the material (WAVE / streams) is rebuilt; only the flags are cells.
   for (const char* p : {"file", "languages", "languages.**", "loadForm", "loop", "loop.**", "convert", "convert.**", "preloadMs",
                         "seekIntervalMs"}) {
