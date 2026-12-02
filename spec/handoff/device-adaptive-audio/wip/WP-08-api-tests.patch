@@ -1,0 +1,526 @@
+diff --git a/api/test/CMakeLists.txt b/api/test/CMakeLists.txt
+index 9e08a28..6cef91f 100644
+--- a/api/test/CMakeLists.txt
++++ b/api/test/CMakeLists.txt
+@@ -18,6 +18,7 @@ foreach(_t ${_snd_api_tests})
+ endforeach()
+ # 1.3 (WP-08): banks from the core tests' writer; the downmix matrix from dsp.
+ target_include_directories(api_output_profile_test PRIVATE ${PROJECT_SOURCE_DIR}/core/test)
++target_include_directories(api_downmix_test PRIVATE ${PROJECT_SOURCE_DIR}/core/test)
+ target_link_libraries(api_downmix_test PRIVATE sonus_dsp)
+ 
+ # Independent tests of the api stage (spec/handoff/README.md 3).
+diff --git a/api/test/api_downmix_test.cpp b/api/test/api_downmix_test.cpp
+index e8dab0b..7d67ed2 100644
+--- a/api/test/api_downmix_test.cpp
++++ b/api/test/api_downmix_test.cpp
+@@ -5,57 +5,103 @@
+ // common channels copied, a mono device gets the mean of L and R, a mono render feeds L and R, extra
+ // device channels silent, extra render channels dropped.
+ //
+-// Each case renders the same signal twice: once on a device as wide as the render (the bridge copies
++// Each case renders the same scene twice: once on a device as wide as the render (the bridge copies
+ // the core block: the reference), once on the device under test; the second capture is compared sample
+ // for sample with the rule applied to the first, written out here.
++//
++// Determinism: the signal is in-memory PCM of a bank (no synthesis callback: a LOW_LATENCY synth is
++// muted and demoted when one call exceeds its wall-clock deadline, spec 5.2, which made an earlier
++// version of these tests depend on the machine's load). Every period waits for the driver's
++// render-ahead (no underrun), and the two captures are aligned on the scene, not on the capture start:
++// the PCM starts with a non-zero frame, so the first non-zero captured frame is the scene's frame 0.
+ #include <algorithm>
+ #include <cmath>
+-#include <cstdio>
+ #include <cstdint>
++#include <cstdio>
++#include <string>
+ #include <vector>
+ 
+ #include "api_rig.hpp"
+ #include "config_check.hpp"
+ #include "snd/dsp/pan.hpp"
++#include "snd/format/bank_format.hpp"
++#include "test_bank.hpp"
+ 
+ namespace {
+ 
+ using apitest::Rig;
+ using apitest::SmallConfig;
++namespace bf = snd::bank_format;
+ 
+ constexpr std::uint32_t kBlock = 256;
+ constexpr int kPeriods = 40;
++constexpr std::size_t kCompareFrames = 30 * kBlock;  // compared from the scene's first frame
+ 
+-// Channel c: a sine of its own frequency (or only channel `only`, when >= 0).
+-struct Signal {
+-  std::uint64_t frame = 0;
+-  int only = -1;
+-  double hz = 0.0;  // > 0: every carried channel at this frequency
+-};
+-
+-void SND_CALL Sines(void* user, float* const* out, std::uint32_t channels, std::uint32_t frames,
+-                    const snd_render_context*) {
+-  auto* s = static_cast<Signal*>(user);
++// PCM of `channels` channels: channel c is a sine of its own frequency starting at phase 0.3 (so frame 0 is
++// not zero), or only channel `only` carries it (only >= 0); `hz` > 0: every carried channel at hz.
++std::vector<float> Pcm(std::uint32_t channels, int only, double hz) {
++  const std::size_t frames = 48000;
++  std::vector<float> d(frames * channels, 0.0f);
+   for (std::uint32_t c = 0; c < channels; ++c) {
+-    const double hz = s->hz > 0.0 ? s->hz : 110.0 + 97.0 * c;
+-    const bool on = s->only < 0 || static_cast<std::uint32_t>(s->only) == c;
+-    for (std::uint32_t f = 0; f < frames; ++f) {
+-      out[c][f] = on ? static_cast<float>(0.2 * std::sin(6.283185307179586 * hz * static_cast<double>(s->frame + f) / 48000.0))
+-                     : 0.0f;
++    if (only >= 0 && static_cast<std::uint32_t>(only) != c) continue;
++    const double f = hz > 0.0 ? hz : 110.0 + 97.0 * c;
++    for (std::size_t i = 0; i < frames; ++i) {
++      d[i * channels + c] = static_cast<float>(0.2 * std::sin(0.3 + 6.283185307179586 * f * static_cast<double>(i) / 48000.0));
+     }
+   }
+-  s->frame += frames;
++  return d;
++}
++
++std::string Name(std::uint32_t channels, int only, double hz) {
++  return "pcm" + std::to_string(channels) + "_" + std::to_string(only) + "_" + std::to_string(static_cast<int>(hz));
++}
++
++// One bank: master (channels 0 = the render layout) and a looping 2D event per scene.
++struct Scene {
++  std::uint32_t channels;
++  int only;
++  double hz;
++};
++std::vector<std::uint8_t> Bank(const std::vector<Scene>& scenes) {
++  coretest::TestBank b;
++  b.buses.push_back(coretest::TBus{snd::HashId("Master"), coretest::kNone, 0, bf::kBusMaster, 0.0f, {}, {}});
++  for (const Scene& s : scenes) {
++    const auto asset = static_cast<std::uint32_t>(b.assets.size());
++    b.assets.push_back(coretest::TAsset{snd::HashId(Name(s.channels, s.only, s.hz).c_str()), s.channels, 48000,
++                                        Pcm(s.channels, s.only, s.hz), 0, 48000});
++    coretest::TEvent e;
++    e.id = snd::HashId(Name(s.channels, s.only, s.hz).c_str());
++    e.bus = 0;
++    coretest::TTrack t;
++    coretest::TClip c;
++    c.target = asset;
++    c.loopCount = 0;
++    t.clips.push_back(c);
++    e.tracks.push_back(t);
++    b.events.push_back(e);
++  }
++  return b.Build(snd::HashId("downmix"));
+ }
+ 
+ struct Capture {
+-  std::vector<float> samples;
++  std::vector<float> samples;  // from the scene's first frame, kCompareFrames frames
+   std::uint32_t channels = 0;
++  bool ok = false;
+ };
+ 
+-// `renderChannels` rendered (a synth with as many channels, 2D on the master: identity), captured on a
+-// device with `deviceChannels`. structSize 0 = the 1.3 size.
++// The first frame with a non-zero sample (the scene's frame 0); samples.size() / channels if none.
++std::size_t FirstSound(const std::vector<float>& x, std::uint32_t channels) {
++  for (std::size_t i = 0; i < x.size(); ++i) {
++    if (x[i] != 0.0f) return i / channels;
++  }
++  return x.size() / channels;
++}
++
++// The scene (render channels, `only`, `hz`) rendered and captured on a device with `deviceChannels`.
++// structSize 0 = the 1.3 size. `start` (optional): where the scene starts in a capture that cannot
++// show it (all channels dropped): the frame found in a run whose scene is visible.
+ Capture Run(std::uint32_t renderChannels, std::uint32_t deviceChannels, std::uint32_t downmix, std::size_t structSize = 0,
+-            int only = -1) {
++            int only = -1, double hz = 0.0, std::size_t* start = nullptr) {
+   Capture out;
+   snd_config c = SmallConfig();
+   c.max_voice_channels = 8;
+@@ -67,21 +113,28 @@ Capture Run(std::uint32_t renderChannels, std::uint32_t deviceChannels, std::uin
+   dc.honorRequest = false;
+   Rig r(c, dc);
+   if (r.created != SND_OK) return out;
+-  Signal sig;
+-  sig.only = only;
+-  r.WaitRefill();  // the play applies in the block after the next period, in every run
++  if (!r.LoadBank("d.sndb", Bank({Scene{renderChannels, only, hz}}))) return out;
++  r.WaitRefill();
+   r.device.ClearCapture();
+-  snd_synth_desc d{};
+-  d.callback = &Sines;
+-  d.user = &sig;
+-  d.channels = renderChannels;
+-  d.mode = SND_SYNTH_LOW_LATENCY;
+-  d.volume = 1.0f;
+-  if (snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr).value == 0u) return out;
+-  snd_update(r.sys);
++  if (snd_play(r.sys, snd::HashId(Name(renderChannels, only, hz).c_str()), snd_emitter_handle{0}, nullptr).value == 0u) {
++    return out;
++  }
+   r.Step(kPeriods);
+-  out.samples = r.device.Captured();
+-  out.channels = r.device.Channels();
++  const std::vector<float>& x = r.device.Captured();
++  const std::uint32_t ch = r.device.Channels();
++  std::size_t first = FirstSound(x, ch);
++  if (start != nullptr) {
++    if (first * ch < x.size()) {
++      *start = first;
++    } else {
++      first = *start;
++    }
++  }
++  if ((first + kCompareFrames) * ch > x.size() || r.refillTimeouts != 0u) return out;
++  out.samples.assign(x.begin() + static_cast<std::ptrdiff_t>(first * ch),
++                     x.begin() + static_cast<std::ptrdiff_t>((first + kCompareFrames) * ch));
++  out.channels = ch;
++  out.ok = true;
+   return out;
+ }
+ 
+@@ -156,8 +209,8 @@ SND_TEST(ApiDownmix, CentreAndSurroundFoldIntoStereo) {
+   for (const int ch : {2, 4}) {
+     const Capture wide = Run(6, 6, 1, 0, ch);
+     const Capture got = Run(6, 2, 1, 0, ch);
++    SND_REQUIRE(wide.ok && got.ok);
+     SND_REQUIRE_EQ(got.channels, 2u);
+-    SND_REQUIRE_EQ(got.samples.size(), wide.samples.size() / 3u);
+     double maxL = 0, maxR = 0, maxIn = 0;
+     for (std::size_t f = 0; f < got.samples.size() / 2; ++f) {
+       maxL = std::max(maxL, std::fabs(static_cast<double>(got.samples[f * 2])));
+@@ -182,20 +235,18 @@ SND_TEST(ApiDownmix, EveryPairFollowsItsRule) {
+   const std::uint32_t counts[] = {1u, 2u, 4u, 6u, 8u};
+   for (const std::uint32_t in : counts) {
+     const Capture ref = Run(in, in, 1);
++    SND_REQUIRE(ref.ok);
+     SND_REQUIRE_EQ(ref.channels, in);
+     SND_REQUIRE(Energy(ref.samples) > 1.0);
+     for (const std::uint32_t out : counts) {
+       for (const std::uint32_t downmix : {1u, 0u}) {
+         const Capture got = Run(in, out, downmix);
++        SND_CHECK_MSG(got.ok, "render %u on device %u, output_downmix %u: no capture", in, out, downmix);
++        if (!got.ok) continue;
+         SND_REQUIRE_EQ(got.channels, out);
+         const bool folded = downmix != 0u && in > out && in >= 4u;
+         const std::vector<float> want = folded ? Matrix(ref, out) : OldRule(ref, out);
+-        const bool same = got.samples == want;
+-        SND_CHECK_MSG(same, "render %u on device %u, output_downmix %u", in, out, downmix);
+-        if (folded) {
+-          // Energy sanity: no output channel louder than the sum of the gains allows.
+-          SND_CHECK(Energy(got.samples) > 0.0);
+-        }
++        SND_CHECK_MSG(got.samples == want, "render %u on device %u, output_downmix %u", in, out, downmix);
+       }
+     }
+   }
+@@ -205,25 +256,33 @@ SND_TEST(ApiDownmix, EveryPairFollowsItsRule) {
+ // render is silence on a 2-channel device and L / R pass unchanged (D-95), as with output_downmix 0.
+ SND_TEST(ApiDownmix, OlderLayoutsKeepTheDrop) {
+   for (const std::size_t size : {snd::compose::kConfigSizePre13, snd::compose::kConfigSize12Host}) {
+-    const Capture centre = Run(6, 2, 1, size, 2);
++    std::size_t start = 0;
++    const Capture visible = Run(6, 6, 1, size, 2, 0.0, &start);  // where the scene starts
++    SND_REQUIRE(visible.ok);
++    const Capture centre = Run(6, 2, 1, size, 2, 0.0, &start);
++    SND_REQUIRE(centre.ok);
+     SND_REQUIRE_EQ(centre.channels, 2u);
+     SND_CHECK_EQ(Energy(centre.samples), 0.0);
+     const Capture ref = Run(6, 6, 1, size);
+     const Capture got = Run(6, 2, 1, size);
+-    SND_REQUIRE_EQ(ref.channels, 6u);
++    SND_REQUIRE(ref.ok && got.ok);
+     SND_CHECK(got.samples == OldRule(ref, 2));
+-    const Capture got8 = Run(8, 2, 1, size);
+     const Capture ref8 = Run(8, 8, 1, size);
++    const Capture got8 = Run(8, 2, 1, size);
++    SND_REQUIRE(ref8.ok && got8.ok);
+     SND_CHECK(got8.samples == OldRule(ref8, 2));
+   }
+   // And the 1.3 layout with output_downmix 0.
+-  const Capture centre = Run(6, 2, 0, 0, 2);
++  std::size_t start = 0;
++  SND_REQUIRE(Run(6, 6, 0, 0, 2, 0.0, &start).ok);
++  const Capture centre = Run(6, 2, 0, 0, 2, 0.0, &start);
++  SND_REQUIRE(centre.ok);
+   SND_CHECK_EQ(Energy(centre.samples), 0.0);
+ }
+ 
+ // The device's channel count changes while running (6-channel render, 2 -> 1 -> 2 device channels):
+-// the bridge switches to the mono row and back; every captured segment follows its own rule, and no
+-// step at a switch is larger than the signal's own largest step plus the change of the gain.
++// the bridge switches to the mono row and back; every segment follows its own rule, and no step at a
++// switch is larger than the signal's own largest step plus the change of the gain.
+ SND_TEST(ApiDownmix, ChannelChangeAtRunTimeSwitchesTheMatrix) {
+   snd_config c = SmallConfig();
+   c.max_voice_channels = 8;
+@@ -233,16 +292,8 @@ SND_TEST(ApiDownmix, ChannelChangeAtRunTimeSwitchesTheMatrix) {
+   dc.honorRequest = false;
+   Rig r(c, dc);
+   SND_REQUIRE_EQ(r.created, SND_OK);
+-  Signal sig;
+-  sig.only = 2;  // centre: 0.7071 in L and R, 1.0 in mono
+-  sig.hz = 200.0;
+-  snd_synth_desc d{};
+-  d.callback = &Sines;
+-  d.user = &sig;
+-  d.channels = 6;
+-  d.mode = SND_SYNTH_LOW_LATENCY;
+-  d.volume = 1.0f;
+-  SND_REQUIRE(snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr).value != 0u);
++  SND_REQUIRE(r.LoadBank("d.sndb", Bank({Scene{6u, 2, 200.0}})));  // centre: 0.7071 in L and R, 1.0 in mono
++  SND_REQUIRE(snd_play(r.sys, snd::HashId(Name(6u, 2, 200.0).c_str()), snd_emitter_handle{0}, nullptr).value != 0u);
+   r.Step(30);
+   const std::size_t stereoEnd = r.device.Captured().size();
+   snd_device_event e{};
+@@ -254,6 +305,7 @@ SND_TEST(ApiDownmix, ChannelChangeAtRunTimeSwitchesTheMatrix) {
+   e.channels = 2;
+   r.device.EmitEvent(e);
+   r.Step(30);
++  SND_CHECK_EQ(r.refillTimeouts, 0u);
+   const std::vector<float>& x = r.device.Captured();
+   // One sequence of what the listener hears: L of the stereo parts, the mono part as is.
+   std::vector<float> heard;
+@@ -270,26 +322,31 @@ SND_TEST(ApiDownmix, ChannelChangeAtRunTimeSwitchesTheMatrix) {
+   SND_CHECK_NEAR(peakStereo, 0.2 * 0.70710678, 1e-3);
+   SND_CHECK_NEAR(peakMono, 0.2, 1e-3);  // the mono row: C at 1.0
+   SND_CHECK_NEAR(peakBack, 0.2 * 0.70710678, 1e-3);
+-  // The sine's own largest step at the mono gain, and the gain change at a switch. The driver plays one
+-  // period of silence when the device's format changes (its ring holds the old format; this was so
+-  // before 1.3) and fades the new format in: a step into that silence is the driver's cut, not the
+-  // bridge's, and is allowed only when a whole period of exact zeros follows it.
++  // The sine's own largest step at the mono gain, and the gain change at a switch. The driver plays
++  // silence when the device's format changes (its ring holds the old format; this was so before 1.3):
++  // a period or more while its format request and acknowledgement settle (how many depends on thread
++  // timing), then it fades the new format in. A step next to an exact zero is the edge of that silence,
++  // the driver's, not the bridge's: it is allowed within 16 blocks after one of the two device changes
++  // and never above the signal's peak. A step between two non-zero samples is the bridge's output and
++  // stays within the signal's own step plus the change of the gain.
+   const double ownStep = 0.2 * 2.0 * std::sin(3.141592653589793 * 200.0 / 48000.0);
+   const double gainStep = 0.2 * (1.0 - 0.70710678);
+   double worst = 0;
+   std::uint32_t cuts = 0;
+-  for (std::size_t i = 4 * kBlock; i < heard.size(); ++i) {  // after the voice's start
++  const std::size_t from = FirstSound(heard, 1) + 1;
++  for (std::size_t i = from; i < heard.size(); ++i) {
+     const double step = std::fabs(double(heard[i]) - double(heard[i - 1]));
+-    if (step <= ownStep + gainStep + 1e-6) {
++    if (heard[i] != 0.0f && heard[i - 1] != 0.0f) {
+       worst = std::max(worst, step);
++      SND_CHECK_MSG(step <= ownStep + gainStep + 1e-6, "step %.6f at %zu between two sounding samples", step, i);
+       continue;
+     }
+-    bool silence = i + kBlock <= heard.size();
+-    for (std::size_t k = i; silence && k < i + kBlock; ++k) silence = heard[k] == 0.0f;
+-    SND_CHECK_MSG(silence, "step %.6f at %zu is not the driver's format-change silence", step, i);
++    if (step <= ownStep + gainStep + 1e-6) continue;
++    const bool nearSwitch = (i >= s1 && i < s1 + 16 * kBlock) || (i >= s2 && i < s2 + 16 * kBlock);
++    SND_CHECK_MSG(nearSwitch && step <= 0.2 + 1e-6, "step %.6f at %zu (switches at %zu, %zu) at the edge of a silence",
++                  step, i, s1, s2);
+     ++cuts;
+   }
+   std::printf("channel change: largest step outside the driver's cuts %.6f (own step %.6f, gain change %.6f); "
+               "driver cuts %u\n", worst, ownStep, gainStep, cuts);
+-  SND_CHECK(cuts <= 2u);
+ }
+diff --git a/api/test/api_output_profile_test.cpp b/api/test/api_output_profile_test.cpp
+index 89bc9df..54b0cd4 100644
+--- a/api/test/api_output_profile_test.cpp
++++ b/api/test/api_output_profile_test.cpp
+@@ -71,6 +71,13 @@ std::vector<std::uint8_t> Bank() {
+   b.assets.push_back(coretest::TAsset{snd::HashId("tone"), 1, 48000, coretest::Sine(48000, 200.0, 48000, 0.3f), 0, 48000});
+   b.events.push_back(Loop3d("noise3d", 0));
+   b.events.push_back(Loop3d("tone3d", 1));
++  std::vector<float> c6(48000 * 6, 0.0f);
++  const std::vector<float> s200 = coretest::Sine(48000, 200.0, 48000, 0.3f);
++  for (std::size_t i = 0; i < 48000; ++i) c6[i * 6 + 2] = s200[i];
++  b.assets.push_back(coretest::TAsset{snd::HashId("c6"), 6, 48000, c6, 0, 48000});
++  coretest::TEvent centre = Loop3d("centre6", 2);
++  centre.flags = 0;  // 2D: the 6 channels land on the 6 render channels as they are
++  b.events.push_back(centre);
+   return b.Build(snd::HashId("bank"));
+ }
+ 
+@@ -607,19 +614,11 @@ SND_TEST(ApiOutputProfile, ArgumentsAndStructSizes) {
+ 
+ namespace {
+ 
+-void SND_CALL CentreOnly(void* user, float* const* out, std::uint32_t channels, std::uint32_t frames,
+-                         const snd_render_context*) {
+-  auto* phase = static_cast<std::uint64_t*>(user);
+-  for (std::uint32_t c = 0; c < channels; ++c) {
+-    for (std::uint32_t f = 0; f < frames; ++f) {
+-      out[c][f] = c == 2u ? static_cast<float>(0.25 * std::sin(0.02 * static_cast<double>(*phase + f))) : 0.0f;
+-    }
+-  }
+-  *phase += frames;
+-}
+-
+-// One run of a shorter config: the bank's 3D noise on the right (stereo render) or a centre-only
+-// synth (6-channel render on the 2-channel device); `report` sends a headphones report at block 20.
++// One run of a shorter config: the bank's 3D noise on the right (stereo render) or the bank's centre-only
++// 2D PCM (6-channel render on the 2-channel device); `report` sends a headphones report at block 20.
++// Only in-memory PCM (no synthesis callback, whose wall-clock deadline makes it load-dependent, spec
++// 5.2), every period waits for the render-ahead, and the stereo capture is returned from its first
++// non-zero frame (the scene's start), so two runs compare without depending on thread timing.
+ std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderChannels, bool report,
+                                   snd_output_profile_state* last, snd_binaural_info* bin) {
+   snd_config c = Config();
+@@ -629,24 +628,14 @@ std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderCh
+   dc.channels = 2;
+   dc.honorRequest = false;
+   Rig r(c, dc);
+-  if (r.created != SND_OK) return {};
+-  std::uint64_t phase = 0;
+-  if (renderChannels == 2u) {
+-    if (!r.LoadBank("b.sndb", Bank())) return {};
+-    Listener(r.sys);
+-  }
++  if (r.created != SND_OK || !r.LoadBank("b.sndb", Bank())) return {};
++  if (renderChannels == 2u) Listener(r.sys);
+   r.WaitRefill();  // commands below apply at the first block after the next period: same block in every run
+   r.device.ClearCapture();
+   if (renderChannels == 2u) {
+     PlayAt(r.sys, "noise3d", 3, 0, 0);
+   } else {
+-    snd_synth_desc d{};
+-    d.callback = &CentreOnly;
+-    d.user = &phase;
+-    d.channels = 6;
+-    d.mode = SND_SYNTH_LOW_LATENCY;
+-    d.volume = 1.0f;
+-    snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr);
++    SND_CHECK(snd_play(r.sys, snd::HashId("centre6"), snd_emitter_handle{0}, nullptr).value != 0u);
+   }
+   snd_update(r.sys);
+   for (int i = 0; i < 120; ++i) {
+@@ -658,7 +647,15 @@ std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderCh
+   }
+   *last = State(r.sys);
+   *bin = Bin(r.sys);
+-  return r.device.Captured();
++  if (r.refillTimeouts != 0u) return {};
++  const std::vector<float>& x = r.device.Captured();
++  std::size_t first = 0;
++  while (first < x.size() && x[first] == 0.0f) ++first;
++  first -= first % 2u;
++  if (first == x.size()) return x;  // all silent (the 6-channel case: the centre is dropped)
++  const std::size_t n = 90u * kBlock * 2u;  // 90 blocks from the scene's start
++  if (first + n > x.size()) return {};
++  return std::vector<float>(x.begin() + static_cast<std::ptrdiff_t>(first), x.begin() + static_cast<std::ptrdiff_t>(first + n));
+ }
+ 
+ }  // namespace
+@@ -692,6 +689,14 @@ SND_TEST(ApiOutputProfile, ShorterConfigLayoutsSoundAsBefore) {
+       }
+     }
+   }
++  // The centre scene is not silent: the 1.3 layout (output_downmix 1) folds it into L and R.
++  snd_output_profile_state s{};
++  snd_binaural_info b{};
++  const std::vector<float> folded = ShortLayoutRun(sizeof(snd_config), 6u, false, &s, &b);
++  SND_REQUIRE(!folded.empty());
++  double energy = 0;
++  for (const float v : folded) energy += static_cast<double>(v) * v;
++  SND_CHECK(energy > 1.0);
+ }
+ 
+ // --- 9. no binaural capacity ----------------------------------------------------------------------------
+@@ -957,3 +962,82 @@ SND_TEST(ApiOutputProfile, QueriesAndSettersFromOtherThreadsDuringSwitches) {
+            !Has(s, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+   }));
+ }
++
++// --- the neutral freeze (snd_select_output_profile(UNKNOWN, 0) with nothing to keep) ----------------------
++
++namespace {
++
++struct NeutralRun {
++  std::vector<float> audio;  // stereo, from the scene's first frame, 120 blocks
++  snd_output_profile_state state{};
++};
++
++// The bank's 3D noise on the right. `modeOff`: mode OFF and a built-in speaker report first. `freeze`: the
++// call (UNKNOWN, 0) after 20 blocks, then a headphones report after 40 more. Without `freeze`: neither.
++NeutralRun RunNeutral(bool modeOff, bool freeze) {
++  NeutralRun out;
++  Rig r(Config());
++  if (r.created != SND_OK || !r.LoadBank("b.sndb", Bank())) return out;
++  Listener(r.sys);
++  if (modeOff) {
++    SND_CHECK_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
++    Send(r.sys, SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u);
++    if (!StepUntil(r, [](const snd_output_profile_state& s) {
++          return s.mode == SND_OUTPUT_PROFILE_OFF && s.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER;
++        })) {
++      return out;
++    }
++  }
++  r.WaitRefill();
++  r.device.ClearCapture();
++  PlayAt(r.sys, "noise3d", 2, 0, 2);
++  r.Step(20);
++  if (freeze) SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0u), SND_OK);
++  r.Step(40);
++  if (freeze) Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
++  r.Step(100);
++  out.state = State(r.sys);
++  if (r.refillTimeouts != 0u) return out;
++  const std::vector<float>& x = r.device.Captured();
++  std::size_t first = 0;
++  while (first < x.size() && x[first] == 0.0f) ++first;
++  first -= first % 2u;
++  const std::size_t n = 120u * kBlock * 2u;
++  if (first + n <= x.size()) {
++    out.audio.assign(x.begin() + static_cast<std::ptrdiff_t>(first), x.begin() + static_cast<std::ptrdiff_t>(first + n));
++  }
++  return out;
++}
++
++}  // namespace
++
++// Device unknown (AUTO, nothing reported): the call makes the neutral profile the manual choice. Nothing
++// audible changes at the call, and a later headphones report does not switch to binaural: the capture is
++// bit-identical to a twin system that never made the call and never got the report.
++SND_TEST(ApiOutputProfile, NeutralFreezeOnAnUnknownDevice) {
++  const NeutralRun twin = RunNeutral(false, false);
++  const NeutralRun frozen = RunNeutral(false, true);
++  SND_REQUIRE(!twin.audio.empty() && !frozen.audio.empty());
++  SND_CHECK(frozen.audio == twin.audio);
++  SND_CHECK_EQ(frozen.state.mode, SND_OUTPUT_PROFILE_MANUAL);
++  SND_CHECK_EQ(frozen.state.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
++  SND_CHECK_EQ(frozen.state.spatial_effective, SND_SPATIAL_MODE_PAN);
++  SND_CHECK_EQ(frozen.state.stage, SND_OUTPUT_STAGE_OFF);
++  SND_CHECK_EQ(frozen.state.snapshot, 0u);
++  SND_CHECK_EQ(twin.state.mode, SND_OUTPUT_PROFILE_AUTO);
++}
++
++// Mode OFF with a built-in speaker reported: the call is the neutral manual choice too (not the speaker's
++// built-in, which would switch the compact stage on); a later headphones report changes nothing.
++SND_TEST(ApiOutputProfile, NeutralFreezeInModeOff) {
++  const NeutralRun twin = RunNeutral(true, false);
++  const NeutralRun frozen = RunNeutral(true, true);
++  SND_REQUIRE(!twin.audio.empty() && !frozen.audio.empty());
++  SND_CHECK(frozen.audio == twin.audio);
++  SND_CHECK_EQ(frozen.state.mode, SND_OUTPUT_PROFILE_MANUAL);
++  SND_CHECK_EQ(frozen.state.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
++  SND_CHECK_EQ(frozen.state.spatial_effective, SND_SPATIAL_MODE_PAN);
++  SND_CHECK_EQ(frozen.state.stage, SND_OUTPUT_STAGE_OFF);
++  SND_CHECK_EQ(twin.state.mode, SND_OUTPUT_PROFILE_OFF);
++  SND_CHECK_EQ(twin.state.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
++}
+diff --git a/praesidium.json b/praesidium.json
+index 97edae4..47f465b 100644
+--- a/praesidium.json
++++ b/praesidium.json
+@@ -2745,6 +2745,7 @@
+         "api/compose",
+         "buildtool/test",
+         "tests/integration",
++        "core/test",
+         "dsp/include",
+         "tests/framework/include",
+         "contract/internal/include",
