@@ -28,7 +28,7 @@ namespace snd::compose {
 // Last host report (snd_report_output_device). Writers: any thread; reader: the owner.
 struct HostDeviceReportSlot {
   std::atomic<std::uint32_t> writer{0};  // 0 free, 1 taken (writer-writer exclusion only)
-  std::atomic<std::uint32_t> seq{0};     // seqlock count; odd = being written; 0 = never reported
+  std::atomic<std::uint32_t> seq{0};     // seqlock count; odd = being written; 0 = never reported (skipped on wrap)
   struct alignas(8) Data {
     platform::DeviceInfo info;  // validated + sanitised
     double latency = -1.0;      // < 0 = not reported

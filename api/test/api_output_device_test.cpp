@@ -968,3 +968,27 @@ SND_TEST(ApiOutputDevice, UnusableLatencyAtCreate) {
     SND_CHECK(WaitStatsLatency(r, ahead + 0.02f));
   }
 }
+
+// The slot's sequence wraps after 2^31 reports: it must never publish 0 ("never reported").
+SND_TEST(ApiOutputDevice, ReportSequenceWrap) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  Install(r.sys, &rec);
+  r.sys->hostReport.seq.store(0xFFFFFFFCu);  // as after 2^31 - 2 reports
+  const snd_output_device_report a = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  const snd_output_device_report b = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "B");
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 0xFFFFFFFEu);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &b), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 2u);  // 0 skipped
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(rec.calls[0].source, SND_DEVICE_INFO_SOURCE_HOST);
+  SND_CHECK_EQ(rec.calls[0].kind, SND_DEVICE_KIND_HDMI);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 4u);
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(rec.calls[1].kind, SND_DEVICE_KIND_HEADPHONES);
+}

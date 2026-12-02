@@ -92,7 +92,9 @@ void WriteHostReport(HostDeviceReportSlot& slot, const HostDeviceReportSlot::Dat
   const std::uint32_t s = slot.seq.load(std::memory_order_relaxed) | 1u;
   slot.seq.store(s, std::memory_order_release);  // odd: being written
   base::AtomicCopyIn(&slot.data, &d, sizeof(HostDeviceReportSlot::Data));
-  slot.seq.store(s + 1u, std::memory_order_release);  // even, non-zero
+  // Even; 0 is "never reported", so the count skips it when it wraps (report number 2^31).
+  const std::uint32_t next = s + 1u == 0u ? 2u : s + 1u;
+  slot.seq.store(next, std::memory_order_release);
   slot.writer.store(0u, std::memory_order_release);
 }
 
