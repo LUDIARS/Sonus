@@ -28,7 +28,7 @@ std::uint32_t SourceOf(const snd_system& sys) noexcept {
 }
 
 // Facts of the current device. false: the host report could not be read this time.
-bool ReadFacts(const snd_system& sys, DeviceInfoInputs* in, double* hostLatency) noexcept {
+bool ReadFacts(snd_system& sys, DeviceInfoInputs* in, double* hostLatency) noexcept {
   *hostLatency = -1.0;
   if (sys.deviceInfoSource == SND_DEVICE_INFO_SOURCE_PLATFORM) {
     in->source = SND_DEVICE_INFO_SOURCE_PLATFORM;
@@ -38,10 +38,11 @@ bool ReadFacts(const snd_system& sys, DeviceInfoInputs* in, double* hostLatency)
   HostDeviceReportSlot::Data d;
   bool any = false;
   if (!ReadHostReport(sys.hostReport, &d, &any)) return false;
-  if (any) {
+  if (any && d.ticket > sys.hostNewest.ticket) sys.hostNewest = d;  // newest ticket wins
+  if (sys.hostNewest.ticket != 0u) {
     in->source = SND_DEVICE_INFO_SOURCE_HOST;
-    in->facts = d.info;
-    *hostLatency = d.latency;
+    in->facts = sys.hostNewest.info;
+    *hostLatency = sys.hostNewest.latency;
   }
   return true;
 }
@@ -52,6 +53,8 @@ void Publish(snd_system& sys) noexcept {
 }
 
 }  // namespace
+
+double UsableLatency(double seconds) noexcept { return LatencyUsable(seconds) ? seconds : 0.0; }
 
 bool ReportAllowed(std::uint32_t source) noexcept { return source != SND_DEVICE_INFO_SOURCE_PLATFORM; }
 
@@ -85,13 +88,35 @@ HostDeviceReportSlot::Data DeviceReportData(const snd_output_device_report& r) n
   return d;
 }
 
-void WriteHostReport(HostDeviceReportSlot& slot, const HostDeviceReportSlot::Data& d) noexcept {
-  while (slot.writer.exchange(1u, std::memory_order_acquire) != 0u) base::CpuRelax();
+bool WriteHostReport(HostDeviceReportSlot& slot, const HostDeviceReportSlot::Data& d, int attempts) noexcept {
+  for (int i = 0; slot.writer.exchange(1u, std::memory_order_acquire) != 0u; ++i) {
+    if (attempts >= 0 && i + 1 >= attempts) return false;
+    base::CpuRelax();
+  }
+  // The flag orders every write of `data`: this plain read races with no writer.
+  if (slot.data.ticket > d.ticket) {  // a newer report is already there
+    slot.writer.store(0u, std::memory_order_release);
+    return true;
+  }
   const std::uint32_t s = slot.seq.load(std::memory_order_relaxed) | 1u;
   slot.seq.store(s, std::memory_order_release);  // odd: being written
   base::AtomicCopyIn(&slot.data, &d, sizeof(HostDeviceReportSlot::Data));
-  slot.seq.store(s + 1u, std::memory_order_release);  // even, non-zero
+  // Even; 0 is "never reported", so the count skips it when it wraps (report number 2^31).
+  const std::uint32_t next = s + 1u == 0u ? 2u : s + 1u;
+  slot.seq.store(next, std::memory_order_release);
   slot.writer.store(0u, std::memory_order_release);
+  return true;
+}
+
+void SubmitHostReport(snd_system& sys, HostDeviceReportSlot::Data d, bool ownerThread) noexcept {
+  HostDeviceReportSlot& slot = sys.hostReport;
+  d.ticket = slot.tickets.fetch_add(1u, std::memory_order_acq_rel) + 1u;  // before the write
+  if (!WriteHostReport(slot, d, ownerThread ? kOwnerWriteAttempts : -1)) {
+    // Owner thread and a reporter holds the slot (maybe preempted): keep it owner-private; the
+    // next refresh applies whichever is newer.
+    if (d.ticket > sys.hostNewest.ticket) sys.hostNewest = d;
+  }
+  sys.deviceEvents.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
 }
 
 bool ReadHostReport(const HostDeviceReportSlot& slot, HostDeviceReportSlot::Data* out, bool* any) noexcept {
@@ -176,13 +201,12 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
 
   snd_output_device_info next = BuildDeviceInfo(in);
   if (!initial && SameDeviceState(next, sys.deviceInfo)) return;
-  if (next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
+  if (initial || next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
     sys.core->SetOutputLatency(next.output_latency_seconds);  // 8.1: notification timing follows the device
   }
   next.change_count = initial ? 0u : sys.deviceInfo.change_count + 1u;
   sys.deviceInfo = next;
   Publish(sys);
-  ++sys.deviceInfoHookCalls;
   OnDeviceInfoChanged(sys, next, initial);
 }
 

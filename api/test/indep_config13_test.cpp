@@ -15,7 +15,8 @@
 //     sends it) and of the 1.2-host layout: every member at the same offset in the new struct; NormalizeConfig
 //     gives OFF / 0 / 0; snd_create accepts both (stereo and 6-channel render) and the system runs.
 //  C5 ValidateConfig boundaries of the five 1.3 fields (§1.2), also through snd_create.
-//  C6 the eight new functions are WP-01 stubs: SND_ERR_NOT_IMPLEMENTED, the C++ wrappers Result::NotImplemented,
+//  C6 the five remaining new functions (profiles, binaural) are stubs until WP-08: SND_ERR_NOT_IMPLEMENTED,
+//     the C++ wrappers Result::NotImplemented,
 //     and they write nothing (F16). WP-05 / WP-08 replace this case when they implement the functions.
 //
 // The frozen layout (C4) is a hand copy of contract/public/include/snd/config.h at commit 979a121 (the base of
@@ -542,7 +543,8 @@ SND_TEST(IndepConfig13, ValidateBoundaries) {
   }
 }
 
-// C6: the eight 1.3 functions are stubs in WP-01 (F16): NOT_IMPLEMENTED, nothing written.
+// C6: the five remaining 1.3 functions (profiles, binaural) are stubs until WP-08 (F16): NOT_IMPLEMENTED,
+// nothing written.
 SND_TEST(IndepConfig13, StubsReturnNotImplemented) {
   apitest::Rig rig;
   SND_REQUIRE(rig.sys != nullptr);
