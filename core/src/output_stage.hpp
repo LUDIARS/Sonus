@@ -15,7 +15,8 @@
 // preview can switch the stage on in any running game (FINAL §1.6).
 //
 // Mixing: out = dry + a (wet - dry), a = the amount ramp (0..1) evaluated per sample. A preset change
-// while a > 0 goes through 0 (half the transition down, parameters + EffectReset, half up); an
+// while a > 0 goes through 0: down over F/2, parameters + EffectReset at the very frame where a
+// reaches 0 (the block is processed in two parts), up over the rest, so it ends at now + F; an
 // activation from 0 resets the effects first. With a = 0 at both ends of a block and no ramp pending
 // the stage returns before touching any buffer: the output is bit-identical and costs nothing.
 // It is never bypassed by LOD.
@@ -52,8 +53,8 @@ struct OutputStagePriv {
   std::uint32_t pending = 0;                    // 1: ramping to 0 to change the preset
   std::uint32_t pendingPreset = SND_OUTPUT_STAGE_OFF;
   float pendingAmount = 0.0f;
-  std::uint32_t pendingFrames = 0;  // length of the ramp up after the change
-  std::uint64_t processedBlocks = 0;  // blocks the stage ran (tests / notes)
+  ClockSample pendingEnd = 0;       // the change's end: now + F at OutputStageSetTarget
+  std::uint64_t processedRanges = 0;  // block parts the stage read or wrote (tests: 0 while off)
 };
 
 // Create: SND_ERR_OUT_OF_BUDGET when the allocation fails.

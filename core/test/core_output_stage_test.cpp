@@ -424,18 +424,21 @@ SND_TEST(CoreOutputStage, RampHasNoStep) {
 }
 
 SND_TEST(CoreOutputStage, PresetSwitchGoesThroughZero) {
-  // COMPACT_SPEAKER at 1, then HDMI (TELEVISION) with F = 4800: down to 0 over F / 2 = 2400 frames,
-  // the parameters change (and the state resets) at the first block start where a = 0, up over the
-  // remaining 2400 frames. a(t) = (out - dry) / (wet - dry) with the wet signal of reference runs:
+  // COMPACT_SPEAKER at 1, then HDMI (TELEVISION) with F = 5120: down to 0 over F / 2 = 2560 frames,
+  // the parameters change (and the state resets) at the frame where a = 0, up over the remaining
+  // 2560 frames, so the change ends at the switch clock + F. F / 2 is a whole number of blocks here so
+  // that a reference run can reset its TELEVISION state at the same clock (switches start at block
+  // starts); a change inside a block is covered by PresetChangeEndsWithTheTransition.
+  // a(t) = (out - dry) / (wet - dry) with the wet signal of reference runs:
   // COMPACT_SPEAKER kept (down part), TELEVISION switched on at the same block with the minimum ramp
   // (up part; its state resets at the same clock, so its wet signal is the same).
   const std::vector<float> src = Noise(48000, 1, 3u, 0.3f);
   const std::uint32_t switchBlock = 40;
-  const std::size_t c = std::size_t{switchBlock} * kN, zero = c + 2400u;
-  const std::size_t up = (zero + kN - 1u) / kN * kN;  // first block start at or after a = 0
+  const std::size_t c = std::size_t{switchBlock} * kN, zero = c + 2560u;
+  const std::size_t up = zero;  // the new preset starts at the very frame where a = 0
   const std::uint32_t upBlock = static_cast<std::uint32_t>(up / kN);
   snd_config slow = Config();
-  slow.output_profile_transition_ms = 100.0f;
+  slow.output_profile_transition_ms = 5120.0f / 48.0f;  // F = 5120
   snd_config fast = Config();
   fast.output_profile_transition_ms = 0.0f;
   auto run = [&](const snd_config& cfg, std::uint32_t firstKind, std::uint32_t firstAt, std::uint32_t secondKind,
@@ -459,7 +462,7 @@ SND_TEST(CoreOutputStage, PresetSwitchGoesThroughZero) {
   const std::vector<float> compact = run(slow, SND_DEVICE_KIND_BUILTIN_SPEAKER, 2, SND_DEVICE_KIND_UNKNOWN, never);
   const std::vector<float> tv = run(fast, SND_DEVICE_KIND_HDMI, upBlock, SND_DEVICE_KIND_UNKNOWN, never);
   SND_REQUIRE(dry.size() == on.size() && on.size() == compact.size() && compact.size() == tv.size());
-  // a = 0 from c + 2400 until the up-ramp starts: the output is the dry signal there, bit for bit.
+  // a = 0 at the swap frame: the output is the dry signal there, bit for bit.
   bool exact = true;
   for (std::size_t f = zero; f <= up; ++f) exact &= on[f * 2] == dry[f * 2] && on[f * 2 + 1] == dry[f * 2 + 1];
   SND_CHECK(exact);
@@ -470,22 +473,21 @@ SND_TEST(CoreOutputStage, PresetSwitchGoesThroughZero) {
     const double d = double(compact[f * 2]) - double(dry[f * 2]);
     if (std::fabs(d) < 1e-3) continue;
     const double a = (double(on[f * 2]) - double(dry[f * 2])) / d;
-    worstDown = std::max(worstDown, std::fabs(a - (1.0 - double(f - c) / 2400.0)));
+    worstDown = std::max(worstDown, std::fabs(a - (1.0 - double(f - c) / 2560.0)));
     ++nDown;
   }
-  for (std::size_t f = up + 240; f < up + 2400 + 2 * kN; ++f) {
+  for (std::size_t f = up + 240; f < up + 2560 + 2 * kN; ++f) {
     const double d = double(tv[f * 2]) - double(dry[f * 2]);
     if (std::fabs(d) < 1e-3) continue;
     const double a = (double(on[f * 2]) - double(dry[f * 2])) / d;
-    worstUp = std::max(worstUp, std::fabs(a - std::min(1.0, double(f - up) / 2400.0)));
+    worstUp = std::max(worstUp, std::fabs(a - std::min(1.0, double(f - up) / 2560.0)));
     ++nUp;
   }
-  snd::test::Note("preset switch: down %u samples, max |a - model| %.2e; up %u samples, %.2e (gap %zu frames)",
-                  nDown, worstDown, nUp, worstUp, up - zero);
+  snd::test::Note("preset switch: down %u samples, max |a - model| %.2e; up %u samples, %.2e", nDown, worstDown,
+                  nUp, worstUp);
   SND_CHECK(nDown > 500u && nUp > 500u);
   SND_CHECK(worstDown < 1e-3);
   SND_CHECK(worstUp < 1e-3);
-  SND_CHECK(up - zero < kN);  // the parameters change at most one block after a reached 0
 }
 
 SND_TEST(CoreOutputStage, SurroundChannels) {
@@ -734,5 +736,46 @@ SND_TEST(CoreOutputStage, PresetsNeverRaiseTheLevel) {
       SND_CHECK(peak <= in + tolerance);
       SND_CHECK(worstOver <= 0.025);
     }
+  }
+}
+
+// Review item 3: a preset change ends at the switch clock + F, where TRANSITIONING ends too, for F at
+// the minimum (240), odd (601) and not a multiple of the block (1000); a reaches 0 and the change
+// happens at the switch clock + F/2 (inside a block for all three).
+SND_TEST(CoreOutputStage, PresetChangeEndsWithTheTransition) {
+  for (std::uint32_t F : {240u, 601u, 1000u}) {
+    snd_config c = Config();
+    c.output_profile_transition_ms = static_cast<float>(F) / 48.0f;
+    Harness h(c);
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+    h.Steps(20);
+    const snd::core::OutputStagePriv& st = h.sys->impl()->outStage;
+    SND_REQUIRE_EQ(st.loaded, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    SND_REQUIRE_EQ(snd::core::RampValue(st.amount, h.TotalFrames()), 1.0f);
+    SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HDMI)), SND_OK);
+    const std::size_t c0 = h.TotalFrames();  // the switch block's start clock
+    h.Step();
+    snd_output_profile_state s{};
+    SND_REQUIRE_EQ(h.sys->GetOutputProfileState(&s), SND_OK);
+    SND_CHECK_NEAR(s.transition_seconds * kRate, F, 1e-3);
+    SND_CHECK(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+    std::size_t cleared = 0;
+    for (int k = 0; k < 20 && cleared == 0; ++k) {
+      const std::size_t start = h.TotalFrames();
+      h.Step();
+      SND_REQUIRE_EQ(h.sys->GetOutputProfileState(&s), SND_OK);
+      if ((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u) cleared = start;
+    }
+    SND_REQUIRE(cleared != 0u);
+    // TRANSITIONING clears at the first block start at or after c0 + F ...
+    SND_CHECK(cleared >= c0 + F && cleared < c0 + F + kN);
+    // ... and the stage is TELEVISION at its target there, its up-ramp running from c0 + F/2 to c0 + F.
+    SND_CHECK_EQ(st.pending, 0u);
+    SND_CHECK_EQ(st.loaded, SND_OUTPUT_STAGE_TELEVISION);
+    SND_CHECK_EQ(st.amount.startClock, c0 + F / 2u);
+    SND_CHECK_EQ(st.amount.startClock + st.amount.durationSamples, c0 + F);
+    SND_CHECK_EQ(snd::core::RampValue(st.amount, c0 + F), 1.0f);
+    SND_CHECK(snd::core::RampValue(st.amount, c0 + F - 1u) < 1.0f);
   }
 }
