@@ -12,15 +12,16 @@ namespace {
 constexpr std::uint32_t kEqParams = 16;    // snd.fx.parameq: 4 bands x (Type, FreqHz, Q, GainDb)
 constexpr std::uint32_t kCompParams = 8;   // snd.fx.compressor: ThresholdDb .. UseSidechain
 
+// Makeup gain is 0 dB in both presets: the stage never raises the level (output_stage.hpp).
 // Initial values, to be tuned by listening on real devices (UNVERIFIED(sound quality of the presets):
 // not listened to on a phone, a laptop or a television). Parameter indices: snd/dsp/effects.hpp.
 // ParamEq band types: 0 off, 2 low shelf, 5 high-pass (12 dB / octave).
 constexpr float kCompactEq[kEqParams] = {5.0f, 150.0f, 0.707f, 0.0f,  2.0f, 300.0f,  0.707f, -3.0f,
                                          0.0f, 2000.0f, 0.707f, 0.0f, 0.0f, 8000.0f, 0.707f, 0.0f};
-constexpr float kCompactComp[kCompParams] = {-24.0f, 3.0f, 5.0f, 150.0f, 6.0f, 4.0f, 0.0f, 0.0f};
+constexpr float kCompactComp[kCompParams] = {-24.0f, 3.0f, 5.0f, 150.0f, 6.0f, 0.0f, 0.0f, 0.0f};
 constexpr float kTelevisionEq[kEqParams] = {5.0f, 60.0f,  0.707f, 0.0f,  2.0f, 200.0f,  0.707f, -2.0f,
                                             0.0f, 2000.0f, 0.707f, 0.0f, 0.0f, 8000.0f, 0.707f, 0.0f};
-constexpr float kTelevisionComp[kCompParams] = {-20.0f, 2.0f, 10.0f, 200.0f, 6.0f, 2.0f, 0.0f, 0.0f};
+constexpr float kTelevisionComp[kCompParams] = {-20.0f, 2.0f, 10.0f, 200.0f, 6.0f, 0.0f, 0.0f, 0.0f};
 
 std::size_t Align64(std::size_t n) noexcept { return (n + 63u) & ~std::size_t{63}; }
 

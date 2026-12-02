@@ -3,8 +3,16 @@
 // (output_chain.cpp) after the binaural virtualiser and before AnalysisMixOutput.
 //
 // One standard ParamEq and one Compressor for the render channels, no limiter (no look-ahead: zero
-// added latency). The memory is taken at create for every system (also mode OFF): a mode change or
-// the tool's device preview can switch the stage on in any running game (FINAL §1.6).
+// added latency).
+//
+// The presets narrow the dynamics and reduce the low end; they do not raise the level (compressor
+// makeup 0 dB). The stage runs after the game's own master limiter and has no look-ahead, so a makeup
+// gain would reach an onset after quiet in full before the attack pulls the gain down and would
+// create an over (0.99 in gave a 1.45 peak with +4 dB). A louder small-speaker sound is for the game
+// to author, through a bank profile (snapshot) ahead of its own limiter.
+//
+// The memory is taken at create for every system (also mode OFF): a mode change or the tool's device
+// preview can switch the stage on in any running game (FINAL §1.6).
 //
 // Mixing: out = dry + a (wet - dry), a = the amount ramp (0..1) evaluated per sample. A preset change
 // while a > 0 goes through 0 (half the transition down, parameters + EffectReset, half up); an

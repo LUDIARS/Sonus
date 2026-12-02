@@ -363,9 +363,9 @@ SND_TEST(CoreOutputStage, CompactSpeakerCutsLowsAndCompresses) {
   const std::vector<float> mon = RenderWith(2, mid, SND_DEVICE_KIND_BUILTIN_SPEAKER, 60);
   const double g = Db(ToneAmplitude(mon, 2, 0, 40u * kN, 16u * kN, 1000.0, kRate) /
                       ToneAmplitude(moff, 2, 0, 40u * kN, 16u * kN, 1000.0, kRate));
-  snd::test::Note("COMPACT_SPEAKER, 1 kHz at -40 dBFS: %+.2f dB (makeup +4 dB)", g);
-  SND_CHECK_NEAR(g, 4.0, 0.5);
-  SND_CHECK(g <= 4.0 + 0.5);  // never louder than input + makeup at low level
+  snd::test::Note("COMPACT_SPEAKER, 1 kHz at -40 dBFS: %+.2f dB (makeup 0 dB, low shelf below)", g);
+  SND_CHECK(g <= 0.0);  // never louder than the input (no makeup)
+  SND_CHECK(g > -1.0);  // and passed (high-pass 150 Hz, shelf at 300 Hz)
 }
 
 SND_TEST(CoreOutputStage, TelevisionIsMilder) {
@@ -625,5 +625,114 @@ SND_TEST(CoreOutputStage, CostNote) {
     for (double v : ns) sum += v;
     snd::test::Note("output stage alone, %u channels, 256 frames: avg %.2f us, p99 %.2f us, max %.2f us", channels,
                     sum / double(ns.size()) / 1000.0, ns[ns.size() * 99 / 100] / 1000.0, ns.back() / 1000.0);
+  }
+}
+
+// Design decision (review item 5): the stage never raises the level. Onsets after silence at several
+// levels and frequencies, and noise bursts, for both presets at amount 0.5 (authored row) and 1:
+// max |out| <= max |in| over the whole run, up to the measured overshoot of the low cut's ringing.
+namespace {
+// Bursts after silence; *starts = the first frame of each burst (its region runs to the next burst).
+std::vector<float> OnsetSignal(std::vector<std::size_t>* starts) {
+  std::vector<float> d(8u * 48000u, 0.0f);
+  std::uint32_t seed = 99u;
+  std::size_t at = 9600;  // 0.2 s of silence first
+  const double levels[] = {0.99, 0.5, 0.25, 0.1};
+  const double freqs[] = {1000.0, 200.0, 60.0};
+  for (double phase : {0.0, 1.5707963267948966}) {  // starting at 0 and at the peak (a step)
+    for (double hz : freqs) {
+      for (double amp : levels) {
+        starts->push_back(at);
+        for (std::size_t i = 0; i < 4800 && at + i < d.size(); ++i) {
+          d[at + i] = static_cast<float>(amp * std::sin(6.283185307179586 * hz * double(i) / kRate + phase));
+        }
+        at += 4800 + 9600;  // 0.1 s on, 0.2 s silence
+      }
+    }
+  }
+  for (double amp : levels) {  // noise bursts
+    starts->push_back(at);
+    for (std::size_t i = 0; i < 2400 && at + i < d.size(); ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      d[at + i] = static_cast<float>(amp * (static_cast<double>(seed >> 8) / 8388608.0 - 1.0));
+    }
+    at += 2400 + 9600;
+  }
+  return d;
+}
+
+std::vector<float> RenderOnsets(const std::vector<float>& mono, std::uint32_t kind, const pf::Candidate* row) {
+  snd_config cfg = Config();
+  cfg.output_profile_transition_ms = 0.0f;
+  Harness h(cfg);
+  SND_CHECK_EQ(h.created, SND_OK);
+  if (h.created != SND_OK) return {};
+  if (row != nullptr) h.sys->SetOutputProfileRowsForTesting(row, 1u);
+  SND_CHECK_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(mono, 2), mono.size()).Build(HashId("b")))),
+               SND_BANK_STATE_LOADED);
+  if (kind != SND_DEVICE_KIND_UNKNOWN) SND_CHECK_EQ(h.sys->SetOutputDevice(Dev(kind)), SND_OK);
+  h.Steps(4);  // the stage (if any) is fully on before the source starts
+  SND_CHECK(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+  h.Clear();
+  h.Steps(static_cast<std::uint32_t>(mono.size() / kN));
+  if (row != nullptr) {
+    snd_output_profile_state st{};
+    h.sys->GetOutputProfileState(&st);
+    SND_CHECK_EQ(st.stage_amount, row->fields.stageAmount);
+    h.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  }
+  return h.all;
+}
+
+float Peak(const std::vector<float>& x) {
+  float m = 0.0f;
+  for (float v : x) m = std::max(m, std::fabs(v));
+  return m;
+}
+}  // namespace
+
+SND_TEST(CoreOutputStage, PresetsNeverRaiseTheLevel) {
+  std::vector<std::size_t> starts;
+  const std::vector<float> mono = OnsetSignal(&starts);
+  starts.push_back(mono.size());
+  const std::vector<float> dry = RenderOnsets(mono, SND_DEVICE_KIND_UNKNOWN, nullptr);
+  const float in = Peak(dry);
+  SND_REQUIRE(in > 0.9f);
+  // Whole run: strict (no tolerance beyond float rounding). Per onset: the EQ's own transient on a hard
+  // onset (before the compressor's attack acts) can exceed that onset's input peak. Measured: +1.83 %
+  // (TELEVISION, amount 1, 1 kHz at 0.99 from phase 0: 0.9901 -> 1.0082) and +1.68 % (COMPACT_SPEAKER,
+  // amount 1, 60 Hz at 0.1 from its peak); asserted <= 2.5 %. No makeup gain is involved.
+  const float tolerance = 1e-6f;
+  for (std::uint32_t stage : {SND_OUTPUT_STAGE_COMPACT_SPEAKER, SND_OUTPUT_STAGE_TELEVISION}) {
+    for (float amount : {0.5f, 1.0f}) {
+      pf::Candidate row;
+      row.id = 0xC1u;
+      row.kindMask = 1u << SND_DEVICE_KIND_SPEAKERS;
+      row.fields.spatial = SND_SPATIAL_MODE_PAN;
+      row.fields.latency = SND_LATENCY_POLICY_DEVICE;
+      row.fields.stage = stage;
+      row.fields.stageAmount = amount;
+      const std::vector<float> out = RenderOnsets(mono, SND_DEVICE_KIND_SPEAKERS, &row);
+      SND_REQUIRE_EQ(out.size(), dry.size());
+      const float peak = Peak(out);
+      // Per onset: each burst with the silence after it (where a filter would ring), against the same
+      // region of the input.
+      double worstOver = -1.0;
+      for (std::size_t k = 0; k + 1 < starts.size(); ++k) {
+        float pin = 0.0f, pout = 0.0f;
+        for (std::size_t f = starts[k]; f < starts[k + 1] && f < dry.size() / 2; ++f) {
+          for (std::uint32_t c = 0; c < 2; ++c) {
+            pin = std::max(pin, std::fabs(dry[f * 2 + c]));
+            pout = std::max(pout, std::fabs(out[f * 2 + c]));
+          }
+        }
+        if (pin > 0.01f) worstOver = std::max(worstOver, double(pout) / double(pin) - 1.0);
+      }
+      snd::test::Note("stage %u, amount %.1f: max |out| %.6f, max |in| %.6f; worst onset region out/in - 1 = %+.5f",
+                      stage, static_cast<double>(amount), static_cast<double>(peak), static_cast<double>(in),
+                      worstOver);
+      SND_CHECK(peak <= in + tolerance);
+      SND_CHECK(worstOver <= 0.025);
+    }
   }
 }
