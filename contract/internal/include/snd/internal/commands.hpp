@@ -566,7 +566,8 @@ inline constexpr std::uint8_t kSwitchVariantZone = 2u;
 // ---------------------------------------------------------------------------
 // 1.3 (D-229): ApplySnapshot.reserved bits 0-7 = variant. 0 apply, 1 action transition (D-165: whole field == 1),
 //  2 output device : snapshot = device kind; bits 8-15 transport, 16-23 speaker layout, 24-31 device stream channels
-//  3 output mode   : bits 8-15 mode, 16-23 manual kind, 24-31 kOutputModeFlag*; snapshot = manual profile id
+//  3 output mode   : bits 8-15 mode, 16-23 manual kind, 24-31 kOutputModeFlag* (Select 1, Freeze 2, Snap 4,
+//                    Neutral 8); snapshot = manual profile id
 //  4 latency offset: the player offset as a full double (finite, [-1, 1] s) split in two words: snapshot = its low 32
 //                    bits, weight = its high 32 bits as a float bit pattern (finite for every |x| <= 1, so the existing
 //                    "finite weight" rule of command_check.cpp holds; timeSeconds stays 0, so its ">= 0" rule too)
@@ -580,6 +581,10 @@ inline constexpr std::uint32_t kOutputModeFlagSelect = 1u;  // carries a manual 
 inline constexpr std::uint32_t kOutputModeFlagFreeze = 2u;  // manual = the profile active when applied
 inline constexpr std::uint32_t kOutputModeFlagSnap = 4u;    // the switch decided in this block uses the minimum transition
                                                             // (shortFadeFrames); written only by a replay's start state (S13)
+// With Select and kind = profile = 0: the manual choice is the neutral profile (no snapshot, pan, no output stage,
+// device latency), whatever the device is. Written by the applier when a Freeze is applied while nothing but neutral
+// is active, and by a replay's start state (S13).
+inline constexpr std::uint32_t kOutputModeFlagNeutral = 8u;
 // Variant 4: the exact double, split into the snapshot and weight words.
 inline ApplySnapshot LatencyOffsetCommand(double seconds) noexcept {
   const std::uint64_t b = std::bit_cast<std::uint64_t>(seconds);
