@@ -298,6 +298,14 @@ SecondTu FromSecondTu() noexcept {
 
 namespace cmd = snd::cmd;
 
+// Paths of the headers the scans read; CMake passes them (a build without them skips the scans).
+#if !defined(INDEP13_TYPES_H)
+#define INDEP13_TYPES_H nullptr
+#endif
+#if !defined(INDEP13_SONUS_HPP)
+#define INDEP13_SONUS_HPP nullptr
+#endif
+
 namespace indep13 {
 using MakeInfoFn = snd::OutputDeviceInfo (*)() noexcept;
 using MakeReportFn = snd::OutputDeviceReport (*)() noexcept;
@@ -469,6 +477,8 @@ void CheckOffsetRoundTrip(double x) {
   SND_CHECK(Bits(cmd::LatencyOffsetOf(viaReg)) == Bits(x));
 }
 
+const char* HeaderPath(const char* p) { return p; }
+
 std::string ReadFile(const char* path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return std::string();
@@ -614,8 +624,12 @@ SND_TEST(IndepContract13, NewStructSizes) {
 
 // P3: no define in types.h with a 1.3 prefix that FINAL does not list; each listed one present with its value.
 SND_TEST(IndepContract13, TypesHeaderDefinesAreExactlyFinals) {
-#if defined(INDEP13_TYPES_H)
-  const std::string text = ReadFile(INDEP13_TYPES_H);
+  const char* const path = HeaderPath(INDEP13_TYPES_H);
+  if (path == nullptr) {
+    std::puts("INDEP13_TYPES_H not defined: header scan skipped");
+    return;
+  }
+  const std::string text = ReadFile(path);
   SND_REQUIRE(!text.empty());
   std::map<std::string, std::uint32_t> found;
   std::istringstream in(text);
@@ -642,16 +656,17 @@ SND_TEST(IndepContract13, TypesHeaderDefinesAreExactlyFinals) {
     SND_CHECK_MSG(expected.count(name) == 1u, "types.h defines %s = %u, which FINAL §1.1 does not list", name.c_str(), v);
   }
   SND_CHECK_EQ(found.size(), sizeof(kExpected) / sizeof(kExpected[0]));
-#else
-  std::puts("INDEP13_TYPES_H not defined: header scan skipped");
-#endif
 }
 
 // P4: every enumerator of the twelve enum classes is `Name = SND_X` with the expected pair, and every C constant of
 // that family has one (no missing, no extra).
 SND_TEST(IndepContract13, EnumMirrorsAreComplete) {
-#if defined(INDEP13_SONUS_HPP)
-  const std::string text = ReadFile(INDEP13_SONUS_HPP);
+  const char* const path = HeaderPath(INDEP13_SONUS_HPP);
+  if (path == nullptr) {
+    std::puts("INDEP13_SONUS_HPP not defined: header scan skipped");
+    return;
+  }
+  const std::string text = ReadFile(path);
   SND_REQUIRE(!text.empty());
   for (const char* en : kEnumNames) {
     const std::string head = std::string("enum class ") + en + " : std::uint32_t {";
@@ -678,9 +693,6 @@ SND_TEST(IndepContract13, EnumMirrorsAreComplete) {
     for (const std::string& w : want) SND_CHECK_MSG(got.count(w) == 1u, "%s lacks %s", en, w.c_str());
     for (const std::string& g : got) SND_CHECK_MSG(want.count(g) == 1u, "%s has unexpected '%s'", en, g.c_str());
   }
-#else
-  std::puts("INDEP13_SONUS_HPP not defined: header scan skipped");
-#endif
 }
 
 // P7: snd_output_device_report_init over a dirty struct; NULL is a no-op.
