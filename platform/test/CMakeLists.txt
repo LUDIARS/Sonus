@@ -26,6 +26,8 @@ snd_add_test(platform_audio_driver_test SOURCES audio_driver_test.cpp LINK sonus
 # Device kind / transport / layout tables and the name sanitiser (D-221..D-226): pure, every OS.
 snd_add_test(platform_device_kind_test SOURCES device_kind_test.cpp LINK sonus_platform)
 target_include_directories(platform_device_kind_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# PlatformOutputDevice::PublishDeviceInfo / CurrentDeviceInfo (seam S2); its race test is for [tsan].
+snd_add_test(platform_device_info_publish_test SOURCES device_info_publish_test.cpp LINK sonus_platform)
 # The manual silent device (D-102).
 snd_add_test(platform_manual_device_test SOURCES manual_device_test.cpp LINK sonus_platform)
 

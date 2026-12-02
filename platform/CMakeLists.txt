@@ -66,6 +66,7 @@ else()
       list(APPEND _snd_platform_sources
         src/linux/alsa_pcm.cpp
         src/linux/alsa_enumerate.cpp
+        src/linux/alsa_endpoint_info.cpp
         src/linux/alsa_output_device.cpp)
       list(APPEND _snd_platform_libs ALSA::ALSA)
       list(APPEND _snd_platform_defs SND_PLATFORM_HAVE_ALSA=1)
