@@ -12,6 +12,18 @@
 //   latency         policy + offset published in the status (one seqlock write, D-231).
 // The status is the one place any thread reads the profile from (GetOutputProfileState, the owner's
 // timing in Update).
+//
+// Known limits (documented, D-227 / D-231):
+//  - Unloading the only bank that defines the active profile's snapshot removes the snapshot row at
+//    once (its profile weight is reset with the slot), exactly as for a game-applied snapshot today.
+//  - The latency policy changes reported timings only. An event rendered before a switch but drained
+//    after it gets the policy / offset pair read at drain time (the device latency behaves so too).
+//    UNVERIFIED(Bluetooth latency): no accuracy is claimed for the latency a Bluetooth device reports.
+//  - Freeze (SelectOutputProfile(0, 0)) keeps a bank profile by id, otherwise the used device kind. A
+//    request cannot name "neutral" or "unknown": frozen while mode OFF was active, MANUAL then picks
+//    the built-in of that kind; frozen with the kind UNKNOWN, MANUAL follows the device (manual kind 0).
+//  - A preset change of the output stage waits for the first block start where its amount is 0, so
+//    the change takes up to one block longer than the transition time.
 #ifndef SND_CORE_SRC_OUTPUT_PROFILE_HPP
 #define SND_CORE_SRC_OUTPUT_PROFILE_HPP
 

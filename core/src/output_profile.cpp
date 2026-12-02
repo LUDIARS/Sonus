@@ -365,7 +365,7 @@ void OutputProfileBankUnregistered(Impl& im) noexcept { im.prof.dirty = 1u; }
 
 double OutputTimingLatency(Impl& im) noexcept {
   OutputProfilePriv& p = im.prof;
-  snd_output_profile_state s;
+  snd_output_profile_state s{};  // written word-wise by ReadStatus (the optimiser cannot see it)
   if (ReadStatus(p, &s, 16u)) {
     p.ownerPolicy = s.latency_policy;
     p.ownerOffset = s.latency_offset_seconds;
@@ -380,7 +380,7 @@ double OutputTimingLatency(Impl& im) noexcept {
 snd_result System::GetOutputProfileState(snd_output_profile_state* out) const noexcept {
   if (out == nullptr) return SND_ERR_INVALID_ARGUMENT;
   const Impl& im = *impl_;
-  snd_output_profile_state s;
+  snd_output_profile_state s{};  // written word-wise by ReadStatus
   while (!ReadStatus(im.prof, &s, 1024u)) {
   }
   s.device_latency_seconds = im.outputLatency.load(std::memory_order_relaxed);
