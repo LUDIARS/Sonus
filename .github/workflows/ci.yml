@@ -47,6 +47,8 @@ jobs:
             args: -DCMAKE_BUILD_TYPE=Debug -DSND_CODEC_OPUS=OFF
     steps: &build_steps
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - name: Install toolchain
         run: |

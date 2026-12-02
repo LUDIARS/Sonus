@@ -661,7 +661,7 @@ SND_TEST(DeviceKindMac, TransportRows) {
   SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_BUILTIN);
   d = Mac(CC("bltn"), CC("hdpn"));
   SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_HEADPHONES);
-  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_ANALOG);
+  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_BUILTIN);  // amendment 8: not ANALOG
   d = Mac(CC("bltn"), 0u);
   SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_UNKNOWN);
   SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_BUILTIN);
@@ -732,8 +732,8 @@ SND_TEST(DeviceKindIos, PortTypes) {
       {0, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {1, SND_DEVICE_KIND_BUILTIN_EARPIECE, SND_DEVICE_TRANSPORT_BUILTIN},
       {2, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN},
-      {3, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG},
-      {4, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG},
+      {3, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_UNKNOWN},  // amendment 6
+      {4, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_UNKNOWN},    // amendment 6
       {5, SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI},
       {6, SND_DEVICE_KIND_NETWORK, SND_DEVICE_TRANSPORT_NETWORK},
       {7, SND_DEVICE_KIND_BLUETOOTH, SND_DEVICE_TRANSPORT_BLUETOOTH},
@@ -771,7 +771,7 @@ SND_TEST(DeviceKindIos, SeveralPorts) {
   r.ports[1].type = 3;
   DeviceInfo d = MapIosRoute(r);
   SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_HEADPHONES);
-  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_ANALOG);
+  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
   SND_CHECK_EQ(d.flags, SND_DEVICE_INFO_MULTIPLE_OUTPUTS);
   r.ports[1].type = 2;
   d = MapIosRoute(r);
@@ -831,20 +831,23 @@ SND_TEST(DeviceKindAndroid, Types) {
       {16, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {17, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {18, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
-      {19, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG},
+      {19, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_UNKNOWN},  // amendment 5
       {20, SND_DEVICE_KIND_NETWORK, SND_DEVICE_TRANSPORT_NETWORK},
       {21, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {22, SND_DEVICE_KIND_HEADSET, SND_DEVICE_TRANSPORT_USB},
-      {23, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},
+      {23, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_UNKNOWN},  // amendment 4
       {24, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN},
       {25, SND_DEVICE_KIND_VIRTUAL, SND_DEVICE_TRANSPORT_VIRTUAL},
-      {26, SND_DEVICE_KIND_BLUETOOTH_HEADSET, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},
+      {26, SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},  // amendment 3
       {27, SND_DEVICE_KIND_BLUETOOTH_SPEAKER, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},
       {28, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {29, SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI},
       {30, SND_DEVICE_KIND_BLUETOOTH, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},
       {31, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {32, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
+      {33, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},  // amendment 4
+      {34, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
+      {35, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {1000, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {INT32_MIN, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
       {INT32_MAX, SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN},
@@ -864,8 +867,11 @@ SND_TEST(DeviceKindAndroid, ChannelMasks) {
   SND_CHECK_EQ(flags, 0u);
   SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0xCu, &flags), 0x3u);
   SND_CHECK_EQ(SpeakerLayoutFromMask(0x3u, flags), SND_SPEAKER_LAYOUT_STEREO);
-  SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x4u, &flags), 0x1u);   // front left only
-  SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x10u, &flags), 0x4u);  // CHANNEL_OUT_MONO = FC
+  // Amendment 2: CHANNEL_OUT_MONO = CHANNEL_OUT_FRONT_LEFT (0x4) alone is the mono mask.
+  SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x4u, &flags), 0x4u);
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x4u, flags), SND_SPEAKER_LAYOUT_MONO);
+  SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x10u, &flags), 0x4u);  // CHANNEL_OUT_FRONT_CENTER
+  SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x14u, &flags), 0x5u);  // FL + FC: not mono
   SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0xFCu, &flags), 0x3Fu);
   SND_CHECK_EQ(SpeakerLayoutFromMask(0x3Fu, flags), SND_SPEAKER_LAYOUT_SURROUND_5);
   SND_CHECK_EQ(SpeakerMaskFromAndroidChannelMask(0x18FCu, &flags), 0x63Fu);
@@ -913,6 +919,7 @@ SND_TEST(DeviceKindAlsa, Rows) {
   const int hw = kAlsaTypeHw;
   const int io = kAlsaTypeIoPlug;
   const int other = 6;  // SND_PCM_TYPE_PLUG
+  const int hooks = 1;  // SND_PCM_TYPE_HOOKS
   const Row rows[] = {
       {"default", other, "", nullptr, false, 0, 0, "default"},
       {"default", hw, "HDMI 0", "HDA-Intel", false, 0, 0, "default"},  // routed name wins
@@ -927,6 +934,24 @@ SND_TEST(DeviceKindAlsa, Rows) {
       {"HDMI:0", hw, "", nullptr, false, 0, 0, "HDMI:0"},  // case-sensitive prefix
       {"iec958:0", hw, "", nullptr, false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF, "iec958:0"},
       {"spdif", hw, "", "HDA-Intel", false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF, "Card"},
+      // Amendment 1: on a hw PCM of a USB-Audio card the iec958 alias is alsa-lib's default
+      // mapping to device 0 (cards/USB-Audio.conf), not a statement of S/PDIF.
+      {"iec958:CARD=Dac,AES0=4", hw, "USB Audio", "USB-Audio", false, SND_DEVICE_KIND_EXTERNAL_DAC,
+       SND_DEVICE_TRANSPORT_USB, "Card"},
+      {"spdif", hw, "USB Audio", "USB-Audio", false, SND_DEVICE_KIND_EXTERNAL_DAC,
+       SND_DEVICE_TRANSPORT_USB, "Card"},
+      {"iec958:1", hw, "IEC958 Out", "USB-Audio", false, SND_DEVICE_KIND_SPDIF,
+       SND_DEVICE_TRANSPORT_SPDIF, "Card"},  // the PCM id row still names S/PDIF
+      {"iec958:1", hooks, "", "USB-Audio", false, 0, 0, "Card"},  // any type on a USB-Audio card
+      {"iec958:0", hooks, "IEC958", "USB-Audio", false, 0, 0, "Card"},  // id row needs hw
+      {"iec958:0", hooks, "", "HDA-Intel", false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF,
+       "Card"},  // other drivers: the alias row stays
+      {"iec958:0", hooks, "", nullptr, false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF,
+       "iec958:0"},  // no card: the alias row stays
+      // Routed prefixes with a card present: a fall-through would publish the card name.
+      {"jack", other, "", "HDA-Intel", false, 0, 0, "jack"},
+      {"asym:x", hw, "HDMI 0", "HDA-Intel", false, 0, 0, "asym:x"},
+      {"dsnoop:CARD=0", hw, "", "USB-Audio", false, 0, 0, "dsnoop:CARD=0"},
       {"hw:1,0", hw, "USB Audio", "USB-Audio", false, SND_DEVICE_KIND_EXTERNAL_DAC,
        SND_DEVICE_TRANSPORT_USB, "Card"},
       {"hw:1,0", hw, "ALC295 Analog", "HDA-Intel", false, 0, 0, "Card"},
@@ -980,7 +1005,7 @@ SND_TEST(DeviceKind, NoGuessSweeps) {
     if (d.kind == SND_DEVICE_KIND_EXTERNAL_DAC) SND_CHECK(t == 10u || (t >= 14u && t <= 16u));
   }
   // Android: a wide integer range.
-  const std::int32_t listed[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30};
+  const std::int32_t listed[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30, 33};
   for (std::int32_t t = -2000; t <= 2000; ++t) {
     bool inList = false;
     for (std::int32_t l : listed) inList = inList || l == t;
@@ -1035,4 +1060,186 @@ SND_TEST(DeviceKind, NoGuessSweeps) {
       }
     }
   }
+}
+
+// ---- Review round 1 (amendments 1-9 and the missing tests of the review) ----
+
+SND_TEST(DeviceKind, NonSurroundBedsAreOther) {
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x0C7u, 0u), SND_SPEAKER_LAYOUT_OTHER);  // FL FR FC FLC FRC
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x133u, 0u), SND_SPEAKER_LAYOUT_OTHER);  // FL FR BL BR BC
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x107u, 0u), SND_SPEAKER_LAYOUT_OTHER);  // FL FR FC BC
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x203u, 0u), SND_SPEAKER_LAYOUT_OTHER);  // FL FR SL
+}
+
+SND_TEST(DeviceName, EveryC1ControlAndBidiCodePoint) {
+  auto utf8 = [](std::uint32_t cp) {
+    std::string r;
+    if (cp < 0x800u) {
+      r.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+      r.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+      r.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+      r.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+      r.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+    return r;
+  };
+  for (std::uint32_t cp = 0x80u; cp <= 0x9Fu; ++cp) {
+    const Sanitized s = San("a" + utf8(cp) + "b");
+    SND_CHECK_MSG(std::string(s.out) == "a b", "U+%04X", cp);
+    SND_CHECK_EQ(s.flags, kRepl);
+  }
+  const std::uint32_t removed[] = {0x061Cu, 0x200Eu, 0x200Fu, 0x202Au, 0x202Bu, 0x202Cu, 0x202Du,
+                                   0x202Eu, 0x2066u, 0x2067u, 0x2068u, 0x2069u, 0xFEFFu};
+  for (std::uint32_t cp : removed) {
+    const Sanitized s = San("a" + utf8(cp) + "b");
+    SND_CHECK_MSG(std::string(s.out) == "ab", "U+%04X", cp);
+    SND_CHECK_EQ(s.flags, kRepl);
+  }
+  const std::uint32_t kept[] = {0x00A0u, 0x061Bu, 0x061Du, 0x200Du, 0x2010u,
+                                0x202Fu, 0x2065u, 0x206Au, 0xFEFEu, 0xFF00u};
+  for (std::uint32_t cp : kept) {
+    const std::string in = "a" + utf8(cp) + "b";
+    const Sanitized s = San(in);
+    SND_CHECK_MSG(std::string(s.out) == in, "U+%04X", cp);
+    SND_CHECK_EQ(s.flags, 0u);
+  }
+  // 4-byte overlong of U+FFFF.
+  const Sanitized s = San("a\xF0\x8F\xBF\xBF" "b");
+  SND_CHECK_EQ(std::string(s.out), "a" + kFffd + kFffd + kFffd + kFffd + "b");
+  SND_CHECK_EQ(s.flags, kRepl);
+}
+
+SND_TEST(DeviceKindWindows, EveryJackOnQuietBuses) {
+  const WinJack all[] = {WinJack::None,          WinJack::Speaker,        WinJack::Headphones,
+                         WinJack::HeadMountedDisplay, WinJack::DesktopSpeaker, WinJack::RoomSpeaker,
+                         WinJack::CommunicationSpeaker, WinJack::Handset, WinJack::Headset,
+                         WinJack::LineConnector, WinJack::SpdifInterface, WinJack::Hdmi,
+                         WinJack::DisplayPort,   WinJack::Other};
+  const WinBus buses[] = {WinBus::Unknown, WinBus::HdAudio, WinBus::Other, WinBus::Usb};
+  for (std::uint32_t ff : {4u, 6u, 7u, 10u, 11u, 0xFFFFFFFFu}) {
+    for (WinBus bus : buses) {
+      for (WinJack jack : all) {
+        for (std::uint8_t pc : {std::uint8_t{0xFF}, std::uint8_t{0}, std::uint8_t{1}}) {
+          WindowsEndpointRaw r;
+          r.formFactor = ff;
+          r.bus = bus;
+          r.jack = jack;
+          r.portConnection = pc;
+          const DeviceInfo d = MapWindowsEndpoint(r);
+          const KT e = ExpectWindows(ff, bus, jack, pc, 0xFF, 0xFF);
+          SND_CHECK_MSG(d.kind == e.kind && d.transport == e.transport,
+                        "ff %u bus %u jack %u pc %u: got %u/%u want %u/%u", ff,
+                        static_cast<unsigned>(bus), static_cast<unsigned>(jack),
+                        static_cast<unsigned>(pc), d.kind, d.transport, e.kind, e.transport);
+          const bool noRow = jack == WinJack::None || jack == WinJack::HeadMountedDisplay ||
+                             jack == WinJack::CommunicationSpeaker || jack == WinJack::Handset ||
+                             jack == WinJack::Other;
+          if (noRow && ff != 7u) {
+            // Form factor without a row and a jack without a row: only the USB bus names a kind.
+            const std::uint32_t wantKind =
+                bus == WinBus::Usb ? SND_DEVICE_KIND_EXTERNAL_DAC : SND_DEVICE_KIND_UNKNOWN;
+            const std::uint32_t wantTransport =
+                bus == WinBus::Usb ? SND_DEVICE_TRANSPORT_USB : SND_DEVICE_TRANSPORT_UNKNOWN;
+            if (ff == 6u) {
+              SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_UNKNOWN);  // handset form factor: no kind
+            } else {
+              SND_CHECK_EQ(d.kind, wantKind);
+              SND_CHECK_EQ(d.transport, wantTransport);
+            }
+          }
+          if (noRow && ff == 7u) SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_UNKNOWN);
+        }
+      }
+    }
+  }
+}
+
+SND_TEST(DeviceKindIos, SeveralPortsTransportOnlyWhenAllAgree) {
+  // Amendment 7: {HDMI, DisplayPort} in both orders -> HDMI, transport not said.
+  for (int order = 0; order < 2; ++order) {
+    IosRouteRaw r;
+    r.portCount = 2u;
+    r.ports[0].type = order == 0 ? 5 : 13;
+    r.ports[1].type = order == 0 ? 13 : 5;
+    const DeviceInfo d = MapIosRoute(r);
+    SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_HDMI);
+    SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+    SND_CHECK_EQ(d.flags, SND_DEVICE_INFO_MULTIPLE_OUTPUTS);
+  }
+  // A2DP + LE: kind BLUETOOTH both, transports differ.
+  IosRouteRaw r;
+  r.portCount = 2u;
+  r.ports[0].type = 7;
+  r.ports[1].type = 9;
+  DeviceInfo d = MapIosRoute(r);
+  SND_CHECK_EQ(d.kind, SND_DEVICE_KIND_BLUETOOTH);
+  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  // Same kind and transport: kept.
+  r.ports[1].type = 7;
+  d = MapIosRoute(r);
+  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_BLUETOOTH);
+  // Different labels: the mask comes from port 0.
+  r.ports[0].type = 5;
+  r.ports[1].type = 5;
+  r.ports[0].labelCount = 2;
+  r.ports[0].labels[0] = 1u;
+  r.ports[0].labels[1] = 2u;
+  r.ports[1].labelCount = 6;
+  for (std::uint32_t i = 0; i < 6u; ++i) r.ports[1].labels[i] = i + 1u;
+  d = MapIosRoute(r);
+  SND_CHECK_EQ(d.speakerMask, 0x3u);
+  SND_CHECK_EQ(d.transport, SND_DEVICE_TRANSPORT_HDMI);
+}
+
+SND_TEST(DeviceKindMac, MonoLabelAlone) {
+  // Amendment 9: kAudioChannelLabel_Mono (42) as the only label -> FRONT_CENTER (MONO).
+  const std::uint32_t mono[] = {42u};
+  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(mono, 1u), 0x4u);
+  SND_CHECK_EQ(SpeakerLayoutFromMask(0x4u, 0u), SND_SPEAKER_LAYOUT_MONO);
+  const std::uint32_t monoUnused[] = {0u, 42u, 0u};  // not exactly one label
+  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(monoUnused, 3u), 0u);
+  const std::uint32_t monoAndLeft[] = {42u, 1u};
+  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(monoAndLeft, 2u), 0u);  // not positional among others
+  const std::uint32_t twoMono[] = {42u, 42u};
+  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(twoMono, 2u), 0u);
+  MacEndpointRaw r;
+  r.transport = FourCC('u', 's', 'b', ' ');
+  r.labels[0] = 42u;
+  r.labelCount = 1u;
+  SND_CHECK_EQ(MapMacEndpoint(r).speakerMask, 0x4u);
+}
+
+SND_TEST(DeviceKindAlsa, NameCutByTheGlueIsReportedTruncated) {
+  AlsaEndpointRaw r;
+  r.pcmType = kAlsaTypeHw;
+  std::memset(r.pcmName, 'p', 100);
+  DeviceInfo d = MapAlsaEndpoint(r);
+  SND_CHECK_EQ(d.flags, 0u);
+  r.pcmNameCut = true;  // the PCM name was longer than the field
+  d = MapAlsaEndpoint(r);
+  SND_CHECK_EQ(d.flags, kTrunc);
+  SND_CHECK_EQ(std::string(d.name), std::string(100, 'p'));
+  // The card name is used: its own flag counts, the PCM's does not.
+  r.hasCard = true;
+  std::memcpy(r.cardName, "Card", 5);
+  d = MapAlsaEndpoint(r);
+  SND_CHECK_EQ(d.flags, 0u);
+  SND_CHECK_EQ(std::string(d.name), std::string("Card"));
+  r.cardNameCut = true;
+  d = MapAlsaEndpoint(r);
+  SND_CHECK_EQ(d.flags, kTrunc);
+  // Routed / private PCMs use the PCM name and its flag.
+  r.privateConfig = true;
+  r.cardNameCut = false;
+  d = MapAlsaEndpoint(r);
+  SND_CHECK_EQ(d.flags, kTrunc);
+  SND_CHECK_EQ(std::string(d.name), std::string(100, 'p'));
+  // A 200-byte name now fits the raw field and is truncated by the sanitiser.
+  AlsaEndpointRaw w;
+  std::memset(w.pcmName, 'w', 200);
+  d = MapAlsaEndpoint(w);
+  SND_CHECK_EQ(d.flags, kTrunc);
+  SND_CHECK_EQ(std::string(d.name), std::string(127, 'w'));
+  static_assert(sizeof(AlsaEndpointRaw{}.pcmName) == 256u && sizeof(AlsaEndpointRaw{}.cardName) == 256u);
 }

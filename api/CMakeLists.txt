@@ -15,6 +15,8 @@ add_library(sonus STATIC
   compose/config_check.cpp
   compose/c_api.cpp
   compose/c_api_device.cpp
+  compose/device_info.cpp
+  compose/device_profile_hook.cpp
   compose/c_api_profile.cpp
   compose/c_api_binaural.cpp)
 add_library(sonus::sonus ALIAS sonus)

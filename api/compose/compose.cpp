@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "config_check.hpp"
+#include "device_info.hpp"
 #include "snd/api/api_module.hpp"
 #include "snd/api/compose.hpp"
 #include "snd/bank/bank_module.hpp"
@@ -88,7 +89,14 @@ const source::SourceKindSet* SourceKinds::Kinds() const noexcept {
 namespace {
 std::atomic<LifecycleObserver> gObserver{nullptr};
 std::atomic<void*> gObserverUser{nullptr};
+std::atomic<OutputDeviceFactory> gDeviceFactory{nullptr};
+std::atomic<void*> gDeviceFactoryUser{nullptr};
 }  // namespace
+
+void SetOutputDeviceFactoryForTesting(OutputDeviceFactory factory, void* user) noexcept {
+  gDeviceFactoryUser.store(user, std::memory_order_relaxed);
+  gDeviceFactory.store(factory, std::memory_order_release);
+}
 
 void SetLifecycleObserver(LifecycleObserver observer, void* user) noexcept {
   gObserverUser.store(user, std::memory_order_relaxed);
@@ -185,10 +193,19 @@ void SND_CALL DeviceEvent(void* user, const snd_device_event* e) {
   switch (e->kind) {
     case SND_DEVICE_EVENT_SUSPENDED: f.suspended.store(1u, std::memory_order_release); break;
     case SND_DEVICE_EVENT_RESUMED: f.suspended.store(0u, std::memory_order_release); break;
-    case SND_DEVICE_EVENT_LOST: f.lost.fetch_add(1u, std::memory_order_acq_rel); break;
+    case SND_DEVICE_EVENT_LOST:
+      f.lost.fetch_add(1u, std::memory_order_acq_rel);
+      f.lostNow.store(1u, std::memory_order_release);
+      f.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
+      break;
     case SND_DEVICE_EVENT_FOCUS_LOST: f.focusLost.store(1u, std::memory_order_relaxed); break;
     case SND_DEVICE_EVENT_FOCUS_GAINED: f.focusLost.store(0u, std::memory_order_relaxed); break;
-    default: break;  // CHANGED: the driver re-reads the format (FormatChanged)
+    case SND_DEVICE_EVENT_CHANGED:
+      // The driver re-reads the format (FormatChanged); the owner re-reads the facts (1.3).
+      f.lostNow.store(0u, std::memory_order_release);
+      f.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
+      break;
+    default: break;
   }
 }
 
@@ -290,7 +307,10 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
   } else {
     sys.outputAlloc.Bind(&a);
     sys.outputAlloc.Clear();
-    sys.ownDevice = platform::CreateOutputDevice(BuiltInBackend(cfg.output_kind), sys.outputAlloc, nullptr);
+    const OutputDeviceFactory factory = gDeviceFactory.load(std::memory_order_acquire);  // tests only
+    sys.ownDevice = factory != nullptr && cfg.output_kind == SND_OUTPUT_PLATFORM
+                        ? factory(gDeviceFactoryUser.load(std::memory_order_relaxed), sys.outputAlloc)
+                        : platform::CreateOutputDevice(BuiltInBackend(cfg.output_kind), sys.outputAlloc, nullptr);
     if (sys.ownDevice == nullptr) return sys.outputAlloc.Failed() ? SND_ERR_OUT_OF_BUDGET : SND_ERR_NO_DEVICE;
     sys.device = sys.ownDevice;
     if (sys.ownDevice->Backend() == platform::OutputBackend::Manual) {  // no RTTI: the backend id tells
@@ -361,6 +381,7 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
   }
   sys.driverStarted = true;
   sys.core->SetOutputLatency(sys.device->OutputLatencySeconds());  // the opened device's value (8.1)
+  InitDeviceInfo(sys);  // 1.3: the state at create (not delivered to the device callback)
   Note("create:audio-driver");
 
   if (sys.live != nullptr) {
@@ -531,8 +552,10 @@ bool ResumeDevice(snd_system& sys) noexcept {
   return true;
 }
 
-void ServiceDevice(snd_system& sys) noexcept {
-  if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);
+namespace {
+
+// The D-95 notices (on_error): unchanged since 1.2.
+void DeliverDeviceErrors(snd_system& sys) noexcept {
   // Notices that came before the game installed on_error stay marked and are delivered
   // once, at the first snd_update after it did (D-95).
   if (!sys.hasCallbacks || sys.callbacks.on_error == nullptr) return;
@@ -546,6 +569,17 @@ void ServiceDevice(snd_system& sys) noexcept {
     sys.callbacks.on_error(sys.callbacks.user, SND_ERR_UNSUPPORTED, 0u,
                            sys.deviceEvents.deviceRate.load(std::memory_order_relaxed));
   }
+}
+
+}  // namespace
+
+// The order is part of the contract (D-224): resume -> device facts (latency, profile input)
+// -> on_error notices -> the game's device callback.
+void ServiceDevice(snd_system& sys) noexcept {
+  if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);
+  if (sys.deviceEvents.infoDirty.exchange(0u, std::memory_order_acq_rel) != 0u) RefreshDeviceInfo(sys, false);
+  DeliverDeviceErrors(sys);
+  DeliverDeviceChanged(sys);
 }
 
 Parts PartsOf(snd_system* sys) noexcept {

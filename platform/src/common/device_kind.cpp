@@ -42,7 +42,10 @@ KindTransport Lookup(const IntRow (&rows)[N], std::int32_t value) noexcept {
 // Source: https://developer.android.com/reference/android/media/AudioDeviceInfo (constant values).
 // UNVERIFIED(Android AudioDeviceInfo.TYPE_* integers): no Android SDK in the build container.
 // Not listed (UNKNOWN): 0 UNKNOWN, 13 DOCK (form unknown), 14 FM, 15 BUILTIN_MIC, 16 FM_TUNER,
-// 17 TV_TUNER, 18 TELEPHONY, 21 BUS, 28 ECHO_REFERENCE, 31 DOCK_ANALOG, anything else.
+// 17 TV_TUNER, 18 TELEPHONY, 21 BUS, 28 ECHO_REFERENCE, 31 DOCK_ANALOG, 32 MULTICHANNEL_GROUP,
+// 34 / 35 (BLE_CENTRAL*: not outputs Sonus can name), anything else.
+// UNVERIFIED(Android TYPE_* 32..35 names and TYPE_BLE_HEARING_AID = 33): from the reference as
+// recalled; not checkable here.
 constexpr IntRow kAndroidRows[] = {
     {1, SND_DEVICE_KIND_BUILTIN_EARPIECE, SND_DEVICE_TRANSPORT_BUILTIN},     // BUILTIN_EARPIECE
     {2, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN},      // BUILTIN_SPEAKER
@@ -50,7 +53,7 @@ constexpr IntRow kAndroidRows[] = {
     {3, SND_DEVICE_KIND_HEADSET, SND_DEVICE_TRANSPORT_ANALOG},               // WIRED_HEADSET
     {4, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG},            // WIRED_HEADPHONES
     {5, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG},              // LINE_ANALOG
-    {19, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG},             // AUX_LINE
+    {19, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_UNKNOWN},            // AUX_LINE (3)
     {6, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_UNKNOWN},             // LINE_DIGITAL (1)
     {7, SND_DEVICE_KIND_BLUETOOTH_HEADSET, SND_DEVICE_TRANSPORT_BLUETOOTH},  // BLUETOOTH_SCO
     {8, SND_DEVICE_KIND_BLUETOOTH, SND_DEVICE_TRANSPORT_BLUETOOTH},          // BLUETOOTH_A2DP (2)
@@ -61,14 +64,22 @@ constexpr IntRow kAndroidRows[] = {
     {12, SND_DEVICE_KIND_EXTERNAL_DAC, SND_DEVICE_TRANSPORT_USB},            // USB_ACCESSORY (2)
     {20, SND_DEVICE_KIND_NETWORK, SND_DEVICE_TRANSPORT_NETWORK},             // IP
     {22, SND_DEVICE_KIND_HEADSET, SND_DEVICE_TRANSPORT_USB},                 // USB_HEADSET
-    {23, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},    // HEARING_AID
+    {23, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_UNKNOWN},         // HEARING_AID (3)
+    {33, SND_DEVICE_KIND_HEARING_AID, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},    // BLE_HEARING_AID (5)
     {25, SND_DEVICE_KIND_VIRTUAL, SND_DEVICE_TRANSPORT_VIRTUAL},             // REMOTE_SUBMIX
-    {26, SND_DEVICE_KIND_BLUETOOTH_HEADSET, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},  // BLE_HEADSET
+    {26, SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},  // BLE_HEADSET (4)
     {27, SND_DEVICE_KIND_BLUETOOTH_SPEAKER, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},  // BLE_SPEAKER
     {30, SND_DEVICE_KIND_BLUETOOTH, SND_DEVICE_TRANSPORT_BLUETOOTH_LE},          // BLE_BROADCAST (2)
 };
 // (1) "a digital line connection": S/PDIF or HDMI, Android does not say which -> transport UNKNOWN.
 // (2) a connection class: the form behind it is not reported.
+// (3) the reference names no transport (AUX_LINE: "an auxiliary line-level audio output";
+//     HEARING_AID: "a hearing aid") -> transport UNKNOWN (a transport only where the OS names it).
+// (4) the reference: "a Bluetooth Low Energy (BLE) audio headset or headphones. Headphones are
+//     grouped with headsets when the device is a sink: the features of headsets and headphones with
+//     regard to playback are the same". LE Audio is not the hands-free profile that
+//     BLUETOOTH_HEADSET means, so the playback form is headphones.
+// (5) "a Bluetooth Low Energy (BLE) audio hearing aid": names both kind and transport.
 
 }  // namespace
 
@@ -114,6 +125,9 @@ std::uint32_t SpeakerMaskFromAndroidChannelMask(std::uint32_t mask, std::uint32_
   // 2; 0x1 / 0x2 are the old CHANNEL_OUT_DEFAULT / CHANNEL_CONFIGURATION_* values (no position).
   // UNVERIFIED(Android CHANNEL_OUT_* bits): from the AudioFormat reference, no SDK here.
   if (mask == 0u || (mask & 0x3u) != 0u) return 0;
+  // CHANNEL_OUT_MONO is defined as CHANNEL_OUT_FRONT_LEFT (0x4): a mask of exactly that bit is
+  // Android's mono mask, one speaker in front -> FRONT_CENTER (layout MONO).
+  if (mask == 0x4u) return SND_SPEAKER_FRONT_CENTER;
   if ((mask & ~0xFFFFFu) != 0u && flags != nullptr) *flags |= kDeviceInfoMaskUndefined;
   return (mask >> 2) & SND_SPEAKER_MASK_DEFINED;
 }
@@ -367,8 +381,9 @@ KindTransport MacRow(const MacEndpointRaw& r) noexcept {
     if (r.dataSource == kMacSourceInternalSpeaker) {
       return {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN};
     }
+    // The transport stays what Core Audio reports (built-in): that the jack is analog is not said.
     if (r.dataSource == kMacSourceHeadphones) {
-      return {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG};
+      return {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_BUILTIN};
     }
     return {SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_BUILTIN};
   }
@@ -383,8 +398,8 @@ KindTransport MacRow(const MacEndpointRaw& r) noexcept {
 constexpr IntRow kIosRows[] = {
     {1, SND_DEVICE_KIND_BUILTIN_EARPIECE, SND_DEVICE_TRANSPORT_BUILTIN},     // BuiltInReceiver
     {2, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN},      // BuiltInSpeaker
-    {3, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG},            // Headphones
-    {4, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG},              // LineOut
+    {3, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_UNKNOWN},           // Headphones (6)
+    {4, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_UNKNOWN},             // LineOut (6)
     {5, SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI},                    // HDMI
     {6, SND_DEVICE_KIND_NETWORK, SND_DEVICE_TRANSPORT_NETWORK},              // AirPlay
     {7, SND_DEVICE_KIND_BLUETOOTH, SND_DEVICE_TRANSPORT_BLUETOOTH},          // BluetoothA2DP (2)
@@ -400,6 +415,8 @@ constexpr IntRow kIosRows[] = {
     {17, SND_DEVICE_KIND_VIRTUAL, SND_DEVICE_TRANSPORT_VIRTUAL},             // Virtual
 };
 // (2) a connection class: the form behind it is not reported.
+// (6) AVAudioSessionTypes.h: Headphones = "Headphone or headset output" (also Lightning / USB-C
+//     headphones), LineOut = "Line level output on a dock connector": no transport is named.
 
 KindTransport IosRow(std::uint8_t type) noexcept { return Lookup(kIosRows, type); }
 
@@ -444,6 +461,10 @@ std::uint32_t LabelBit(std::uint32_t label) noexcept {
 std::uint32_t SpeakerMaskFromCoreAudioLabels(const std::uint32_t* labels,
                                              std::uint32_t n) noexcept {
   if (labels == nullptr || n == 0u) return 0;
+  // A layout of exactly one label, kAudioChannelLabel_Mono (42): one speaker in front ->
+  // FRONT_CENTER. Together with other labels it names no position (mask 0 below).
+  // UNVERIFIED(kAudioChannelLabel_Mono = 42): no macOS / iOS SDK in the build container.
+  if (n == 1u && labels[0] == 42u) return SND_SPEAKER_FRONT_CENTER;
   // LeftSurround / RightSurround are the side pair when a rear pair (33 / 34) is also present,
   // else the back pair (the 5.1 convention).
   bool rear = false;
@@ -474,11 +495,17 @@ DeviceInfo MapIosRoute(const IosRouteRaw& raw) noexcept {
     flags |= SND_DEVICE_INFO_MULTIPLE_OUTPUTS;
     // Several outputs: a kind only when every port has the same one. Ports beyond the four filled
     // cannot be checked, so more than four outputs give UNKNOWN.
-    bool same = raw.portCount <= 4u;
-    for (std::uint32_t i = 1; same && i < raw.portCount; ++i) {
-      same = IosRow(raw.ports[i].type).kind == kt.kind;
+    // The transport is port 0's only when every port has the same one (else it would depend on
+    // the order in which the OS lists the ports).
+    bool sameKind = raw.portCount <= 4u;
+    bool sameTransport = sameKind;
+    for (std::uint32_t i = 1; sameKind && i < raw.portCount; ++i) {
+      const KindTransport p = IosRow(raw.ports[i].type);
+      sameKind = p.kind == kt.kind;
+      sameTransport = sameTransport && p.transport == kt.transport;
     }
-    if (!same) kt = kUnknownRow;
+    if (!sameKind) kt = kUnknownRow;
+    if (!sameTransport) kt.transport = SND_DEVICE_TRANSPORT_UNKNOWN;
   }
   const IosPortRaw& p0 = raw.ports[0];
   return Make(kt, LabelMask(p0.labels, p0.labelCount), flags, View(raw.name));
@@ -503,7 +530,11 @@ bool IsRoutedPrefix(std::string_view p) noexcept {
 // WP-02 design 4 (ALSA), first match wins; prefix = the PCM name before the first ':'.
 // alsa-lib's standard aliases, checked against alsa-lib 1.2.11's /usr/share/alsa/pcm/hdmi.conf
 // ("Hardware output from HDMI"; the HDA driver also routes DisplayPort there), pcm/iec958.conf and
-// alsa.conf:362 ("pcm.spdif iec958").
+// alsa.conf:362 ("pcm.spdif iec958"). Exception: alsa-lib defines the iec958 alias for every
+// USB-Audio card and by default points it at hw device 0 (cards/USB-Audio.conf:436-470), so on a
+// USB-Audio card the alias name does not state S/PDIF, whatever the PCM type (the alias is often
+// "hooks" around an hw slave). Such a PCM goes through the remaining rows as if it had no alias
+// name: hw + PCM id "IEC958" -> SPDIF, other hw -> EXTERNAL_DAC / USB, not hw -> UNKNOWN.
 // Not read, and therefore never reported (FINAL O15): the card's "Headphone Jack" control. With
 // auto-mute off both outputs play, so "jack plugged -> HEADPHONES" would be a guess, and following it
 // needs control-event monitoring that cannot be tested without a card. An HDA analog output stays
@@ -512,27 +543,34 @@ bool IsRoutedPrefix(std::string_view p) noexcept {
 DeviceInfo MapAlsaEndpoint(const AlsaEndpointRaw& raw) noexcept {
   constexpr KindTransport kHdmi = {SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_UNKNOWN};  // or DP
   constexpr KindTransport kSpdif = {SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF};
+  constexpr KindTransport kUsb = {SND_DEVICE_KIND_EXTERNAL_DAC, SND_DEVICE_TRANSPORT_USB};
   const std::string_view pcmName = View(raw.pcmName);
   const std::string_view cardName = View(raw.cardName);
   const std::string_view pcmId = View(raw.pcmId);
   const std::string_view prefix = pcmName.substr(0, pcmName.find(':'));
-  const std::string_view hwName = raw.hasCard && !cardName.empty() ? cardName : pcmName;
+  const bool useCard = raw.hasCard && !cardName.empty();
+  const std::string_view hwName = useCard ? cardName : pcmName;
+  const std::uint32_t pcmCut = raw.pcmNameCut ? SND_DEVICE_INFO_NAME_TRUNCATED : 0u;
+  const std::uint32_t hwCut =
+      (useCard ? raw.cardNameCut : raw.pcmNameCut) ? SND_DEVICE_INFO_NAME_TRUNCATED : 0u;
   const bool hw = raw.pcmType == kAlsaTypeHw;
+  // snd-usb-audio's card driver id. alsa-lib loads cards/<driver id>.conf for every card
+  // (alsa.conf:50 load_for_all_cards) and ships cards/USB-Audio.conf for this driver.
+  const bool usbCard = raw.hasCard && View(raw.cardDriver) == "USB-Audio";
   if (raw.privateConfig || raw.pcmType == kAlsaTypeIoPlug || IsRoutedPrefix(prefix)) {
-    return Make(kUnknownRow, 0u, 0u, pcmName);
+    return Make(kUnknownRow, 0u, pcmCut, pcmName);
   }
-  if (prefix == "hdmi") return Make(kHdmi, 0u, 0u, hwName);
-  if (prefix == "iec958" || prefix == "spdif") return Make(kSpdif, 0u, 0u, hwName);
+  if (prefix == "hdmi") return Make(kHdmi, 0u, hwCut, hwName);
+  if ((prefix == "iec958" || prefix == "spdif") && !usbCard) {
+    return Make(kSpdif, 0u, hwCut, hwName);
+  }
   // UNVERIFIED(driver PCM id): that HDA names its HDMI / DP PCMs "HDMI n" and which drivers label a
   // PCM "IEC958..." was not checked (no kernel source, no hardware here).
-  if (hw && StartsWith(pcmId, "HDMI")) return Make(kHdmi, 0u, 0u, hwName);
-  if (hw && StartsWith(pcmId, "IEC958")) return Make(kSpdif, 0u, 0u, hwName);
-  // snd-usb-audio's card driver id: a USB interface, form not reported (EXTERNAL_DAC, D-221).
-  // UNVERIFIED(snd-usb-audio driver id "USB-Audio"): no kernel source here.
-  if (hw && raw.hasCard && View(raw.cardDriver) == "USB-Audio") {
-    return Make({SND_DEVICE_KIND_EXTERNAL_DAC, SND_DEVICE_TRANSPORT_USB}, 0u, 0u, hwName);
-  }
-  return Make(kUnknownRow, 0u, 0u, hwName);
+  if (hw && StartsWith(pcmId, "HDMI")) return Make(kHdmi, 0u, hwCut, hwName);
+  if (hw && StartsWith(pcmId, "IEC958")) return Make(kSpdif, 0u, hwCut, hwName);
+  // A USB interface, form not reported (EXTERNAL_DAC, D-221).
+  if (hw && usbCard) return Make(kUsb, 0u, hwCut, hwName);
+  return Make(kUnknownRow, 0u, hwCut, hwName);
 }
 
 }  // namespace snd::platform::detail

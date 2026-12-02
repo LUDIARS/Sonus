@@ -25,6 +25,7 @@
 #include "snd/platform/cpu.hpp"
 #include "snd/platform/device_info.hpp"
 #include "snd/platform/output_device.hpp"
+#include "linux/alsa_endpoint_info.hpp"
 #include "snd/test/rt_guard.hpp"
 #include "snd/test/test.hpp"
 
@@ -484,9 +485,9 @@ SND_TEST(Alsa, SystemNullPcmIsUnknown) {
   DestroyOutputDevice(d, snd::base::DefaultAllocator());
 }
 
-// D-63 loss and re-open (pipe reader exits -> -EIO; pattern of indep_alsa_test.cpp): every re-open
-// publishes the same info, so the generation stays 1; it is current when CHANGED arrives; no CHANGED
-// without a LOST before it.
+// D-63 loss and re-open (pipe reader exits -> -EIO; pattern of indep_alsa_test.cpp): after several
+// losses and successful re-opens of the same PCM the generation is still 1 (no re-open published a
+// different info), the info is current when CHANGED arrives, and no CHANGED comes without a LOST.
 SND_TEST(Alsa, ReopenAfterLossKeepsTheGeneration) {
   signal(SIGPIPE, SIG_IGN);  // the pipe reader exits on purpose
   const char* cfg =
@@ -520,4 +521,133 @@ SND_TEST(Alsa, ReopenAfterLossKeepsTheGeneration) {
   d->SetEventListener(nullptr, nullptr);
   d->Close();
   DestroyOutputDevice(d, snd::base::DefaultAllocator());
+}
+
+// ---- Review round 1 ----
+
+namespace {
+
+// Counts the allocations made through it; when armed, the allocation with index `failAt` (0-based,
+// counted from Arm) returns null.
+class FailingAllocator final : public snd::IAllocator {
+ public:
+  explicit FailingAllocator(snd::IAllocator& up) noexcept : up_(up) {}
+  void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag tag) override {
+    const std::uint32_t i = count_++;
+    if (armed_ && i == failAt_) return nullptr;
+    return up_.Allocate(bytes, align, tag);
+  }
+  void Free(void* p, snd::MemTag tag) override { up_.Free(p, tag); }
+  void Arm(bool on, std::uint32_t failAt) {
+    armed_ = on;
+    failAt_ = failAt;
+    count_ = 0;
+  }
+  std::uint32_t Count() const { return count_; }
+
+ private:
+  snd::IAllocator& up_;
+  std::uint32_t count_ = 0;
+  std::uint32_t failAt_ = 0;
+  bool armed_ = false;
+};
+
+}  // namespace
+
+// An open that fails after the PCM itself opened (allocation of the period buffers) publishes
+// nothing either. The allocation indices are counted from a successful Open, not hard-coded.
+SND_TEST(Alsa, OpenFailingAfterThePcmOpenedPublishesNothing) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  FailingAllocator fail(acc);
+  std::uint32_t allocsInOpen = 0;
+  {
+    OutputDeviceOptions o = Options("sndnull", kNullConfig);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, fail, &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    fail.Arm(false, 0);
+    SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+    allocsInOpen = fail.Count();
+    SND_CHECK_EQ(d->CurrentDeviceInfo(nullptr), 1u);
+    d->Close();
+    DestroyOutputDevice(d, fail);
+  }
+  snd::test::Note("allocations in a successful Open: %u", allocsInOpen);
+  SND_REQUIRE(allocsInOpen >= 2u);  // at least the two period buffers
+  for (std::uint32_t k = 0; k < allocsInOpen; ++k) {
+    OutputDeviceOptions o = Options("sndnull", kNullConfig);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, fail, &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    fail.Arm(true, k);
+    SND_CHECK_MSG(!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r),
+                  "allocation %u failed", k);
+    fail.Arm(false, 0);
+    DeviceInfo info;
+    SND_CHECK_MSG(d->CurrentDeviceInfo(&info) == 0u, "allocation %u failed", k);
+    SND_CHECK(ZeroInfo(info));
+    DestroyOutputDevice(d, fail);
+  }
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+// A private configuration says nothing about the hardware even when its PCMs carry the names of
+// alsa-lib's hdmi / iec958 aliases: UNKNOWN, with the PCM name (the backend passes privateConfig).
+SND_TEST(Alsa, PrivateConfigAliasNamesAreUnknown) {
+  const char* cfg = "pcm.hdmi { type null } pcm.iec958 { type null }";
+  for (const char* name : {"hdmi", "iec958"}) {
+    OutputDeviceOptions o = Options(name, cfg);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+    DeviceInfo info;
+    SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+    SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+    SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+    SND_CHECK_EQ(std::string(info.name), std::string(name));
+    d->Close();
+    DestroyOutputDevice(d, snd::base::DefaultAllocator());
+  }
+}
+
+// The glue's bounded copy of the PCM name: up to 255 bytes reach the sanitiser (which truncates at
+// 127 and says so); a longer name is cut at a code point boundary and flagged, never "replaced".
+SND_TEST(Alsa, LongPcmNamesKeepTheTruncatedFlag) {
+  using snd::platform::detail::AlsaEndpointRaw;
+  using snd::platform::detail::MapAlsaEndpoint;
+  using snd::platform::detail::ReadAlsaEndpointRaw;
+  struct Case {
+    std::string name;
+    std::uint32_t flags;
+    std::string want;
+  };
+  const std::string ja = "\xE3\x81\x82";  // 3 bytes
+  const Case cases[] = {
+      {std::string(127, 'a'), 0u, std::string(127, 'a')},
+      {std::string(128, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(200, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(300, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(125, 'a') + ja + "b", SND_DEVICE_INFO_NAME_TRUNCATED, std::string(125, 'a')},
+      // A multi-byte character across the glue's 255-byte limit: cut before it, not "replaced".
+      {std::string(254, 'a') + ja, SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+  };
+  for (const Case& c : cases) {
+    AlsaEndpointRaw raw;
+    ReadAlsaEndpointRaw(nullptr, c.name.c_str(), true, &raw);
+    const DeviceInfo d = MapAlsaEndpoint(raw);
+    SND_CHECK_MSG(d.flags == c.flags, "%zu bytes: flags %u", c.name.size(), d.flags);
+    SND_CHECK_EQ(std::string(d.name), c.want);
+  }
+  AlsaEndpointRaw raw;
+  ReadAlsaEndpointRaw(nullptr, (std::string(254, 'a') + ja).c_str(), true, &raw);
+  SND_CHECK(raw.pcmNameCut);
+  SND_CHECK_EQ(std::strlen(raw.pcmName), 254u);  // cut at the code point boundary
+  ReadAlsaEndpointRaw(nullptr, std::string(255, 'a').c_str(), true, &raw);
+  SND_CHECK(!raw.pcmNameCut);
+  ReadAlsaEndpointRaw(nullptr, std::string(256, 'a').c_str(), true, &raw);
+  SND_CHECK(raw.pcmNameCut);
+  ReadAlsaEndpointRaw(nullptr, nullptr, false, &raw);
+  SND_CHECK(!raw.pcmNameCut);
+  SND_CHECK_EQ(raw.pcmName[0], '\0');
 }
