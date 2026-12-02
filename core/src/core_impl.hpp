@@ -831,7 +831,8 @@ struct BinauralPriv {
   float* swap0 = nullptr;              // t_v at the start of this block (BinauralSelect -> BinauralPrepareItem)
   std::uint8_t* member = nullptr;      // 1 = in the binaural set (target 1)
   float* gainPrev = nullptr;           // g_b at the end of the last render of the slot
-  std::uint8_t* forceReset = nullptr;  // released from a hold: reset the kernel state at the next render
+  std::uint8_t* forceReset = nullptr;  // bits: 1 reset the kernel state at the next run (hold release,
+                                       // a reroute off a stereo bus); 2 released from a hold, not rendered yet
   std::uint32_t* lastAssign = nullptr; // assignSeq the binaural state belongs to (init 0xFFFFFFFF)
   std::uint8_t* fresh = nullptr;       // scratch: new assignment this block
   std::uint32_t* itemOf = nullptr;     // scratch: item index of the slot this block, or kNoSlot

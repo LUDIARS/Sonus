@@ -1007,6 +1007,102 @@ SND_TEST(CoreBinaural, HeldVoiceKeepsItsPlace) {
   HeldVoiceRun(false);
 }
 
+// --- live rerouting (a binaural voice moved onto a bus that is not stereo) ----------------------
+
+namespace {
+// Buses: A2 (row 0, stereo, parent Mono), B2 (row 1, stereo, parent Six), Mono (row 2, 1 channel),
+// Six (row 3, 6 channels), Master (row 4). Removing A2 / B2 live (dev override layer) routes their
+// voices to Mono / Six; undoing the removal routes them back.
+std::vector<std::uint8_t> RerouteBank() {
+  TestBank b;
+  b.buses.push_back(TBus{HashId("A2"), 2u, 2, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("B2"), 3u, 2, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Mono"), 4u, 1, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Six"), 4u, 6, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Master"), kNone, 0, bf::kBusMaster, 0.0f, {}, {}});
+  b.assets.push_back(TAsset{HashId("tone"), 1, 48000, Sine(48000, 200.0, 48000, 0.3f), 0, 48000});
+  for (std::uint32_t bus : {0u, 1u}) {
+    TEvent e = SimpleEvent(bus == 0u ? "onA" : "onB", 0, bus);
+    e.flags = bf::kEvent3D;
+    e.tracks[0].clips[0].loopCount = 0;
+    b.events.push_back(e);
+  }
+  std::vector<std::uint8_t> bytes = b.Build(HashId("reroute"));
+  // A dev build (kFileDevBuild): the bank gets the writable override layer live edits need.
+  bf::FileHeader h{};
+  std::memcpy(&h, bytes.data(), sizeof(h));
+  h.flags |= bf::kFileDevBuild;
+  std::memcpy(bytes.data(), &h, sizeof(h));
+  h.headerChecksum = bf::HeaderChecksum(bytes.data());
+  std::memcpy(bytes.data(), &h, sizeof(h));
+  return bytes;
+}
+
+struct RerouteRig {
+  RerouteRig() : h(MakeConfig()) {
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("reroute", RerouteBank())), SND_BANK_STATE_LOADED);
+    const snd_listener_desc l{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 0, 0}, 1.0f, 1};
+    SND_REQUIRE_EQ(h.sys->SetListener(0, &l), SND_OK);
+    h.Clear();
+  }
+  static snd_config MakeConfig() {
+    snd_config c = Config();
+    c.livelink.enabled = 1;  // dev override layer (no link is started by core)
+    return c;
+  }
+  snd_playback_handle Play(const char* event, float x, float z) {
+    const snd_emitter_handle e = h.sys->CreateEmitter();
+    const snd_vec3 p{x, 0, z};
+    h.sys->SetTransform(e, &p, nullptr, nullptr);
+    return h.sys->Play(HashId(event), e, nullptr);
+  }
+  Harness h;
+};
+}  // namespace
+
+SND_TEST(CoreBinaural, ReroutedToMonoBusLeavesBinauralCleanly) {
+  for (bool midFade : {false, true}) {
+    RerouteRig rig;
+    rig.h.sys->SetSpatialModeForTesting(true, 1, 0.0f);
+    const snd_playback_handle a = rig.Play("onA", 1, 1);
+    SND_REQUIRE(a.value != 0);
+    rig.h.Steps(8);
+    SND_REQUIRE_EQ(rig.h.sys->BinauralWeightForTesting(a), 1.0f);
+    if (midFade) {  // a nearer voice takes the only place: a is demoted and fading
+      SND_REQUIRE(rig.Play("onA", 0, 0.5f).value != 0);
+      rig.h.Step();
+      const float w = rig.h.sys->BinauralWeightForTesting(a);
+      SND_REQUIRE(w > 0.0f && w < 1.0f);
+    }
+    SND_REQUIRE_EQ(rig.h.sys->LiveRemoveBus(HashId("A2"), 1u), SND_OK);  // a now renders into Mono (1 ch)
+    rig.h.Steps(6);
+    SND_CHECK(AllFinite(rig.h.all));
+    SND_CHECK_EQ(rig.h.sys->BinauralWeightForTesting(a), 0.0f);  // not eligible on a mono bus
+    SND_REQUIRE_EQ(rig.h.sys->LiveUndoEdit(1u), SND_OK);  // back on the stereo bus
+    rig.h.Steps(10);
+    SND_CHECK(AllFinite(rig.h.all));
+    if (!midFade) SND_CHECK_EQ(rig.h.sys->BinauralWeightForTesting(a), 1.0f);
+  }
+}
+
+SND_TEST(CoreBinaural, ReroutedToSixChannelBusLeavesBinauralCleanly) {
+  RerouteRig rig;
+  rig.h.sys->SetSpatialModeForTesting(true, kKeepLimit, 0.0f);
+  const snd_playback_handle b = rig.Play("onB", -1, 2);
+  SND_REQUIRE(b.value != 0);
+  rig.h.Steps(8);
+  SND_REQUIRE_EQ(rig.h.sys->BinauralWeightForTesting(b), 1.0f);
+  SND_REQUIRE_EQ(rig.h.sys->LiveRemoveBus(HashId("B2"), 7u), SND_OK);  // b now renders into Six (6 ch)
+  rig.h.Steps(6);
+  SND_CHECK(AllFinite(rig.h.all));
+  SND_CHECK_EQ(rig.h.sys->BinauralWeightForTesting(b), 0.0f);
+  SND_REQUIRE_EQ(rig.h.sys->LiveUndoEdit(7u), SND_OK);
+  rig.h.Steps(10);
+  SND_CHECK(AllFinite(rig.h.all));
+  SND_CHECK_EQ(rig.h.sys->BinauralWeightForTesting(b), 1.0f);
+}
+
 SND_TEST(CoreBinaural, DeterministicAcrossRuns) {
   auto mode = [](Rig& rig, std::uint32_t k) {
     if (k == 0) rig.h.sys->SetSpatialModeForTesting(true, 2, 0.02f);

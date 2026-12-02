@@ -38,6 +38,9 @@ constexpr float kLfeFold = 0.70710678f;    // LFE into L and R (ComputeDownmixMa
 constexpr std::uint8_t kFresh = 1u;
 constexpr std::uint8_t kWanted = 2u;
 constexpr std::uint8_t kFrozen = 4u;  // held (D-43) or released this block: not advanced
+// BinauralPriv::forceReset bits.
+constexpr std::uint8_t kResetState = 1u;   // reset the kernel state at the next kernel run
+constexpr std::uint8_t kResetHeld = 2u;    // released from a hold, not rendered yet (frozen)
 
 // Logged allocation of `count` value-initialised T (the pattern of create.cpp).
 template <class T>
@@ -210,7 +213,7 @@ snd_result InitBinaural(Impl& im) noexcept {
 
 void BinauralHoldReleased(Impl& im, std::uint32_t realSlot) noexcept {
   BinauralPriv& b = im.bin;
-  if (b.path == SND_BINAURAL_PATH_VOICE && realSlot < im.cfg.realTotal) b.forceReset[realSlot] = 1u;
+  if (b.path == SND_BINAURAL_PATH_VOICE && realSlot < im.cfg.realTotal) b.forceReset[realSlot] = kResetState | kResetHeld;
 }
 
 void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
@@ -275,7 +278,7 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
   for (std::uint32_t r = 0; r < total; ++r) {
     if (b.itemOf[r] != kNoSlot || !base::rows::IsLive(rr, r)) continue;
     const std::uint32_t d = base::rows::DenseOf(vr, SND_R(RealVoice_voiceSlot)[r]);
-    if ((d != kNoSlot && hold[d].held != 0u) || b.forceReset[r] != 0u) {
+    if ((d != kNoSlot && hold[d].held != 0u) || (b.forceReset[r] & kResetHeld) != 0u) {
       b.fresh[r] |= kFrozen;
       frozenMembers += b.member[r] != 0u ? 1u : 0u;
     }
@@ -354,6 +357,14 @@ void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, 
   if (b.path != SND_BINAURAL_PATH_VOICE || b.selectActive == 0u) return;
   const SlotIndex r = it.realSlot;
   if (r >= im.cfg.realTotal) return;
+  if (in.outChannels != 2u) {
+    // Routed onto a bus that is not stereo (a live reroute, a bus removed): the kernel has two
+    // outputs only. Abandon the share at once (pan takes over: nothing is subtracted from in.pan)
+    // and reset the state when the voice is back on a stereo bus.
+    b.gainPrev[r] = 0.0f;
+    b.forceReset[r] = kResetState;
+    return;
+  }
   const ListenerContribution* seat = EligibleSeat(mix, in.outChannels, vs.channels);
   float g1 = 0.0f;
   if (seat != nullptr) {
@@ -364,7 +375,7 @@ void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, 
   const bool init = (in.flags & kItemInitPan) != 0u;
   // The share applied at the end of the slot's last render; a new assignment jumps (as its pan).
   float g0 = init ? g1 : b.gainPrev[r];
-  bool reset = init || (b.gainPrev[r] == 0.0f && g1 > 0.0f) || b.forceReset[r] != 0u;
+  bool reset = init || (b.gainPrev[r] == 0.0f && g1 > 0.0f) || (b.forceReset[r] & kResetState) != 0u;
   b.forceReset[r] = 0u;
   if (seat == nullptr && reset) g0 = 0.0f;  // no target to reset to: stop here (the state is reset on re-entry)
   b.gainPrev[r] = g1;
@@ -410,7 +421,7 @@ void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, 
 
 void BinauralPostProcess(Impl& im, ItemInput& in, std::uint32_t realSlot, const float* const* voiceOut,
                          float* const* out, float gainStart, float gainEnd) noexcept {
-  if (in.binaural == 0u) return;
+  if (in.binaural == 0u || in.outChannels < 2u) return;  // the kernel writes out[0] and out[1]
   BinauralPriv& b = im.bin;
   void* state = b.voiceStates + std::size_t{realSlot} * b.stateBytes;
   if (in.binauralReset != 0u) dsp::BinauralReset(state, b.stateBytes, b.design, in.binauralTarget);
