@@ -330,7 +330,7 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
   d.bankUser = sys.kinds.BankUser();
   d.findCodec = &codec::CodecRegistry::FindForSource;
   d.codecUser = &sys.codecs;
-  d.outputLatencySeconds = sys.device->OutputLatencySeconds();
+  d.outputLatencySeconds = UsableLatency(sys.device->OutputLatencySeconds());  // 1.3: unusable -> 0
   d.limits.maxBuses = cfg.max_buses;
   d.limits.maxCategories = cfg.max_categories;
   d.limits.maxSnapshots = cfg.max_snapshots;
@@ -380,7 +380,7 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
     return sys.outputAlloc.Failed() ? SND_ERR_OUT_OF_BUDGET : SND_ERR_NO_DEVICE;
   }
   sys.driverStarted = true;
-  sys.core->SetOutputLatency(sys.device->OutputLatencySeconds());  // the opened device's value (8.1)
+  sys.core->SetOutputLatency(UsableLatency(sys.device->OutputLatencySeconds()));  // the opened device's value (8.1)
   InitDeviceInfo(sys);  // 1.3: the state at create (not delivered to the device callback)
   Note("create:audio-driver");
 

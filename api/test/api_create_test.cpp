@@ -524,7 +524,7 @@ SND_TEST(ApiCreate, OneThreeFieldBoundaries) {
   check([](snd_config& c) { c.output_downmix = 0u; }, SND_OK);
 }
 
-// 1.3 (D-238): the eight new functions are stubs until WP-05 / WP-08 (each package deletes its part).
+// 1.3 (D-238): the five remaining functions (profiles, binaural) are stubs until WP-08.
 SND_TEST(ApiCreate, OneThreeFunctionsAreStubs) {
   snd_output_profile_state state = snd::MakeOutputProfileState();
   snd_binaural_info bin = snd::MakeBinauralInfo();

@@ -45,9 +45,7 @@ snd_result snd_report_output_device(snd_system* sys, const snd_output_device_rep
   const snd_result v = snd::compose::ValidateDeviceReport(r);
   if (v != SND_OK) return v;
   if (!snd::compose::ReportAllowed(sys->deviceInfoSource)) return SND_ERR_UNSUPPORTED;
-  const snd::compose::HostDeviceReportSlot::Data d = snd::compose::DeviceReportData(r);
-  snd::compose::WriteHostReport(sys->hostReport, d);
-  sys->deviceEvents.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
+  snd::compose::SubmitHostReport(*sys, snd::compose::DeviceReportData(r), std::this_thread::get_id() == sys->owner);
   return SND_OK;
 }
 

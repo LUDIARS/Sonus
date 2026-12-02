@@ -46,7 +46,6 @@ bool Same(const snd_output_device_info& a, const snd_output_device_info& b) {
 struct Recorder {
   snd_system* sys = nullptr;
   std::vector<snd_output_device_info> calls;
-  std::vector<std::uint32_t> hookAtCall;  // deviceInfoHookCalls when the callback ran
   std::vector<int> order;                 // 1 = on_error LOST, 2 = device callback
   int depth = 0;
   int maxDepth = 0;
@@ -63,7 +62,6 @@ void SND_CALL OnDevice(void* user, const snd_output_device_info* info) {
   ++r->depth;
   r->maxDepth = std::max(r->maxDepth, r->depth);
   r->calls.push_back(*info);
-  r->hookAtCall.push_back(r->sys != nullptr ? r->sys->deviceInfoHookCalls : 0u);
   r->order.push_back(2);
   if (r->queryInside) {
     snd_output_device_info q = snd::MakeOutputDeviceInfo();
@@ -138,7 +136,6 @@ SND_TEST(ApiOutputDevice, StateAfterCreate) {
   SND_CHECK_EQ(i.change_count, 0u);
   SND_CHECK_EQ(i.flags, 0u);
   SND_CHECK_EQ(i.name[0], '\0');
-  SND_CHECK_EQ(r.sys->deviceInfoHookCalls, 1u);  // initial = true, during snd_create
 }
 
 // 2. Query argument checks and caller-sized structs (F14).
@@ -236,6 +233,43 @@ SND_TEST(ApiOutputDevice, AndroidRawValues) {
   SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(8), SND_DEVICE_TRANSPORT_BLUETOOTH);
   SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(26), SND_DEVICE_TRANSPORT_BLUETOOTH_LE);
   SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(9999), SND_DEVICE_TRANSPORT_UNKNOWN);
+  // Host transport and host mask win over the raw values.
+  snd_output_device_report rep = Report(0u, 0x3Fu, "A");
+  rep.transport = SND_DEVICE_TRANSPORT_USB;
+  rep.raw_source = SND_DEVICE_RAW_ANDROID;
+  rep.raw_type = 8;
+  rep.raw_channel_mask = 0xCu;
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
+  snd_update(r.sys);
+  snd_output_device_info i = Info(r.sys);
+  SND_CHECK_EQ(i.kind, SND_DEVICE_KIND_BLUETOOTH);  // the field the host left 0
+  SND_CHECK_EQ(i.transport, SND_DEVICE_TRANSPORT_USB);
+  SND_CHECK_EQ(i.speaker_mask, 0x3Fu);
+  SND_CHECK_EQ(i.speaker_layout, SND_SPEAKER_LAYOUT_SURROUND_5);
+  // raw_source NONE: the raw values are ignored.
+  rep = Report(0u, 0u, "B");
+  rep.raw_source = SND_DEVICE_RAW_NONE;
+  rep.raw_type = 8;
+  rep.raw_channel_mask = 0xCu;
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
+  snd_update(r.sys);
+  i = Info(r.sys);
+  SND_CHECK_EQ(i.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(i.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(i.speaker_mask, 0u);
+  SND_CHECK_EQ(i.speaker_layout, SND_SPEAKER_LAYOUT_UNKNOWN);
+  // A raw mask with a bit Sonus has no speaker for: layout OTHER, the internal flag stays internal.
+  rep = Report(0u, 0u, "C");
+  rep.raw_source = SND_DEVICE_RAW_ANDROID;
+  rep.raw_type = 8;
+  rep.raw_channel_mask = 0xCu | 0x100000u;
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
+  snd_update(r.sys);
+  i = Info(r.sys);
+  SND_CHECK_EQ(i.speaker_mask, 0x3u);
+  SND_CHECK_EQ(i.speaker_layout, SND_SPEAKER_LAYOUT_OTHER);
+  SND_CHECK_EQ(i.flags & snd::platform::kDeviceInfoMaskUndefined, 0u);
+  SND_CHECK_EQ(i.flags, 0u);
 }
 
 // 5. Invalid reports change nothing; a newer (longer) struct is read up to our size.
@@ -757,7 +791,6 @@ SND_TEST(ApiOutputDevice, PlatformPathEndToEnd) {
   SND_CHECK_EQ(std::string(i.name), std::string("Fake HP"));
   SND_CHECK_EQ(i.change_count, 0u);
   SND_CHECK_EQ(i.output_latency_seconds, 0.010);
-  SND_CHECK_EQ(p.sys->deviceInfoHookCalls, 1u);
   // Sonus's own backend is the device: the host may not report.
   const snd_output_device_report rep = Report(SND_DEVICE_KIND_HDMI, 0x3u, "Host");
   SND_CHECK_EQ(snd_report_output_device(p.sys, &rep), SND_ERR_UNSUPPORTED);
@@ -772,13 +805,11 @@ SND_TEST(ApiOutputDevice, PlatformPathEndToEnd) {
   SND_CHECK_EQ(rec.calls[0].kind, SND_DEVICE_KIND_HDMI);
   SND_CHECK_EQ(rec.calls[0].speaker_layout, SND_SPEAKER_LAYOUT_SURROUND_5);
   SND_CHECK_EQ(rec.calls[0].change_count, 1u);
-  SND_CHECK_EQ(rec.hookAtCall[0], 2u);  // the hook ran once more, before the callback
   // The identical info again: no change.
   SND_CHECK(!p.dev->Publish(Facts(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, 0x3Fu, "TV")));
   p.dev->Emit(snd::DeviceEventKind::Changed);
   snd_update(p.sys);
   SND_CHECK_EQ(rec.calls.size(), 1u);
-  SND_CHECK_EQ(p.sys->deviceInfoHookCalls, 2u);
   // A publish without an event is not seen until the next CHANGED.
   SND_CHECK(p.dev->Publish(Facts(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, 0x3u, "USB")));
   snd_update(p.sys);
@@ -928,5 +959,257 @@ SND_TEST(ApiOutputDevice, BoundedOwnerRead) {
   SND_REQUIRE_EQ(rec.calls.size(), 1u);
   SND_CHECK_EQ(rec.calls[0].kind, SND_DEVICE_KIND_HEADPHONES);
   SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_CHECK_EQ(rec.calls.size(), 1u);
+}
+
+// A device latency core cannot use at create (NaN, negative, >= 60 s) is fed to core as 0, the
+// value the query shows; a later usable 0.0 (device or host) and 0.02 keep both in agreement.
+SND_TEST(ApiOutputDevice, UnusableLatencyAtCreate) {
+  const snd_config cfg = SmallConfig();
+  const float ahead = static_cast<float>(double(cfg.render_ahead_blocks) * cfg.block_size / cfg.sample_rate);
+  for (double bad : {std::numeric_limits<double>::quiet_NaN(), -0.5, 70.0}) {
+    snd::mock::NullDeviceConfig dc;
+    dc.latencySeconds = bad;
+    Rig r(SmallConfig(), dc);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.0);
+    r.Step(2);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // The device now says 0.0: no change for the query, core still agrees.
+    r.device.SetLatencySeconds(0.0);
+    r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED));
+    r.Step();
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.0);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // A host report of exactly 0.0: accepted, LATENCY_REPORTED, still 0 in both.
+    const snd_output_device_report h0 = Report(0u, 0u, "", 0.0);
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &h0), SND_OK);
+    r.Step();
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(rec.calls[0].output_latency_seconds, 0.0);
+    SND_CHECK_EQ(rec.calls[0].flags, SND_DEVICE_INFO_LATENCY_REPORTED);
+    SND_CHECK(WaitStatsLatency(r, ahead));
+    // 0.02 from the host: both follow.
+    const snd_output_device_report h2 = Report(0u, 0u, "", 0.02);
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &h2), SND_OK);
+    r.Step();
+    SND_CHECK_EQ(Info(r.sys).output_latency_seconds, 0.02);
+    SND_CHECK(WaitStatsLatency(r, ahead + 0.02f));
+  }
+}
+
+// The slot's sequence wraps after 2^31 reports: it must never publish 0 ("never reported").
+SND_TEST(ApiOutputDevice, ReportSequenceWrap) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  Install(r.sys, &rec);
+  r.sys->hostReport.seq.store(0xFFFFFFFCu);  // as after 2^31 - 2 reports
+  const snd_output_device_report a = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  const snd_output_device_report b = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "B");
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 0xFFFFFFFEu);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &b), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 2u);  // 0 skipped
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(rec.calls[0].source, SND_DEVICE_INFO_SOURCE_HOST);
+  SND_CHECK_EQ(rec.calls[0].kind, SND_DEVICE_KIND_HDMI);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  SND_CHECK_EQ(r.sys->hostReport.seq.load(), 4u);
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(rec.calls[1].kind, SND_DEVICE_KIND_HEADPHONES);
+}
+
+// A report made on the owner thread (inside the device callback) while another reporter holds the
+// slot (preempted mid-copy) must not make snd_update wait: it is kept owner-private and applied
+// by the next update.
+SND_TEST(ApiOutputDevice, OwnerNeverSpinsOnReporter) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  rec.reportInsideOnce = 1;
+  Install(r.sys, &rec);
+  const snd_output_device_report a = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+  slot.writer.store(1u);  // a reporter thread holds the slot
+  // Watchdog: if the owner spins, the flag is freed after 3 s so the test ends (and fails).
+  std::atomic<bool> stop{false};
+  std::thread dog([&] {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!stop.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    if (!stop.load()) slot.writer.store(0u);
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);  // delivers A; the callback reports "Inside"
+  const auto took = std::chrono::steady_clock::now() - t0;
+  SND_CHECK(took < std::chrono::seconds(1));
+  SND_CHECK_EQ(rec.reportResult, SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);  // the slot is still taken: the owner-private copy
+  stop.store(true);
+  dog.join();
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(std::string(rec.calls[1].name), std::string("Inside"));
+  SND_CHECK_EQ(rec.calls[1].change_count, 2u);
+  slot.writer.store(0u);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED));  // forces a refresh: the older slot entry loses
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_CHECK_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(std::string(Info(r.sys).name), std::string("Inside"));
+}
+
+// The newest ticket wins between the owner-private copy and the shared slot, in both orders.
+SND_TEST(ApiOutputDevice, OwnerPrivateAndSharedTicketOrder) {
+  using Data = snd::compose::HostDeviceReportSlot::Data;
+  // Owner-private older, shared newer.
+  {
+    Rig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+    slot.writer.store(1u);
+    const snd_output_device_report x = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "X");
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &x), SND_OK);  // owner thread: kept private
+    SND_CHECK_EQ(r.sys->hostNewest.ticket, 1u);
+    SND_CHECK_EQ(slot.seq.load(), 0u);
+    slot.writer.store(0u);
+    const snd_output_device_report y = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "Y");
+    std::thread t([&] { SND_CHECK_EQ(snd_report_output_device(r.sys, &y), SND_OK); });
+    t.join();
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(rec.calls[0].name), std::string("Y"));
+  }
+  // Shared older (a reporter that took its ticket before the owner, then finished its write).
+  {
+    Rig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+    const std::uint64_t early = slot.tickets.fetch_add(1u) + 1u;
+    slot.writer.store(1u);
+    const snd_output_device_report x = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "X");
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &x), SND_OK);  // ticket 2, kept private
+    slot.writer.store(0u);
+    snd_output_device_report y = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "Y");
+    Data d = snd::compose::DeviceReportData(y);
+    d.ticket = early;
+    SND_CHECK(snd::compose::WriteHostReport(slot, d));
+    r.sys->deviceEvents.infoDirty.fetch_add(1u);
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(rec.calls[0].name), std::string("X"));
+    r.sys->deviceEvents.infoDirty.fetch_add(1u);
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_CHECK_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(Info(r.sys).name), std::string("X"));
+  }
+  // The slot keeps a newer ticket: an older write is dropped.
+  {
+    snd::compose::HostDeviceReportSlot slot;
+    Data n{};
+    n.ticket = 5u;
+    n.info.kind = SND_DEVICE_KIND_HDMI;
+    Data o{};
+    o.ticket = 3u;
+    o.info.kind = SND_DEVICE_KIND_HEADPHONES;
+    SND_CHECK(snd::compose::WriteHostReport(slot, n));
+    SND_CHECK(snd::compose::WriteHostReport(slot, o));
+    Data got{};
+    bool any = false;
+    SND_CHECK(snd::compose::ReadHostReport(slot, &got, &any));
+    SND_CHECK(any);
+    SND_CHECK_EQ(got.ticket, 5u);
+    SND_CHECK_EQ(got.info.kind, SND_DEVICE_KIND_HDMI);
+    slot.writer.store(1u);
+    SND_CHECK(!snd::compose::WriteHostReport(slot, o, 4));  // bounded: gives up
+  }
+}
+
+// A host latency of exactly 0.0 is a report (LATENCY_REPORTED), unlike "not reported".
+SND_TEST(ApiOutputDevice, HostLatencyZeroIsReported) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  Install(r.sys, &rec);
+  const snd_output_device_report z = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "Z", 0.0);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &z), SND_OK);
+  snd_update(r.sys);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(rec.calls[0].output_latency_seconds, 0.0);
+  SND_CHECK_EQ(rec.calls[0].flags, SND_DEVICE_INFO_LATENCY_REPORTED);
+  const snd_output_device_report n = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "Z", -1.0);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &n), SND_OK);
+  snd_update(r.sys);
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(rec.calls[1].output_latency_seconds, 0.010);  // the device's
+  SND_CHECK_EQ(rec.calls[1].flags, 0u);
+}
+
+// A report does not clear LOST; only the device's CHANGED does.
+SND_TEST(ApiOutputDevice, ReportKeepsLost) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  Install(r.sys, &rec);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_LOST));
+  snd_update(r.sys);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  const snd_output_device_report a = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  snd_update(r.sys);
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(rec.calls[1].kind, SND_DEVICE_KIND_HEADPHONES);
+  SND_CHECK_EQ(rec.calls[1].flags & SND_DEVICE_INFO_LOST, SND_DEVICE_INFO_LOST);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED));
+  snd_update(r.sys);
+  SND_REQUIRE_EQ(rec.calls.size(), 3u);
+  SND_CHECK_EQ(rec.calls[2].flags & SND_DEVICE_INFO_LOST, 0u);
+  SND_CHECK_EQ(rec.calls[2].kind, SND_DEVICE_KIND_HEADPHONES);
+}
+
+// A genuinely short report buffer (heap, exactly 164 bytes): refused before anything past it is read.
+SND_TEST(ApiOutputDevice, ShortReportBuffer) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  const snd_output_device_report full = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  std::vector<unsigned char> heap(164);
+  std::memcpy(heap.data(), &full, heap.size());
+  const std::uint32_t size = 164;
+  std::memcpy(heap.data(), &size, sizeof(size));
+  auto* p = new unsigned char[164];  // exact allocation: a read past it is a heap overflow under ASan
+  std::memcpy(p, heap.data(), 164);
+  SND_CHECK_EQ(snd_report_output_device(r.sys, reinterpret_cast<const snd_output_device_report*>(p)),
+               SND_ERR_INVALID_ARGUMENT);
+  delete[] p;
+}
+
+// A -> B -> A without a callback installed: installing one then gives one call, change_count 2,
+// every other field as at create.
+SND_TEST(ApiOutputDevice, BackAndForthDeliversOnce) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  const snd_output_device_info created = Info(r.sys);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED, 6u));
+  r.Step();
+  SND_CHECK_EQ(Info(r.sys).channels, 6u);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED, 2u));
+  r.Step();
+  Recorder rec;
+  Install(r.sys, &rec, false);
+  r.Step();
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(rec.calls[0].change_count, 2u);
+  snd_output_device_info want = created;
+  want.change_count = 2u;
+  SND_CHECK(Same(rec.calls[0], want));
+  r.Step(2);
   SND_CHECK_EQ(rec.calls.size(), 1u);
 }

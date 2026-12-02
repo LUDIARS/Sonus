@@ -162,11 +162,13 @@ struct snd_system {
 
   // --- output device facts (1.3, D-223..D-226; device_info.hpp; owner thread unless noted) ---
   snd::compose::HostDeviceReportSlot hostReport;  // any thread writes, the owner reads (bounded)
+  // Owner thread: the newest host report seen (from the slot, or made on the owner thread while
+  // the slot was taken); ticket 0 = none.
+  snd::compose::HostDeviceReportSlot::Data hostNewest{};
   // PLATFORM iff ownDevice != nullptr and its backend is not SilentTimer / Manual; fixed at create.
   std::uint32_t deviceInfoSource = SND_DEVICE_INFO_SOURCE_NONE;
   snd_output_device_info deviceInfo{};      // current state
   std::uint32_t deliveredChangeCount = 0;   // change_count last given to the device callback
-  std::uint32_t deviceInfoHookCalls = 0;    // OnDeviceInfoChanged calls so far (tests read it)
   snd_device_changed_fn deviceCallback = nullptr;
   void* deviceCallbackUser = nullptr;
   mutable snd::base::Mutex deviceInfoLock;  // guards publishedInfo (owner writes, any thread reads)
