@@ -216,22 +216,12 @@ KT MacOracle(std::uint32_t transport, std::uint32_t dataSource) {
   }
 }
 
-// UNDECIDED (asked): Mono (42) together with only Unused (0) channels. The orchestrator's rule said
-// "the only non-Unused label" -> FRONT_CENTER; the implementation (ef8adf5) takes only a layout of
-// exactly one label. Not checked until decided.
-constexpr std::uint32_t kLabelUndecided = 0xFFFFFFFFu;
-
 // Labels [ca] CoreAudioBaseTypes.h: 1 Left .. 18 TopBackRight, 33 / 34 RearSurroundLeft / Right.
 std::uint32_t LabelMaskOracle(const std::uint32_t* labels, std::uint32_t n) {
   if (n == 0u || n > kMaxLayoutLabels) return 0;
-  // kAudioChannelLabel_Mono (42) as the only used label: a mono layout -> FRONT_CENTER. Among other
-  // labels (or twice) it names no position: mask 0.
-  std::uint32_t used = 0, monos = 0;
-  for (std::uint32_t i = 0; i < n; ++i) {
-    used += labels[i] != 0u ? 1u : 0u;
-    monos += labels[i] == 42u ? 1u : 0u;
-  }
-  if (monos == 1u && used == 1u) return n == 1u ? 0x4u : kLabelUndecided;
+  // A layout of exactly one label, kAudioChannelLabel_Mono (42): a mono device -> FRONT_CENTER. With
+  // any other channel (Unused included: the device has more than one channel) it names no position.
+  if (n == 1u && labels[0] == 42u) return 0x4u;
   bool rear = false;
   for (std::uint32_t i = 0; i < n; ++i) rear = rear || labels[i] == 33u || labels[i] == 34u;
   std::uint32_t mask = 0;
@@ -903,6 +893,9 @@ SND_TEST(IndepDeviceKind, CoreAudioLabels) {
       {{1, 2, 35, 36}, 4, 0u},                              // LeftWide / RightWide: no WAVE bit
       {{42}, 1, 0x4u},                                      // Mono label alone: mono -> FRONT_CENTER
       {{42, 42}, 2, 0u},                                    // twice
+      {{0, 42, 0}, 3, 0u},                                  // three channels: not a mono device
+      {{42, 0}, 2, 0u},
+      {{0, 42}, 2, 0u},
       {{1, 42}, 2, 0u},                                     // among other labels
       {{42, 3}, 2, 0u},
       {{38, 39}, 2, 0u},                                    // matrix encoded
@@ -938,7 +931,6 @@ SND_TEST(IndepDeviceKind, CoreAudioLabels) {
     }
     const std::uint32_t got = SpeakerMaskFromCoreAudioLabels(labels, n);
     const std::uint32_t want = LabelMaskOracle(labels, n);
-    if (want == kLabelUndecided) continue;
     sw.Check(got == want, n, labels[0], i, got, 0, want, 0);
   }
 }
