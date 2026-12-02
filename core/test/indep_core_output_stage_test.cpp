@@ -614,3 +614,98 @@ SND_TEST(IndepOutputStage, GoldenSnapshotUnchangedInNeutralProfiles) {
     Compare(h, "baseline_snapshot", v.name);
   }
 }
+
+// ============================================================================================
+// Decisions of the WP-07 review: presets never raise the level (makeup 0 dB); a preset change ends exactly with
+// the transition.
+// ============================================================================================
+
+// Decision 3: with the stage on, max|out| <= max|in| up to the low cut's own transient, for onsets after silence
+// at full scale and low level, starting at a zero crossing and at a peak, low and high tones, and noise bursts.
+// Bound: a step through a 2nd-order Butterworth high-pass (zeta = 1/sqrt 2) undershoots by
+// exp(-pi zeta / sqrt(1 - zeta^2)) = exp(-pi) = 4.32 %; a tone starting at its peak below the cut-off is such a
+// step (measured here: +3.7 % with COMPACT_SPEAKER at 60 Hz, more than the 1.83 % output_stage.hpp states).
+// Asserted at 5 %; a makeup gain of even +1 dB (+12 %) fails.
+SND_TEST(IndepOutputStage, PresetsNeverRaiseTheLevel) {
+  struct Sig {
+    const char* what;
+    double hz;
+    float amp;
+    bool peakStart;
+  };
+  const Sig sigs[] = {{"1 kHz 0.99 from 0", 1000, 0.99f, false},   {"1 kHz 0.99 from peak", 1000, 0.99f, true},
+                      {"60 Hz 0.1 from peak", 60, 0.1f, true},      {"60 Hz 0.99 from peak", 60, 0.99f, true},
+                      {"200 Hz 0.5 from 0", 200, 0.5f, false},      {"5 kHz 0.99 from peak", 5000, 0.99f, true},
+                      {"150 Hz 0.03 from peak", 150, 0.03f, true},  {"noise 0.9", 0, 0.9f, false}};
+  for (const Preset& p : {kCompact, kTv}) {
+    for (const Sig& sg : sigs) {
+      // 0.1 s silence, 0.15 s signal, looping: an onset after quiet every 0.25 s.
+      std::vector<float> d(12000, 0.0f);
+      std::uint32_t s = 99;
+      for (std::size_t i = 4800; i < d.size(); ++i) {
+        const double t = double(i - 4800) / 48000.0;
+        if (sg.hz == 0) {
+          s = s * 1664525u + 1013904223u;
+          d[i] = sg.amp * (static_cast<float>(s >> 8) / 8388608.0f - 1.0f);
+        } else {
+          const double w = 6.283185307179586 * sg.hz * t;
+          d[i] = sg.amp * static_cast<float>(sg.peakStart ? std::cos(w) : std::sin(w));
+        }
+      }
+      const TestBank b = ToneBank(1, 48000, d);
+      Twin on(Cfg(), b, p.kind), off(Cfg(), b, 0);
+      SND_REQUIRE(on.ok && off.ok);
+      on.h.Steps(200);
+      off.h.Steps(200);
+      for (std::uint32_t c = 0; c < on.h.Ch(); ++c) {
+        float in = 0, out = 0;
+        for (std::size_t f = 36000; f < on.h.TotalFrames(); ++f) {  // well after the stage's own ramp-in
+          in = std::max(in, std::fabs(off.h.At(f, c)));
+          out = std::max(out, std::fabs(on.h.At(f, c)));
+        }
+        SND_CHECK_MSG(out <= 1.05f * in, "kind %u, %s, ch %u: max out %g > max in %g (+%.2f %%)", p.kind, sg.what, c,
+                      double(out), double(in), 100.0 * (double(out) / double(in) - 1.0));
+      }
+    }
+  }
+}
+
+// Decision 4: a preset change (COMPACT_SPEAKER -> TELEVISION, through 0) reaches its target exactly at the end of
+// the transition: from that frame on the output equals a system that has had TELEVISION all along (a low-level tone,
+// below both thresholds, so only the linear EQ acts), just before it it does not; TRANSITIONING clears with it.
+SND_TEST(IndepOutputStage, PresetChangeEndsExactlyWithTheTransition) {
+  snd_config c = Cfg();
+  c.output_profile_transition_ms = 500.0f;  // F = 24000 frames: ends 3/4 into a block of 256
+  const TestBank b = ToneBank(1, 48000, Sine(48000, 50.0, 48000.0, 0.01f));
+  Twin sw(c, b, SND_DEVICE_KIND_BUILTIN_SPEAKER), ref(c, b, SND_DEVICE_KIND_HDMI);
+  SND_REQUIRE(sw.ok && ref.ok);
+  sw.h.Steps(150);
+  ref.h.Steps(150);
+  sw.h.Clear();
+  ref.h.Clear();
+  const std::uint32_t F = sw.h.Frames();
+  SND_REQUIRE_EQ(F, 256u);
+  SND_CHECK_EQ(sw.h.sys->SetOutputDevice(P::DeviceInput{SND_DEVICE_KIND_HDMI, 6, 2, 2}), SND_OK);
+  const std::size_t end = 24000;  // frames after the start of the switch block
+  std::vector<std::uint32_t> transitioning;
+  for (std::uint32_t k = 0; k < 120; ++k) {
+    sw.h.Step();
+    ref.h.Step();
+    snd_output_profile_state st{};
+    SND_CHECK_EQ(sw.h.sys->GetOutputProfileState(&st), SND_OK);
+    transitioning.push_back(st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+  }
+  float after = 0, before = 0;
+  for (std::uint32_t ch = 0; ch < sw.h.Ch(); ++ch) {
+    for (std::size_t f = end; f < sw.h.TotalFrames(); ++f) after = std::max(after, std::fabs(sw.h.At(f, ch) - ref.h.At(f, ch)));
+    for (std::size_t f = end - 64; f < end; ++f) before = std::max(before, std::fabs(sw.h.At(f, ch) - ref.h.At(f, ch)));
+  }
+  snd::test::Note("max |diff| to TELEVISION all along: %g in the last 64 frames of the transition, %g from its end", double(before),
+                  double(after));
+  SND_CHECK(after <= 1e-7f);
+  SND_CHECK(before > 1e-7f);  // still ramping right up to the end
+  // TRANSITIONING: set through the block holding the end (block 93), clear one block later at the latest.
+  const std::size_t endBlock = end / F;
+  for (std::size_t k = 0; k < endBlock; ++k) SND_CHECK_MSG(transitioning[k] != 0u, "TRANSITIONING clear after block %zu", k);
+  SND_CHECK_MSG(transitioning[endBlock + 1] == 0u, "TRANSITIONING still set after block %zu", endBlock + 1);
+}

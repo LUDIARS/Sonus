@@ -13,6 +13,7 @@
 // Bank rows reach the selection through System::SetOutputProfileRowsForTesting (seam S7 stays empty
 // until WP-09), raw variant commands through the replay hook of LiveTap (as a replay delivers them).
 #include <atomic>
+#include <chrono>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "../src/core_impl.hpp"
 #include "harness.hpp"
 #include "snd/core/output_profile.hpp"
 
@@ -1295,4 +1297,204 @@ SND_TEST(CoreOutputProfile, LateSnapshotRampIsReported) {
   SND_CHECK_EQ(r.ProfileEvents().size(), events);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
   r.Step();
+}
+
+// Review test 6: bank life cycle. A row's snapshot is in bank A; A unloads during a long transition;
+// bank B, whose different snapshot takes the freed slot, gets no profile weight (0 in its first block)
+// and the state reports SNAPSHOT_MISSING.
+SND_TEST(CoreOutputProfile, UnloadDuringTransitionFreesTheSlot) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  const snd_bank_handle a = r.Load("dc", DcBank().Build(HashId("dc")));
+  SND_REQUIRE_EQ(r.sys->GetBankState(a), SND_BANK_STATE_LOADED);
+  pf::Candidate row = Row(0xF1u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 2.0f);  // a 2 s transition
+  r.sys->SetOutputProfileRowsForTesting(&row, 1u);
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  r.Steps(20);  // about 0.1 s into the ramp
+  snd::core::System::Impl& im = *r.sys->impl();
+  const std::uint32_t slot = im.snapMap.Find(kQuiet);
+  SND_REQUIRE(slot != snd::core::IdMap::kNotFound);
+  const float mid = snd::core::RampValue(im.prof.snapWeight[slot], im.clock);
+  SND_REQUIRE(mid > 0.0f && mid < 1.0f);
+  SND_REQUIRE_EQ(r.sys->UnloadBank(a, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  for (int i = 0; i < 64 && r.sys->GetBankState(a) != SND_BANK_STATE_UNLOADED; ++i) r.Step();
+  SND_REQUIRE_EQ(r.sys->GetBankState(a), SND_BANK_STATE_UNLOADED);
+  SND_CHECK_EQ(im.snapMap.Find(kQuiet), snd::core::IdMap::kNotFound);
+  SND_CHECK(r.State().flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+  // Bank B: another snapshot (Loud, +12 dB on its own bus) that takes the freed slot.
+  TestBank b;
+  b.buses.push_back(TBus{HashId("SfxB"), 1u, 0, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Master"), kNone, 2, bf::kBusMaster, 0.0f, {}, {}});
+  b.assets.push_back(TAsset{HashId("dcB"), 1, 48000, Constant(48000, 0.25f), 0, 48000});
+  TEvent e = SimpleEvent("dcB", 0);
+  e.tracks[0].clips[0].loopCount = 0;
+  b.events.push_back(e);
+  b.snapshots.push_back(TSnapshot{HashId("Loud"), {{0u, 0u, 0u, 12.0f}}});
+  r.fs.AddFile("b", b.Build(HashId("bankB")));
+  const snd_bank_handle hb = r.sys->LoadBankAsync("b");
+  std::uint32_t slotB = snd::core::IdMap::kNotFound;
+  for (int i = 0; i < 64 && slotB == snd::core::IdMap::kNotFound; ++i) {
+    r.Step();
+    slotB = im.snapMap.Find(HashId("Loud"));
+  }
+  SND_REQUIRE(slotB != snd::core::IdMap::kNotFound);
+  SND_CHECK_EQ(slotB, slot);  // the freed slot is reused
+  // Its profile weight is 0 in its first block and stays 0.
+  SND_CHECK_EQ(snd::core::RampValue(im.prof.snapWeight[slotB], im.clock), 0.0f);
+  SND_CHECK_EQ(snd::core::RampValue(im.prof.snapWeight[slotB], im.clock + 100000u), 0.0f);
+  SND_CHECK(r.State().flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+  SND_CHECK_EQ(r.sys->GetBankState(hb), SND_BANK_STATE_LOADED);
+  // And B's audio is not raised by it: the DC voice on SfxB plays at its own level.
+  SND_REQUIRE(r.sys->Play(HashId("dcB"), snd_emitter_handle{0}, nullptr).value != 0);
+  r.Steps(20);
+  const float level = r.At(r.Frames() - 1, 0);
+  SND_REQUIRE_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
+  r.Steps(20);
+  SND_CHECK_EQ(r.At(r.Frames() - 1, 0), level);
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  r.Step();
+}
+
+// Review test 8: the binaural mode weight crosses over F frames: after the k-th block of the switch
+// G = min(1, k N / F), the reverse on a speaker device.
+SND_TEST(CoreOutputProfile, BinauralSwitchLength) {
+  for (float ms : {250.0f, 100.0f}) {
+    snd_config c = Config();
+    c.output_profile_transition_ms = ms;
+    Rig r(c);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    const double F = std::llround(static_cast<double>(ms) * 48.0);
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES)), SND_OK);
+    for (std::uint32_t k = 1; double(k - 1) * kN < F + kN; ++k) {
+      r.Step();
+      const double want = std::min(1.0, double(k) * kN / F);
+      const float g = r.sys->GetBinauralInfo().modeWeight;
+      SND_CHECK_MSG(std::fabs(g - want) < 1e-5, "%.0f ms, block %u: G %.6f, want %.6f", double(ms), k, double(g), want);
+      if (double(k) * kN < F) SND_CHECK(g < 1.0f);
+    }
+    SND_CHECK_EQ(r.sys->GetBinauralInfo().modeWeight, 1.0f);
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+    for (std::uint32_t k = 1; double(k - 1) * kN < F + kN; ++k) {
+      r.Step();
+      const double want = std::max(0.0, 1.0 - double(k) * kN / F);
+      const float g = r.sys->GetBinauralInfo().modeWeight;
+      SND_CHECK_MSG(std::fabs(g - want) < 1e-5, "%.0f ms, back, block %u: G %.6f, want %.6f", double(ms), k, double(g),
+                    want);
+    }
+    SND_CHECK_EQ(r.sys->GetBinauralInfo().modeWeight, 0.0f);
+  }
+}
+
+// Review test 9: LiveOutputInputs carries the player's offset, not the effective sum.
+SND_TEST(CoreOutputProfile, LiveOutputInputsCarriesThePlayerOffset) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  pf::Candidate rows[2] = {Row(0x91u, SND_DEVICE_KIND_HDMI), Row(0x92u, SND_DEVICE_KIND_SPEAKERS)};
+  rows[0].fields.latency = SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET;
+  rows[0].fields.latencyOffsetSeconds = 0.2f;
+  rows[1].fields.latency = SND_LATENCY_POLICY_OFFSET_ONLY;
+  rows[1].fields.latencyOffsetSeconds = 0.3f;
+  rows[1].row = 1;
+  r.sys->SetOutputProfileRowsForTesting(rows, 2u);
+  SND_REQUIRE_EQ(r.sys->SetOutputLatencyOffset(0.05), SND_OK);
+  for (std::uint32_t kind : {SND_DEVICE_KIND_HDMI, SND_DEVICE_KIND_SPEAKERS}) {
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(kind)), SND_OK);
+    r.Step();
+    const double profileOffset = kind == SND_DEVICE_KIND_HDMI ? double(0.2f) : double(0.3f);
+    SND_CHECK_EQ(r.State().latency_offset_seconds, profileOffset + 0.05);
+    SND_CHECK_EQ(r.Inputs().playerOffsetSeconds, 0.05);
+  }
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  r.Step();
+}
+
+// Review test 11: the 10 s upper clamp also applies to the snapshot's action transition.
+SND_TEST(CoreOutputProfile, ActionTransitionIsClampedTo10Seconds) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
+  pf::Candidate row = Row(0xA9u, SND_DEVICE_KIND_SPEAKERS, kQuiet);  // no authored time
+  r.sys->SetOutputProfileRowsForTesting(&row, 1u);
+  SND_REQUIRE_EQ(r.sys->SetSnapshotActionTransition(kQuiet, 60.0f), SND_OK);
+  r.Step();
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.State().snapshot, kQuiet);
+  SND_CHECK_EQ(r.State().transition_seconds, 10.0f);
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  r.Step();
+}
+
+// Review test 10: policy and offset are never torn, with the render on its own (audio) thread while
+// the owner switches devices, updates and collects beat timings; also run under the thread sanitizer.
+SND_TEST(CoreOutputProfile, LatencyPairWithRenderThread) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.sys->SetOutputLatency(0.03);
+  pf::Candidate rows[2] = {Row(0x81u, SND_DEVICE_KIND_HDMI), Row(0x82u, SND_DEVICE_KIND_SPEAKERS)};
+  rows[0].fields.latency = SND_LATENCY_POLICY_OFFSET_ONLY;
+  rows[0].fields.latencyOffsetSeconds = 0.2f;
+  rows[1].fields.latency = SND_LATENCY_POLICY_DEVICE;
+  rows[1].row = 1;
+  r.sys->SetOutputProfileRowsForTesting(rows, 2u);
+  SND_REQUIRE_EQ(r.sys->SetOutputLatencyOffset(0.05), SND_OK);
+  snd_transport_desc td{};
+  td.bpm = 3000.0f;  // a beat every 960 frames
+  td.beats_per_bar = 4;
+  td.beat_unit = 4;
+  td.start_playing = 1;
+  const snd_transport_handle tr = r.sys->CreateTransport(&td);
+  SND_REQUIRE(tr.value != 0);
+  r.Steps(2);
+  // In on_beat (inside Update) the transport position carries the front frame's clock, the clock the
+  // timing is measured from: L = delay - (beat clock - frame clock) / rate - render ahead.
+  struct Ctx {
+    snd::core::System* sys;
+    snd_transport_handle tr;
+    std::vector<double> terms;
+  } ctx{r.sys, tr, {}};
+  ctx.terms.reserve(1u << 16);
+  snd_callbacks cb{};
+  cb.user = &ctx;
+  cb.on_beat = [](void* u, snd_transport_handle, const snd_musical_time*, const snd_timing* t) {
+    Ctx& c = *static_cast<Ctx*>(u);
+    snd_position pos{};
+    if (c.sys->GetTransportPosition(c.tr, &pos) != SND_OK) return;
+    const double ahead = 2.0 * kN / kRate;
+    c.terms.push_back(t->audible_delay_seconds -
+                      (static_cast<double>(t->clock_sample) - static_cast<double>(pos.clock_sample)) / kRate - ahead);
+  };
+  SND_REQUIRE_EQ(r.sys->SetCallbacks(&cb), SND_OK);
+  std::atomic<bool> stop{false};
+  std::vector<float> buf(std::size_t{kN} * 2u);
+  std::thread audio([&] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      r.sys->RenderBlock(buf.data());
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  });
+  for (std::uint32_t k = 0; k < 600; ++k) {
+    SND_CHECK_EQ(r.sys->SetOutputDevice(Dev(k % 2 == 0 ? SND_DEVICE_KIND_HDMI : SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+    r.sys->Update();
+    std::this_thread::sleep_for(std::chrono::microseconds(300));
+  }
+  stop.store(true);
+  audio.join();
+  r.sys->Update();
+  const double legalDevice = 0.03 + 0.05, legalOffset = static_cast<double>(0.2f) + 0.05;
+  std::uint32_t device = 0, offset = 0, bad = 0;
+  for (double l : ctx.terms) {
+    if (std::fabs(l - legalDevice) < 1e-9) {
+      ++device;
+    } else if (std::fabs(l - legalOffset) < 1e-9) {
+      ++offset;
+    } else {
+      if (bad < 5u) snd::test::Note("beat latency term %.12f is neither legal value", l);
+      ++bad;
+    }
+  }
+  snd::test::Note("render thread: %zu beats, %u DEVICE, %u OFFSET_ONLY", ctx.terms.size(), device, offset);
+  SND_CHECK_EQ(bad, 0u);
+  SND_CHECK(ctx.terms.size() > 20u);
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
 }

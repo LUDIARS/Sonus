@@ -125,7 +125,13 @@ P::Resolved OResolve(const P::Request& r, const P::DeviceInput& actual, const P:
   }
   out.used = used;
   std::uint32_t flags = 0;
-  if (!r.live && r.mode == SND_OUTPUT_PROFILE_OFF) {
+  if (!r.live && r.mode == SND_OUTPUT_PROFILE_MANUAL && r.neutral) {
+    // Decision 1 of the WP-07 review: the neutral manual choice, whatever the device.
+    out.source = SND_OUTPUT_PROFILE_SOURCE_BUILTIN;
+    out.profile = 0;
+    out.fields = ONeutral();
+    out.spatialEffective = SND_SPATIAL_MODE_PAN;
+  } else if (!r.live && r.mode == SND_OUTPUT_PROFILE_OFF) {
     out.source = SND_OUTPUT_PROFILE_SOURCE_NONE;
     out.profile = 0;
     out.fields = ONeutral();
@@ -274,6 +280,8 @@ P::Request RandomRequest(Lcg& g) {
   r.mode = g.Below(3);
   r.manualKind = g.Below(3) == 0u ? 0u : g.Below(32);
   r.manualProfile = g.Below(2) == 0u ? 0u : 1u + g.Below(7);
+  // The neutral choice exists only with kind = profile = 0 (commands.hpp kOutputModeFlagNeutral).
+  if (r.manualKind == 0u && r.manualProfile == 0u) r.neutral = g.Below(2) == 0u;
   r.live = g.Below(4) == 0u;
   r.liveDevice = RandomDevice(g);
   r.liveProfile = g.Below(2) == 0u ? 0u : 1u + g.Below(7);
@@ -695,18 +703,26 @@ struct Rig {
   snd_result Dev(std::uint32_t kind, std::uint32_t transport, std::uint32_t layout, std::uint32_t channels) {
     return sys->SetOutputDevice(P::DeviceInput{kind, transport, layout, channels});
   }
-  // A raw ApplySnapshot in a hand-built arena, applied at the start of the next block (needs withReplay).
-  void Raw(const cmd::ApplySnapshot& c) {
+  // Raw ApplySnapshot commands in one hand-built arena, applied at the start of the next block before the
+  // producers' commands (needs withReplay).
+  void RawN(const cmd::ApplySnapshot* c, std::uint32_t n) {
     SND_CHECK_EQ(cap->injectBytes, 0u);
-    cmd::CommandHeader h{};
-    h.type = static_cast<std::uint16_t>(cmd::CommandType::ApplySnapshot);
-    h.sizeBytes = static_cast<std::uint16_t>(sizeof h + 16u);
+    SND_CHECK(n * 24u <= sizeof cap->inject);
     std::memset(cap->inject, 0, sizeof cap->inject);
-    std::memcpy(cap->inject, &h, sizeof h);
-    std::memcpy(cap->inject + sizeof h, &c, sizeof c);
-    cap->injectBytes = h.sizeBytes;
+    std::uint32_t at = 0;
+    for (std::uint32_t i = 0; i < n && at + 24u <= sizeof cap->inject; ++i) {
+      cmd::CommandHeader h{};
+      h.type = static_cast<std::uint16_t>(cmd::CommandType::ApplySnapshot);
+      h.sizeBytes = static_cast<std::uint16_t>(sizeof h + 16u);
+      h.seq = i;
+      std::memcpy(cap->inject + at, &h, sizeof h);
+      std::memcpy(cap->inject + at + sizeof h, &c[i], sizeof c[i]);
+      at += h.sizeBytes;
+    }
+    cap->injectBytes = at;
     cap->injectServed = false;
   }
+  void Raw(const cmd::ApplySnapshot& c) { RawN(&c, 1); }
   std::uint32_t Events() const { return cap->events; }
   const snd::notify::EventRecord& Ev(std::uint32_t i) const { return cap->ev[i]; }
   std::uint32_t ErrorsOf(snd_result r) const {
@@ -1984,4 +2000,348 @@ SND_TEST(IndepOutputProfile, NoAllocationWhileSwitching) {
   }
   SND_CHECK_EQ(alloc.allocations.load(), before);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+}
+
+// ============================================================================================
+// Decisions of the WP-07 review (orchestrator, 2026-12-02): neutral freeze, start state, Select | Neutral.
+// ============================================================================================
+
+namespace {
+
+const P::Candidate kFreezeRows[] = {
+    Row(51, K(SND_DEVICE_KIND_SPEAKERS), 0, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET,
+        SND_OUTPUT_STAGE_TELEVISION, 0.0625f, kQuiet, 0.05f),
+    Row(52, K(SND_DEVICE_KIND_LINE_OUT), 1, SND_SPATIAL_MODE_BINAURAL, SND_LATENCY_POLICY_OFFSET_ONLY,
+        SND_OUTPUT_STAGE_COMPACT_SPEAKER, -0.125f, kLoud, 0.04f),
+};
+
+// A system with the bank, the test rows, a 3D tone at the side and the DC voice playing.
+struct Scene {
+  explicit Scene(const snd_config& c = Cfg(), bool replay = false) : r(c, nullptr, replay) {
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    r.Load();
+    r.sys->SetOutputProfileRowsForTesting(kFreezeRows, 2);
+    const snd_listener_desc l{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {}, 1.0f, 1};
+    SND_CHECK_EQ(r.sys->SetListener(0, &l), SND_OK);
+    e = r.sys->CreateEmitter();
+    const snd_vec3 p{1.5f, 0, 1}, f{0, 0, 1}, v{};
+    SND_CHECK_EQ(r.sys->SetTransform(e, &p, &f, &v), SND_OK);
+  }
+  void Play() {
+    SND_CHECK(r.sys->Play(HashId("sine3d"), e, nullptr).value != 0u);
+    SND_CHECK(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0u);
+  }
+  Rig r;
+  snd_emitter_handle e{};
+};
+
+bool Bits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+// Decision 1: a freeze never changes one output sample when applied, in each of the three states (bank profile,
+// a non-neutral built-in, neutral: unknown device and mode OFF); later device changes leave the frozen choice
+// (bank id, built-in of the frozen kind, neutral) in place.
+SND_TEST(IndepOutputProfile, FreezeChangesNoSampleAndSurvivesDeviceChanges) {
+  struct Start {
+    const char* what;
+    std::uint32_t mode, kind, transport;
+  };
+  const Start starts[] = {
+      {"bank row 51 (speakers)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_SPEAKERS, 3},
+      {"bank row 52 (binaural line out)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_LINE_OUT, 2},
+      {"built-in headphones (binaural)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_HEADPHONES, 2},
+      {"unknown device", SND_OUTPUT_PROFILE_AUTO, 0, 0},
+      {"mode OFF with headphones", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_HEADPHONES, 2},
+      {"mode OFF with a built-in speaker", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_BUILTIN_SPEAKER, 1},
+  };
+  for (const Start& st : starts) {
+    Scene a, b;  // b gets the freeze, a does not
+    for (Scene* s : {&a, &b}) {
+      SND_CHECK_EQ(s->r.sys->SetOutputProfileMode(st.mode), SND_OK);
+      SND_CHECK_EQ(s->r.Dev(st.kind, st.transport, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+      s->Play();
+      s->r.Steps(80);  // every transition done
+      s->r.all.clear();
+    }
+    const snd_output_profile_state before = b.r.S();
+    SND_CHECK_EQ(b.r.sys->SelectOutputProfile(0, 0), SND_OK);
+    a.r.Steps(60);
+    b.r.Steps(60);
+    if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "%s: the freeze changed the output", st.what);
+    const snd_output_profile_state frozen = b.r.S();
+    SND_CHECK_EQ(frozen.mode, SND_OUTPUT_PROFILE_MANUAL);
+    SND_CHECK_EQ(frozen.stage, before.stage);
+    SND_CHECK_EQ(frozen.spatial_effective, before.spatial_effective);
+    SND_CHECK_EQ(frozen.snapshot, before.snapshot);
+    SND_CHECK_EQ(frozen.latency_policy, before.latency_policy);
+    SND_CHECK_EQ(frozen.latency_offset_seconds, before.latency_offset_seconds);
+    SND_CHECK_EQ(frozen.profile, before.profile);
+    // Later device changes: the frozen choice stays.
+    const bool neutral = before.source == SND_OUTPUT_PROFILE_SOURCE_NONE ||
+                         (before.source == SND_OUTPUT_PROFILE_SOURCE_BUILTIN && before.device_kind == 0u);
+    const std::uint32_t later[] = {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI,
+                                   SND_DEVICE_KIND_SPEAKERS, 0};
+    for (std::uint32_t k : later) {
+      SND_CHECK_EQ(b.r.Dev(k, 6, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+      b.r.Steps(2);
+      const snd_output_profile_state s = b.r.S();
+      SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
+      if (before.source == SND_OUTPUT_PROFILE_SOURCE_BANK) {
+        SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+        SND_CHECK_EQ(s.profile, before.profile);
+        SND_CHECK_EQ(s.stage, before.stage);
+        SND_CHECK_EQ(s.snapshot, before.snapshot);
+      } else if (neutral) {
+        if (s.stage != SND_OUTPUT_STAGE_OFF || s.spatial_requested != SND_SPATIAL_MODE_PAN || s.snapshot != 0u ||
+            s.latency_policy != SND_LATENCY_POLICY_DEVICE || s.source != SND_OUTPUT_PROFILE_SOURCE_BUILTIN ||
+            (s.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK) != 0u) {
+          SND_CHECK_MSG(false, "%s, then kind %u: not neutral (stage %u spatial %u snap %u src %u)", st.what, k, s.stage,
+                        s.spatial_requested, s.snapshot, s.source);
+        }
+        SND_CHECK_EQ(s.device_kind, k);
+      } else {
+        SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+        SND_CHECK_EQ(s.device_kind, before.device_kind);
+        SND_CHECK_EQ(s.stage, before.stage);
+        SND_CHECK_EQ(s.spatial_requested, before.spatial_requested);
+      }
+    }
+    // AUTO releases the freeze: the device is followed again.
+    SND_CHECK_EQ(b.r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+    SND_CHECK_EQ(b.r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+    b.r.Step();
+    SND_CHECK_EQ(b.r.S().stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    b.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+    a.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+  }
+}
+
+// commands.hpp kOutputModeFlagNeutral: Select | Neutral is accepted only with kind = profile = 0 (any mode word
+// MANUAL / AUTO / OFF keeps the choice); with a kind, a profile, without Select or with Freeze it is dropped with a
+// warning and changes nothing.
+SND_TEST(IndepOutputProfile, NeutralFlagOnlyWithoutKindAndProfile) {
+  Rig r(Cfg(), nullptr, true);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+  r.Steps(60);
+  r.errors.clear();
+  const snd_output_profile_state before = r.S();
+  const std::uint32_t sn = cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral;
+  struct Bad {
+    cmd::ApplySnapshot c;
+    const char* what;
+  };
+  const Bad bad[] = {
+      {{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, SND_DEVICE_KIND_HDMI, sn)}, "with a kind"},
+      {{77, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, sn)}, "with a profile"},
+      {{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, cmd::kOutputModeFlagNeutral)}, "without Select"},
+      {{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, sn | cmd::kOutputModeFlagFreeze)}, "with Freeze"},
+      {{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, sn | 16u)}, "with flag 16"},
+      {{0, 0.5f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, sn)}, "with a weight"},
+  };
+  for (const Bad& x : bad) {
+    const std::size_t errs = r.errors.size();
+    r.Raw(x.c);
+    r.Step();
+    r.sys->Update();
+    if (!SameState(r.S(), before)) SND_CHECK_MSG(false, "state changed: Select | Neutral %s", x.what);
+    if (r.errors.size() <= errs) SND_CHECK_MSG(false, "no warning: Select | Neutral %s", x.what);
+  }
+  // Accepted in MANUAL: neutral whatever the device.
+  r.Raw(cmd::ApplySnapshot{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, sn)});
+  r.Step();
+  snd_output_profile_state s = r.S();
+  SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(s.spatial_requested, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK, 0u);
+  SND_CHECK_EQ(r.sys->GetBinauralInfo().requested, 0u);
+  SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.S().stage, SND_OUTPUT_STAGE_OFF);
+  // Accepted with mode AUTO: the choice is kept, unused until MANUAL.
+  r.Raw(cmd::ApplySnapshot{0, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_AUTO, 0, sn)});
+  r.Step();
+  SND_CHECK_EQ(r.S().mode, SND_OUTPUT_PROFILE_AUTO);
+  SND_CHECK_EQ(r.S().stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_MANUAL), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.S().stage, SND_OUTPUT_STAGE_OFF);
+  // A public manual choice replaces it.
+  SND_CHECK_EQ(r.sys->SelectOutputProfile(SND_DEVICE_KIND_HEADPHONES, 0), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.S().spatial_effective, SND_SPATIAL_MODE_BINAURAL);
+}
+
+namespace {
+
+// The start-state commands a replay writes from LiveOutputInputs (S13): device, mode word with Snap, offset.
+void FeedStartState(Rig& r, const snd::core::LiveOutputInputs& in) {
+  const std::uint32_t d = in.device;
+  const cmd::ApplySnapshot c[3] = {
+      cmd::ApplySnapshot{d & 0xFFu, 0.0f, 0.0f, cmd::OutputDeviceReserved((d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24)},
+      cmd::ApplySnapshot{in.manualProfile, 0.0f, 0.0f, in.modeWord | (cmd::kOutputModeFlagSnap << 24)},
+      cmd::LatencyOffsetCommand(in.playerOffsetSeconds),
+  };
+  r.RawN(c, 3);
+}
+
+snd_output_profile_state Comparable(snd_output_profile_state s) {
+  s.change_count = 0;
+  s.transition_seconds = 0.0f;
+  s.flags &= ~static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+  return s;
+}
+
+}  // namespace
+
+// Decision 2: modeWord carries Select whenever a manual choice exists (kind, profile or neutral), in any mode; with
+// none it is exactly OutputModeReserved(configMode, 0, 0). Feeding LiveOutputInputs() into a fresh system as
+// start-state commands reproduces the state, what later mode / device changes do with it, and the audio.
+SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
+  struct Setup {
+    const char* what;
+    std::uint32_t configMode;
+    void (*run)(Rig&);
+    bool hasChoice;
+  };
+  const Setup setups[] = {
+      {"AUTO, no choice", SND_OUTPUT_PROFILE_AUTO, [](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_HDMI, 6, 2, 2); }, false},
+      {"config MANUAL, no choice", SND_OUTPUT_PROFILE_MANUAL,
+       [](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, 2, 2); }, false},
+      {"config OFF, no choice", SND_OUTPUT_PROFILE_OFF, [](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, 2, 2); },
+       false},
+      {"MANUAL by kind", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, 2, 2);
+         (void)r.sys->SelectOutputProfile(SND_DEVICE_KIND_HEADPHONES, 0);
+       },
+       true},
+      {"MANUAL by id", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_HDMI, 6, 2, 2);
+         (void)r.sys->SelectOutputProfile(0, 52);
+       },
+       true},
+      {"MANUAL by an id not loaded", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, 2, 2);
+         (void)r.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 99);
+       },
+       true},
+      {"frozen bank row", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, 2, 2);
+         r.Steps(2);
+         (void)r.sys->SelectOutputProfile(0, 0);
+         r.Step();
+         (void)r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, 2, 2);
+       },
+       true},
+      {"frozen built-in", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, 2, 2);
+         r.Steps(2);
+         (void)r.sys->SelectOutputProfile(0, 0);
+         r.Step();
+         (void)r.Dev(SND_DEVICE_KIND_HDMI, 6, 2, 2);
+       },
+       true},
+      {"frozen unknown (neutral)", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         r.Step();
+         (void)r.sys->SelectOutputProfile(0, 0);
+         r.Step();
+         (void)r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, 2, 2);
+       },
+       true},
+      {"frozen in OFF (neutral)", SND_OUTPUT_PROFILE_OFF,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, 2, 2);
+         r.Steps(2);
+         (void)r.sys->SelectOutputProfile(0, 0);
+       },
+       true},
+      {"manual kind, then AUTO", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_LINE_OUT, 2, 2, 2);
+         (void)r.sys->SelectOutputProfile(SND_DEVICE_KIND_HDMI, 0);
+         r.Step();
+         (void)r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO);
+       },
+       true},
+      {"manual id, then OFF, offset", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_SURROUND_5, 6);
+         (void)r.sys->SelectOutputProfile(0, 51);
+         (void)r.sys->SetOutputLatencyOffset(-0.3);
+         r.Step();
+         (void)r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF);
+       },
+       true},
+  };
+  for (const Setup& su : setups) {
+    snd_config c = Cfg();
+    c.output_profile_mode = su.configMode;
+    c.output_profile_transition_ms = 60.0f;
+    Scene a(c, false);
+    a.r.cap->readInputs = true;
+    su.run(a.r);
+    a.r.Steps(40);
+    const snd::core::LiveOutputInputs in = a.r.cap->inputs;
+    const std::uint32_t mode = (in.modeWord >> 8) & 0xFFu;
+    const std::uint32_t flags = in.modeWord >> 24;
+    SND_CHECK_EQ(in.modeWord & cmd::kSnapshotVariantMask, cmd::kSnapshotVariantOutputMode);
+    SND_CHECK_EQ(mode, a.r.S().mode);
+    if (su.hasChoice) {
+      SND_CHECK_MSG((flags & cmd::kOutputModeFlagSelect) != 0u, "%s: modeWord 0x%08x without Select", su.what, in.modeWord);
+    } else {
+      SND_CHECK_MSG(in.modeWord == cmd::OutputModeReserved(su.configMode, 0, 0) && in.manualProfile == 0u,
+                    "%s: modeWord 0x%08x", su.what, in.modeWord);
+    }
+    // A fresh system with the recorded config values and the start state.
+    snd_config cb = Cfg();
+    cb.output_profile_mode = in.configMode;
+    cb.max_binaural_voices = in.maxBinauralVoices;
+    cb.binaural_quality = in.binauralQuality;
+    cb.output_profile_transition_ms = in.transitionMs;
+    Scene b(cb, true);
+    FeedStartState(b.r, in);
+    b.r.Step();
+    snd_output_profile_state sa = Comparable(a.r.S()), sb = Comparable(b.r.S());
+    if (!SameState(sa, sb)) {
+      SND_CHECK_MSG(false, "%s: start state differs (mode %u/%u src %u/%u prof %u/%u kind %u/%u stage %u/%u sp %u/%u)", su.what,
+                    sa.mode, sb.mode, sa.source, sb.source, sa.profile, sb.profile, sa.device_kind, sb.device_kind,
+                    sa.stage, sb.stage, sa.spatial_effective, sb.spatial_effective);
+    }
+    SND_CHECK(std::fabs(b.r.S().transition_seconds - c.tuning.short_fade_ms / 1000.0f) <= 1e-6f);
+    // Settle b, then both start the same voices and render the same blocks: identical audio.
+    b.r.Steps(39);
+    a.r.all.clear();
+    b.r.all.clear();
+    a.Play();
+    b.Play();
+    a.r.Steps(30);
+    b.r.Steps(30);
+    if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "%s: audio after the start state differs", su.what);
+    // What the stored choice does later is the same too.
+    auto both = [&](auto f) {
+      f(a.r);
+      f(b.r);
+      a.r.Steps(2);
+      b.r.Steps(2);
+      sa = Comparable(a.r.S());
+      sb = Comparable(b.r.S());
+      if (!SameState(sa, sb)) SND_CHECK_MSG(false, "%s: states differ after a later change", su.what);
+    };
+    both([](Rig& r) { (void)r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_MANUAL); });
+    both([](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, 2, 2); });
+    both([](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_HEADSET, 2, 2, 2); });
+    both([](Rig& r) { (void)r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO); });
+    a.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+    b.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+  }
 }
