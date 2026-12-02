@@ -2345,3 +2345,75 @@ SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
     b.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
   }
 }
+
+// Item 4 of the WP-07 review (ecb8a56): a profile whose snapshot no bank holds is selected and its own transition
+// ends; a bank with the snapshot registered later ramps it in. TRANSITIONING is set from the block the ramp starts
+// until it ends, transition_seconds stays that of the last switch, no event, no change_count step, and the level
+// moves without a step. (Banks that define the same bus id share one bus: indep_core_bank_test N4.)
+SND_TEST(IndepOutputProfile, LateSnapshotRampInSetsTransitioning) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  TestBank voices = ProfileBank();
+  voices.snapshots.clear();
+  r.Load(voices);
+  SND_REQUIRE(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0u);
+  const P::Candidate rows[] = {Row(1, K(SND_DEVICE_KIND_SPEAKERS), 0, SND_SPATIAL_MODE_PAN, 0, 0, 0.0f, kQuiet, 0.2f)};
+  r.sys->SetOutputProfileRowsForTesting(rows, 1);
+  r.Steps(4);
+  const float l0 = r.out[0];
+  SND_REQUIRE(l0 > 0.1f);
+  SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+  r.Steps(60);  // the switch's own transition (0.2 s) is over
+  const snd_output_profile_state before = r.S();
+  SND_CHECK_EQ(before.snapshot, kQuiet);
+  SND_CHECK((before.flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING) != 0u);
+  SND_CHECK_EQ(before.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+  SND_CHECK(std::fabs(r.out[0] - l0) <= 1e-6f);  // nothing to ramp yet
+  const std::uint32_t events = r.Events();
+  // Register a second bank holding Quiet (on the shared bus Sfx).
+  TestBank snap;
+  snap.buses = ProfileBank().buses;
+  snap.snapshots.push_back(TSnapshot{kQuiet, {{0u, 0u, 0u, -12.0f}}});
+  r.fs.AddFile("late", snap.Build(HashId("Late")));
+  const snd_bank_handle h = r.sys->LoadBankAsync("late");
+  r.all.clear();
+  std::vector<std::uint32_t> tr;
+  std::vector<float> level;
+  for (std::uint32_t k = 0; k < 120; ++k) {
+    r.Step();
+    const snd_output_profile_state s = r.S();
+    tr.push_back(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+    level.push_back(r.out[(r.Frames() - 1u) * r.Ch()]);
+    SND_CHECK_EQ(s.change_count, before.change_count);
+    SND_CHECK_EQ(s.transition_seconds, before.transition_seconds);
+  }
+  SND_REQUIRE_EQ(r.sys->GetBankState(h), SND_BANK_STATE_LOADED);
+  SND_CHECK_EQ(r.Events(), events);
+  SND_CHECK_EQ(r.S().flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING, 0u);
+  const float lf = l0 * 0.25118864f;
+  SND_CHECK(std::fabs(level.back() - lf) <= 2e-3f * l0);
+  // Ramp blocks: the first block whose output moved, the first block at the final value.
+  std::size_t start = level.size(), done = level.size();
+  for (std::size_t k = 0; k < r.T(); ++k) {
+    if (std::fabs(r.At(k, 0) - l0) > 1e-6f) {
+      start = k / r.Frames();
+      break;
+    }
+  }
+  for (std::size_t k = 0; k < level.size(); ++k) {
+    if (k > start && std::fabs(level[k] - level.back()) <= 1e-7f) {
+      done = k;
+      break;
+    }
+  }
+  SND_REQUIRE(start < level.size() && done < level.size());
+  snd::test::Note("ramp: blocks %zu..%zu (%zu blocks; 0.2 s = 37.5)", start, done, done - start);
+  SND_CHECK(done - start >= 30u);  // the profile's time, not a short fade
+  for (std::size_t k = 0; k + 1 < start; ++k) SND_CHECK_MSG(tr[k] == 0u, "TRANSITIONING before the ramp, block %zu", k);
+  for (std::size_t k = start; k < done; ++k) SND_CHECK_MSG(tr[k] != 0u, "TRANSITIONING clear during the ramp, block %zu", k);
+  for (std::size_t k = done + 2; k < tr.size(); ++k) SND_CHECK_MSG(tr[k] == 0u, "TRANSITIONING after the ramp, block %zu", k);
+  // Without a step.
+  const float slope = (l0 - lf) / 9600.0f;
+  SND_CHECK_MSG(MaxStep(r, 0) <= 4.0f * slope, "max step %g, slope %g", double(MaxStep(r, 0)), double(slope));
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+}
