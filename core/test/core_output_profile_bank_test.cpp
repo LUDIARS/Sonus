@@ -11,6 +11,7 @@
 //               (the pattern of core_output_profile_test / core_mix_test);
 //   conversion  OPRF latencyOffsetMs / transitionMs are milliseconds, the state reports seconds.
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>

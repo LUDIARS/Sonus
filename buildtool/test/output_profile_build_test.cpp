@@ -4,6 +4,7 @@
 // (bit k of a mask = value k of snd_device_kind / _transport / snd_speaker_layout in snd/types.h),
 // never from the build's output. Banks are read back through the runtime's ParseBank, so every
 // bank checked here is also one the runtime accepts.
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -39,7 +40,7 @@ constexpr std::uint32_t Bit(std::uint32_t v) { return 1u << v; }
 class Parsed {
  public:
   explicit Parsed(const std::vector<std::uint8_t>& bytes) : size_(bytes.size()) {
-    data_ = static_cast<std::uint8_t*>(snd::test::AlignedAlloc(64, bytes.size() + 64));
+    data_ = static_cast<std::uint8_t*>(snd::test::AlignedAlloc64(bytes.size() + 64));
     std::memcpy(data_, bytes.data(), bytes.size());
     bk::ParseOptions o;
     o.platform = bf::kPlatformLinux;
