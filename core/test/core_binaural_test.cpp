@@ -83,6 +83,8 @@ TestBank Bank() {
   }
   b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::ReverbSend),
                             static_cast<unsigned>(bf::CurveCompose::Max), {{0, 0.5f}, {20, 0.5f}}});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::Spread),
+                            static_cast<unsigned>(bf::CurveCompose::Max), {{0, 1.0f}, {50, 1.0f}}});
   auto loop3d = [&](const char* name, std::uint32_t asset, std::uint32_t bus) {
     TEvent e = SimpleEvent(name, asset, bus);
     e.flags = bf::kEvent3D;
@@ -103,6 +105,11 @@ TestBank Bank() {
     e.tracks[0].clips[0].loopCount = 0;
     b.events.push_back(e);
   };
+  TEvent diffuse = SimpleEvent("diffuse3d", 0, 0);  // spread 1 at every distance: no point share
+  diffuse.flags = bf::kEvent3D;
+  diffuse.tracks[0].clips[0].loopCount = 0;
+  diffuse.curves = {1u};
+  b.events.push_back(diffuse);
   loop2d("noise2d", 0);
   loop2d("c6", 3);
   loop2d("sl6", 4);
@@ -669,6 +676,20 @@ SND_TEST(CoreBinaural, PromotionIsClickFree) {
     const float limit = std::max(MaxStep(pan, 2, c, from, to), MaxStep(all, 2, c, from, to));
     SND_CHECK(MaxStep(x, 2, c, from, to) <= 1.1f * limit);
   }
+}
+
+SND_TEST(CoreBinaural, VoiceWithoutPointShareIsNotSelected) {
+  // The dominant seat's point share w b (1 - s) is 0 at spread 1: such a voice runs no kernel, so
+  // it must not take a place; the farther point voice is the member (N = 1).
+  Rig rig(Config());
+  rig.h.sys->SetSpatialModeForTesting(true, 1, 0.0f);
+  const snd_playback_handle diffuse = rig.Play("diffuse3d", rig.Emitter(0.5f, 0, 1));
+  const snd_playback_handle point = rig.Play("noise3d", rig.Emitter(2, 0, 3));
+  rig.h.Steps(6);
+  SND_CHECK_EQ(rig.W(diffuse), 0.0f);
+  SND_CHECK_EQ(rig.W(point), 1.0f);
+  SND_CHECK_EQ(rig.Info().voicesBinaural, 1u);  // the counters agree with the kernels run
+  SND_CHECK_EQ(rig.Info().voicesFull, 1u);
 }
 
 SND_TEST(CoreBinaural, LodLowersTheLimit) {

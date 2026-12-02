@@ -87,14 +87,19 @@ std::uint32_t RoutedChannels(const Impl& im, SlotIndex voiceBus) noexcept {
   return bus == kNoSlot ? im.cfg.outChannels : im.busDefs[bus].channels;
 }
 
-// The seat a voice is rendered binaurally from, if the voice can be: 3D, the seat hears it in 3D,
-// a finite distance (a NaN key would break the ordering), a stereo bus, a source layout the 3D pan
-// knows.
+// The seat's point-source share w b (1 - s): the part of the voice the kernel renders.
+float PointShare(const ListenerContribution& seat) noexcept {
+  return seat.weight * seat.blend * (1.0f - std::clamp(seat.spread, 0.0f, 1.0f));
+}
+
+// The seat a voice is rendered binaurally from, if the voice can be: 3D, the seat hears it with a
+// point share > 0 (blend > 0, spread < 1), a finite distance (a NaN key would break the ordering),
+// a stereo bus, a source layout the 3D pan knows.
 const ListenerContribution* EligibleSeat(const VoiceSpatialMix& mix, std::uint32_t outChannels,
                                          std::uint32_t sourceChannels) noexcept {
   if (mix.count == 0u || outChannels != 2u || !LayoutKnown(sourceChannels)) return nullptr;
   const ListenerContribution* seat = DominantSeat(mix);
-  if (seat == nullptr || !(seat->blend > 0.0f) || !std::isfinite(seat->distance)) return nullptr;
+  if (seat == nullptr || !(PointShare(*seat) > 0.0f) || !std::isfinite(seat->distance)) return nullptr;
   return seat;
 }
 
@@ -149,7 +154,6 @@ bool InitVoicePath(Impl& im) noexcept {
   const std::uint32_t n = im.cfg.realTotal;
   b.voiceStates = AllocateStates(im, n, b.stateBytes);
   b.swap = Allocate<float>(im, n, MemTag::Tables);
-  b.swap0 = Allocate<float>(im, n, MemTag::Tables);
   b.member = Allocate<std::uint8_t>(im, n, MemTag::Tables);
   b.gainPrev = Allocate<float>(im, n, MemTag::Tables);
   b.forceReset = Allocate<std::uint8_t>(im, n, MemTag::Tables);
@@ -157,7 +161,7 @@ bool InitVoicePath(Impl& im) noexcept {
   b.fresh = Allocate<std::uint8_t>(im, n, MemTag::Tables);
   b.itemOf = Allocate<std::uint32_t>(im, n, MemTag::Tables);
   b.keys = Allocate<BinauralPriv::Key>(im, n, MemTag::Tables);
-  if (b.voiceStates == nullptr || b.swap == nullptr || b.swap0 == nullptr || b.member == nullptr ||
+  if (b.voiceStates == nullptr || b.swap == nullptr || b.member == nullptr ||
       b.gainPrev == nullptr || b.forceReset == nullptr || b.lastAssign == nullptr || b.fresh == nullptr ||
       b.itemOf == nullptr || b.keys == nullptr) {
     return false;
@@ -333,7 +337,6 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
     if (b.itemOf[r] == kNoSlot) {
       // Not rendered this block. Frozen: unchanged. Otherwise (paused, not started yet): not a
       // member, the weight runs down unheard.
-      b.swap0[r] = b.swap[r];
       if ((b.fresh[r] & kFrozen) != 0u) continue;
       b.swap[r] = Toward(b.swap[r], 0.0f, step);
       if (b.swap[r] == 0.0f) b.gainPrev[r] = 0.0f;
@@ -342,7 +345,6 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
     const bool snap = jump || (b.fresh[r] & kFresh) != 0u;
     const float t0 = snap ? target : b.swap[r];
     const float t1 = snap ? target : Toward(t0, target, step);
-    b.swap0[r] = t0;
     b.swap[r] = t1;
     if (t0 > 0.0f || t1 > 0.0f) ++binaural;
     if (t1 == 1.0f) ++full;
@@ -368,8 +370,7 @@ void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, 
   const ListenerContribution* seat = EligibleSeat(mix, in.outChannels, vs.channels);
   float g1 = 0.0f;
   if (seat != nullptr) {
-    const float spread = std::clamp(seat->spread, 0.0f, 1.0f);
-    g1 = b.g1 * b.swap[r] * seat->weight * seat->blend * (1.0f - spread);
+    g1 = b.g1 * b.swap[r] * PointShare(*seat);
     if (!(g1 > 0.0f)) g1 = 0.0f;
   }
   const bool init = (in.flags & kItemInitPan) != 0u;
