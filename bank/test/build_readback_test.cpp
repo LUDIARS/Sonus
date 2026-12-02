@@ -81,6 +81,12 @@ void WriteEverything(Project& p) {
         "\"parent\": \"CatP\", \"ignorePause\": true, \"muteOnFocusLoss\": true, \"volumeDb\": -4.5");
   p.Add("parameters/Speed.json", "parameter", "Speed",
         "\"kind\": \"switch\", \"scope\": [\"emitter\"], \"min\": -2, \"max\": 9, \"default\": 3, \"rampRate\": 1.5");
+  // Bank format 2.2 (D-234): every member of an output profile, none at its default.
+  p.Add("outputProfiles/Hp.json", "outputProfile", "Hp",
+        "\"bank\": \"Main\", \"deviceKinds\": [\"headphones\", \"bluetoothHeadphones\"], "
+        "\"transports\": [\"bluetooth\", \"bluetoothLe\"], \"speakerLayouts\": [\"stereo\"], \"snapshot\": \"Snap\", "
+        "\"spatial\": \"binaural\", \"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 40, "
+        "\"stage\": \"compactSpeaker\", \"stageAmount\": 0.5, \"transitionMs\": 300, \"priority\": 7");
   p.Add("snapshots/Snap.json", "snapshot", "Snap",
         "\"bank\": \"Main\", \"values\": [{\"kind\": \"busVolume\", \"bus\": \"Sfx\", \"value\": -9}, "
         "{\"kind\": \"effectParam\", \"bus\": \"Rev\", \"effect\": 0, \"param\": 1, \"value\": 0.5}, "
@@ -223,6 +229,25 @@ SND_TEST(BuildReadback, EveryDocumentedFieldComesBack) {
   expect(Cell<col::PARM_minValue>(v, sp) == -2 && Cell<col::PARM_maxValue>(v, sp) == 9, "parameter.min/max");
   expect(Cell<col::PARM_defaultValue>(v, sp) == 3, "parameter.default");
   expect(Cell<col::PARM_rampRate>(v, sp) == 1.5f, "parameter.rampRate");
+  // Output profile (bank-format.md §6 OPRF; masks: bit k = value k of snd/types.h).
+  const std::uint32_t op = v.FindRow<col::OPRF_id>(HashId("Hp"));
+  expect(op != bf::kNone, "outputProfile present");
+  if (op != bf::kNone) {
+    expect(Cell<col::OPRF_kindMask>(v, op) == ((1u << SND_DEVICE_KIND_HEADPHONES) | (1u << SND_DEVICE_KIND_BLUETOOTH_HEADPHONES)),
+           "outputProfile.deviceKinds");
+    expect(Cell<col::OPRF_transportMask>(v, op) ==
+               ((1u << SND_DEVICE_TRANSPORT_BLUETOOTH) | (1u << SND_DEVICE_TRANSPORT_BLUETOOTH_LE)),
+           "outputProfile.transports");
+    expect(Cell<col::OPRF_layoutMask>(v, op) == (1u << SND_SPEAKER_LAYOUT_STEREO), "outputProfile.speakerLayouts");
+    expect(Cell<col::OPRF_snapshot>(v, op) == HashId("Snap"), "outputProfile.snapshot");
+    expect(Cell<col::OPRF_spatialMode>(v, op) == SND_SPATIAL_MODE_BINAURAL, "outputProfile.spatial");
+    expect(Cell<col::OPRF_latencyPolicy>(v, op) == SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET, "outputProfile.latency");
+    expect(Cell<col::OPRF_latencyOffsetMs>(v, op) == 40.0f, "outputProfile.latencyOffsetMs");
+    expect(Cell<col::OPRF_stagePreset>(v, op) == SND_OUTPUT_STAGE_COMPACT_SPEAKER, "outputProfile.stage");
+    expect(Cell<col::OPRF_stageAmount>(v, op) == 0.5f, "outputProfile.stageAmount");
+    expect(Cell<col::OPRF_transitionMs>(v, op) == 300.0f, "outputProfile.transitionMs");
+    expect(Cell<col::OPRF_priority>(v, op) == 7u, "outputProfile.priority");
+  }
   // Snapshot.
   const std::uint32_t snap = v.FindRow<col::SNAP_id>(HashId("Snap"));
   expect(snap != bf::kNone && Cell<col::SNAP_valueCount>(v, snap) == 3, "snapshot.values");
