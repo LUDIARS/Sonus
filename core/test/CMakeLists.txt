@@ -119,3 +119,8 @@ snd_add_test(indep_g1_stop_test SOURCES indep_g1_stop_test.cpp LINK ${_core_test
 snd_add_test(core_g1_scene_test SOURCES core_g1_scene_test.cpp LINK ${_core_test_link})
 
 target_sources(indep_g1_routing_test PRIVATE indep_g1_wire_test.cpp)
+
+# Device-adaptive audio (WP-06 step 0): render goldens captured from the core sources of 979a121
+# before any binaural / output-profile change; bit-exact in every configuration.
+snd_add_test(core_render_baseline_test SOURCES core_render_baseline_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
