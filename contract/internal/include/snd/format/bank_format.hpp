@@ -28,7 +28,8 @@ namespace snd::bank_format {
 // ---------------------------------------------------------------------------
 inline constexpr std::uint32_t kMagic = Fourcc('S', 'N', 'D', 'B');
 inline constexpr std::uint16_t kFormatMajor = 2;  // incompatible change (2.0: header checksum over [0,128))
-inline constexpr std::uint16_t kFormatMinor = 1;  // additive change (new chunk / column / enum value); 2.1: SYNP 9-16, grain CurveTargets, AddLinear
+inline constexpr std::uint16_t kFormatMinor = 2;  // additive change (new chunk / column / enum value); 2.1: SYNP 9-16, grain CurveTargets, AddLinear
+                                                  // 2.2: OPRF output profiles (D-233)
 inline constexpr std::uint8_t kLittleEndian = 1;
 inline constexpr std::uint8_t kAlignLog2 = 6;  // 64 bytes
 inline constexpr std::uint32_t kAlignment = 1u << kAlignLog2;
@@ -171,7 +172,9 @@ constexpr std::uint32_t ColumnTypeBytes(ColumnType t) noexcept {
   K(STRS, Blob, kChunkStrippable, "string pool, NUL-terminated UTF-8")              \
   K(NAME, Table, kChunkStrippable, "id -> name (and rename aliases, 10.1)")         \
   K(GUID, Table, kChunkDevOnly, "id -> GUID (dev builds, 11.2)")                    \
-  K(ALIS, Table, 0, "rename aliases: old id -> current id (10.1, not strippable)")
+  K(ALIS, Table, 0, "rename aliases: old id -> current id (10.1, not strippable)")    \
+  /* 2.2: appended after ALIS so the existing chunk indices and writer order stay */ \
+  K(OPRF, Table, 0, "output profiles: device kind -> snapshot, spatial mode, latency, output stage (D-233)")
 
 namespace chunk {
 #define SND_BANK_CHUNK_ID(id, kind, flags, doc) \
@@ -440,7 +443,24 @@ inline constexpr ChunkInfo kChunks[] = {
   /* current id (chains folded by the writer); unknown kind values: ignore.    */ \
   COL(ALIS, oldId, 0, U32, 1, 0)        /* snd_hash_id(old name) */              \
   COL(ALIS, id, 1, U32, 1, 0)           /* current runtime id */                 \
-  COL(ALIS, kind, 2, U32, 0, 0)         /* NameKind of the object */
+  COL(ALIS, kind, 2, U32, 0, 0)         /* NameKind of the object */                \
+  /* OPRF (2.2, D-233): one output profile per row, at most 64 rows; masks are   */ \
+  /* bit k = value k of snd_device_kind / _transport / snd_speaker_layout. Mask  */ \
+  /* bits and enum values above the known ones are accepted (read as unknown /   */ \
+  /* INHERIT). Floats are finite and inside the stated ranges.                  */ \
+  COL(OPRF, id, 0, U32, 1, 0)            /* snd_hash_id(name), unique in the chunk */ \
+  COL(OPRF, kindMask, 1, U32, 1, 0)      /* non-zero */                            \
+  COL(OPRF, transportMask, 2, U32, 0, 0) /* 0 = any */                             \
+  COL(OPRF, layoutMask, 3, U32, 0, 0)    /* 0 = any */                             \
+  COL(OPRF, snapshot, 4, U32, 0, 0)      /* snapshot runtime id, 0 = none (an id: no row check) */ \
+  COL(OPRF, spatialMode, 5, U32, 0, 0)   /* SND_SPATIAL_MODE_* */                  \
+  COL(OPRF, latencyPolicy, 6, U32, 0, 0) /* SND_LATENCY_POLICY_* */                \
+  COL(OPRF, latencyOffsetMs, 7, F32, 0, 0) /* [-1000, 1000] */                     \
+  COL(OPRF, stagePreset, 8, U32, 0, 0)   /* SND_OUTPUT_STAGE_* */                  \
+  COL(OPRF, stageAmount, 9, F32, 0, 1)   /* [0, 1] */                              \
+  COL(OPRF, transitionMs, 10, F32, 0, -1) /* < 0 = not authored; <= 10000 */      \
+  COL(OPRF, priority, 11, U32, 0, 0)     /* higher wins among equally specific rows */ \
+  COL(OPRF, flags, 12, U32, 0, 0)        /* reserved: writers write 0, readers ignore */
 
 struct ColumnInfo {
   std::uint32_t chunk;
@@ -535,7 +555,10 @@ enum AssetFlags : std::uint32_t {
 };
 enum class SynthKind : std::uint32_t { Oscillator = 0, Noise = 1, Granular = 2, Patch = 3, Wavetable = 4 };
 enum class Waveform : std::uint32_t { Sine = 0, Saw = 1, Square = 2, Triangle = 3, Pulse = 4 };
-enum class NameKind : std::uint32_t { Event = 0, Bus = 1, Param = 2, Category = 3, Snapshot = 4, State = 5, Alias = 6, Other = 7 };
+enum class NameKind : std::uint32_t {
+  Event = 0, Bus = 1, Param = 2, Category = 3, Snapshot = 4, State = 5, Alias = 6, Other = 7,
+  OutputProfile = 8,  // 2.2 (D-233)
+};
 
 // ---------------------------------------------------------------------------
 // Blob layouts
