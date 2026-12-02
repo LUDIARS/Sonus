@@ -1101,12 +1101,12 @@ double MaxDiffLastBlocks(const Rig& a, const Rig& b, std::size_t blocks) {
 }  // namespace
 
 SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
-  enum Choice { kNone, kKind, kProfile, kNeutral };
+  enum class Choice { kNone, kKind, kProfile, kNeutral };
   pf::Candidate row = Row(0xB1u, SND_DEVICE_KIND_HEADPHONES, kQuiet, 0.05f);
   row.fields.stage = SND_OUTPUT_STAGE_COMPACT_SPEAKER;
   row.fields.spatial = SND_SPATIAL_MODE_PAN;
   for (std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_MANUAL, SND_OUTPUT_PROFILE_OFF}) {
-    for (Choice choice : {kNone, kKind, kProfile, kNeutral}) {
+    for (Choice choice : {Choice::kNone, Choice::kKind, Choice::kProfile, Choice::kNeutral}) {
       Rig a(Config(SND_OUTPUT_PROFILE_AUTO));
       Rig b(Config(mode == SND_OUTPUT_PROFILE_OFF ? SND_OUTPUT_PROFILE_MANUAL : SND_OUTPUT_PROFILE_OFF));
       SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
@@ -1117,9 +1117,9 @@ SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
       }
       SND_REQUIRE_EQ(a.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI)), SND_OK);
       SND_REQUIRE_EQ(a.sys->SetOutputLatencyOffset(0.0625), SND_OK);
-      if (choice == kKind) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
-      if (choice == kProfile) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0xB1u), SND_OK);
-      if (choice == kNeutral) {  // a freeze while mode OFF is active: the neutral manual choice
+      if (choice == Choice::kKind) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
+      if (choice == Choice::kProfile) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0xB1u), SND_OK);
+      if (choice == Choice::kNeutral) {  // a freeze while mode OFF is active: the neutral manual choice
         SND_REQUIRE_EQ(a.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
         a.Step();
         SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0u), SND_OK);
@@ -1127,12 +1127,12 @@ SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
       }
       SND_REQUIRE_EQ(a.sys->SetOutputProfileMode(mode), SND_OK);
       a.Steps(4);
-      if (choice == kNeutral) {
+      if (choice == Choice::kNeutral) {
         SND_CHECK_EQ(a.Inputs().modeWord,
                      cmd::OutputModeReserved(mode, 0u, cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral));
       }
       const snd::core::LiveOutputInputs v = a.Inputs();
-      if (choice == kNone) SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(mode, 0u, 0u));
+      if (choice == Choice::kNone) SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(mode, 0u, 0u));
       RestoreStartState(b, v);
       a.Steps(150);
       b.Steps(150);
@@ -1160,26 +1160,26 @@ SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
 // Review item 2: a freeze keeps what is active (the bank profile by id; a built-in as its kind; else
 // the neutral manual choice) and never changes one output sample at the moment it is applied.
 SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
-  enum Start { kOffSpeaker, kAutoUnknown, kAutoBank, kAutoHdmi, kNeutralOnHeadphones };
+  enum class Start { kOffSpeaker, kAutoUnknown, kAutoBank, kAutoHdmi, kNeutralOnHeadphones };
   pf::Candidate row = Row(0xD1u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.05f);
   row.fields.stage = SND_OUTPUT_STAGE_TELEVISION;
   row.fields.spatial = SND_SPATIAL_MODE_PAN;  // explicit (an INHERIT field follows the device used)
   row.fields.latency = SND_LATENCY_POLICY_DEVICE;
-  for (Start start : {kOffSpeaker, kAutoUnknown, kAutoBank, kAutoHdmi, kNeutralOnHeadphones}) {
-    const std::uint32_t mode = start == kOffSpeaker ? SND_OUTPUT_PROFILE_OFF : SND_OUTPUT_PROFILE_AUTO;
+  for (Start start : {Start::kOffSpeaker, Start::kAutoUnknown, Start::kAutoBank, Start::kAutoHdmi, Start::kNeutralOnHeadphones}) {
+    const std::uint32_t mode = start == Start::kOffSpeaker ? SND_OUTPUT_PROFILE_OFF : SND_OUTPUT_PROFILE_AUTO;
     Rig a(Config(mode)), b(Config(mode));
     SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
     for (Rig* r : {&a, &b}) {
       SND_REQUIRE_EQ(r->sys->GetBankState(r->Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
       r->sys->SetOutputProfileRowsForTesting(&row, 1u);
       SND_REQUIRE(r->sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
-      const std::uint32_t kind = start == kOffSpeaker   ? SND_DEVICE_KIND_BUILTIN_SPEAKER
-                                 : start == kAutoUnknown ? SND_DEVICE_KIND_UNKNOWN
-                                 : start == kAutoBank    ? SND_DEVICE_KIND_SPEAKERS
-                                 : start == kAutoHdmi    ? SND_DEVICE_KIND_HDMI
+      const std::uint32_t kind = start == Start::kOffSpeaker   ? SND_DEVICE_KIND_BUILTIN_SPEAKER
+                                 : start == Start::kAutoUnknown ? SND_DEVICE_KIND_UNKNOWN
+                                 : start == Start::kAutoBank    ? SND_DEVICE_KIND_SPEAKERS
+                                 : start == Start::kAutoHdmi    ? SND_DEVICE_KIND_HDMI
                                                          : SND_DEVICE_KIND_UNKNOWN;
       SND_REQUIRE_EQ(r->sys->SetOutputDevice(Dev(kind)), SND_OK);
-      if (start == kNeutralOnHeadphones) {  // frozen neutral first, then headphones arrive
+      if (start == Start::kNeutralOnHeadphones) {  // frozen neutral first, then headphones arrive
         r->Step();
         SND_REQUIRE_EQ(r->sys->SelectOutputProfile(0u, 0u), SND_OK);
         r->Step();
@@ -1198,8 +1198,8 @@ SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
     snd_output_profile_state after = a.State();
     SND_CHECK_EQ(after.mode, SND_OUTPUT_PROFILE_MANUAL);
     // Source: unchanged, except a freeze in mode OFF (NONE) becomes the neutral manual choice (BUILTIN).
-    SND_CHECK_EQ(after.source, start == kOffSpeaker ? SND_OUTPUT_PROFILE_SOURCE_BUILTIN : before.source);
-    SND_CHECK_EQ(after.change_count, start == kOffSpeaker ? changes + 1u : changes);
+    SND_CHECK_EQ(after.source, start == Start::kOffSpeaker ? SND_OUTPUT_PROFILE_SOURCE_BUILTIN : before.source);
+    SND_CHECK_EQ(after.change_count, start == Start::kOffSpeaker ? changes + 1u : changes);
     SND_CHECK(after.profile == before.profile && after.snapshot == before.snapshot &&
               after.spatial_effective == before.spatial_effective && after.stage == before.stage &&
               after.latency_policy == before.latency_policy && after.device_kind == before.device_kind);
@@ -1213,7 +1213,7 @@ SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
                     "start %d, device %u: profile %u/%u stage %u/%u spatial %u/%u", static_cast<int>(start), kind,
                     after.profile, before.profile, after.stage, before.stage, after.spatial_effective,
                     before.spatial_effective);
-      if (start != kAutoHdmi) SND_CHECK_EQ(after.device_kind, kind);  // the kept kind (HDMI) reports HDMI
+      if (start != Start::kAutoHdmi) SND_CHECK_EQ(after.device_kind, kind);  // the kept kind (HDMI) reports HDMI
     }
     // A select by kind replaces it.
     SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
