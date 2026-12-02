@@ -109,7 +109,9 @@ void BinauralDesignInit(BinauralDesign* d, std::uint32_t sampleRate, std::uint32
 void ComputeBinauralParams(const BinauralDesign& d, const BinauralDirection& dir, BinauralParams* out) noexcept;
 // Ring length of BinauralDesignInit (power of two).
 std::uint32_t BinauralRingFrames(std::uint32_t sampleRate) noexcept;
-// --- State (caller memory, 64-byte aligned; the same pointer for Reset / Process / CurrentParams) ---
+// --- State: caller memory, 64-byte aligned. The state holds no pointers (offsets from its own start only),
+// so between calls it may be moved with memcpy to another 64-byte aligned block of the same size; the
+// pointer passed to BinauralProcess / BinauralCurrentParams must be where the state currently lives. ---
 std::size_t BinauralStateBytes(std::uint32_t sampleRate) noexcept;  // multiple of 64
 // Zeroes the state and sets the current params to p (no ramp). Writes every byte of
 // [state, state + bytes) (the memory may be dirty). With bytes < BinauralStateBytes the state is
