@@ -1253,3 +1253,46 @@ SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
   SND_CHECK_EQ(r.State().spatial_effective, SND_SPATIAL_MODE_PAN);
   SND_CHECK_EQ(r.Inputs().modeWord, cmd::OutputModeReserved(1u, 0u, S | N));
 }
+
+// Review item 4: the profile's snapshot ramps in when its bank registers after the switch's own
+// transition ended; the state reports TRANSITIONING until that ramp ends (transition_seconds stays the
+// last switch's, no event, no change count).
+SND_TEST(CoreOutputProfile, LateSnapshotRampIsReported) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  pf::Candidate row = Row(0xE1u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.05f);  // F = 2400
+  r.sys->SetOutputProfileRowsForTesting(&row, 1u);
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  r.Steps(20);
+  snd_output_profile_state s = r.State();
+  SND_REQUIRE((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u);
+  SND_REQUIRE(s.flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+  const std::uint32_t changes = s.change_count;
+  const std::size_t events = r.ProfileEvents().size();
+  r.fs.AddFile("dc", DcBank().Build(HashId("dc")));
+  const snd_bank_handle bank = r.sys->LoadBankAsync("dc");
+  std::size_t registered = 0;
+  for (int i = 0; i < 64 && registered == 0; ++i) {
+    const std::size_t start = r.Frames();
+    r.Step();
+    if ((r.State().flags & SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING) == 0u) registered = start;
+  }
+  SND_REQUIRE(registered != 0u);
+  SND_CHECK_EQ(r.sys->GetBankState(bank), SND_BANK_STATE_LOADED);
+  s = r.State();
+  SND_CHECK(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+  SND_CHECK_EQ(s.transition_seconds, 0.05f);
+  SND_CHECK_EQ(s.change_count, changes);
+  std::size_t cleared = 0;
+  for (int i = 0; i < 40 && cleared == 0; ++i) {
+    const std::size_t start = r.Frames();
+    r.Step();
+    if ((r.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u) cleared = start;
+  }
+  // Cleared at the first block start at or after the ramp's end (registration block + F).
+  SND_CHECK(cleared >= registered + 2400u && cleared < registered + 2400u + kN);
+  SND_CHECK_EQ(r.State().change_count, changes);
+  SND_CHECK_EQ(r.ProfileEvents().size(), events);
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  r.Step();
+}
