@@ -1952,6 +1952,70 @@
       ]
     },
     {
+      "file": "platform/test/indep_device_kind_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "tests/mocks/include",
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/test/indep_device_name_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "tests/mocks/include",
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/test/indep_device_info_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "tests/mocks/include",
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS",
+        "SND_PLATFORM_HAVE_ALSA=1"
+      ],
+      "platforms": [
+        "linux"
+      ]
+    },
+    {
       "file": "api/compose/device_info.cpp",
       "standard": "c++20",
       "includes": [

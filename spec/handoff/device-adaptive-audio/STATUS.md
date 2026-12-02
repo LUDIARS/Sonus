@@ -158,4 +158,6 @@ Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS
 
 #17: https://github.com/LUDIARS/Sonus/pull/17
 
+CI: main の 979a121 から Opus を使う構成が Configure で止まっていた（checkout がサブモジュールを取得していなかった）。この PR に 1 行の修正を入れた。
+
 `spec/handoff/device-adaptive-audio/` は作業用の文書なので、取り込む前に消すか残すかをオーナーが決める（12）。

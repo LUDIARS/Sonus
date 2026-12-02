@@ -98,3 +98,14 @@ if(SND_PLATFORM_ALSA_ENABLED)
 endif()
 snd_add_test(platform_indep_driver_fix_test SOURCES indep_driver_fix_test.cpp LINK sonus_platform)
 snd_add_test(platform_indep_driver_resume_test SOURCES indep_driver_resume_test.cpp LINK sonus_platform)
+
+# --- Independent tests of the device tables, the name sanitiser and the info accessor (D-221..D-226) ---
+snd_add_test(platform_indep_device_kind_test SOURCES indep_device_kind_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_device_kind_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+snd_add_test(platform_indep_device_name_test SOURCES indep_device_name_test.cpp LINK sonus_platform)
+# The ALSA part (private null / file PCMs) is compiled only with the ALSA backend.
+snd_add_test(platform_indep_device_info_test SOURCES indep_device_info_test.cpp LINK sonus_platform)
+set_tests_properties(platform_indep_device_info_test PROPERTIES TIMEOUT 180)
+if(SND_PLATFORM_ALSA_ENABLED)
+  target_compile_definitions(platform_indep_device_info_test PRIVATE SND_PLATFORM_HAVE_ALSA=1)
+endif()
