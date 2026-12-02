@@ -3,11 +3,24 @@
 // (output_chain.cpp) after the binaural virtualiser and before AnalysisMixOutput.
 //
 // One standard ParamEq and one Compressor for the render channels, no limiter (no look-ahead: zero
-// added latency). The memory is taken at create for every system (also mode OFF): a mode change or
-// the tool's device preview can switch the stage on in any running game (FINAL §1.6).
+// added latency).
+//
+// The presets narrow the dynamics and reduce the low end; they do not raise the level (compressor
+// makeup 0 dB). The stage runs after the game's own master limiter and has no look-ahead, so a makeup
+// gain would reach an onset after quiet in full before the attack pulls the gain down and would
+// create an over (0.99 in gave a 1.45 peak with +4 dB). A louder small-speaker sound is for the game
+// to author, through a bank profile (snapshot) ahead of its own limiter.
+// What remains is the EQ's own transient on a hard onset, before the compressor's attack acts
+// (measured, core_output_stage_test PresetsNeverRaiseTheLevel): +1.83 % with TELEVISION at amount 1
+// (1 kHz at 0.99 from phase 0: 0.9901 -> 1.0082) and +1.68 % with COMPACT_SPEAKER at amount 1 (60 Hz
+// at 0.1 starting at its peak). No ceiling is applied (owner decision).
+//
+// The memory is taken at create for every system (also mode OFF): a mode change or the tool's device
+// preview can switch the stage on in any running game (FINAL §1.6).
 //
 // Mixing: out = dry + a (wet - dry), a = the amount ramp (0..1) evaluated per sample. A preset change
-// while a > 0 goes through 0 (half the transition down, parameters + EffectReset, half up); an
+// while a > 0 goes through 0: down over F/2, parameters + EffectReset at the very frame where a
+// reaches 0 (the block is processed in two parts), up over the rest, so it ends at now + F; an
 // activation from 0 resets the effects first. With a = 0 at both ends of a block and no ramp pending
 // the stage returns before touching any buffer: the output is bit-identical and costs nothing.
 // It is never bypassed by LOD.
@@ -44,8 +57,8 @@ struct OutputStagePriv {
   std::uint32_t pending = 0;                    // 1: ramping to 0 to change the preset
   std::uint32_t pendingPreset = SND_OUTPUT_STAGE_OFF;
   float pendingAmount = 0.0f;
-  std::uint32_t pendingFrames = 0;  // length of the ramp up after the change
-  std::uint64_t processedBlocks = 0;  // blocks the stage ran (tests / notes)
+  ClockSample pendingEnd = 0;       // the change's end: now + F at OutputStageSetTarget
+  std::uint64_t processedRanges = 0;  // block parts the stage read or wrote (tests: 0 while off)
 };
 
 // Create: SND_ERR_OUT_OF_BUDGET when the allocation fails.

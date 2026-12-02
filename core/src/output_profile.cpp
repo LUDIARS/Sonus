@@ -179,7 +179,12 @@ void Refresh(Impl& im, double offset) noexcept {
   const std::uint32_t slot = SnapSlotOf(im, f.snapshot);
   if (slot != p.snapSlot) {
     float seconds = 0.0f;
-    RampSnapshot(im, slot, TransitionFrames(im, f, slot, &seconds));
+    const std::uint32_t frames = TransitionFrames(im, f, slot, &seconds);
+    RampSnapshot(im, slot, frames);
+    if (slot != kNoSnap) {  // the snapshot ramps in (its bank registered late): report the ramp
+      p.flags |= SND_OUTPUT_PROFILE_FLAG_TRANSITIONING;
+      if (im.clock + frames > p.transitionEnd) p.transitionEnd = im.clock + frames;
+    }
   }
   if (f.snapshot != 0u && slot == kNoSnap) {
     p.flags |= SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING;
@@ -287,26 +292,33 @@ void ApplyOutputProfileVariant(Impl& im, const cmd::ApplySnapshot& c) noexcept {
       const std::uint32_t mode = b1, kind = b2, flags = b3;
       const bool select = (flags & cmd::kOutputModeFlagSelect) != 0u;
       const bool freeze = (flags & cmd::kOutputModeFlagFreeze) != 0u;
-      const std::uint32_t known = cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagFreeze | cmd::kOutputModeFlagSnap;
+      const bool neutral = (flags & cmd::kOutputModeFlagNeutral) != 0u;
+      const std::uint32_t known = cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagFreeze | cmd::kOutputModeFlagSnap |
+                                  cmd::kOutputModeFlagNeutral;
       if (mode > SND_OUTPUT_PROFILE_OFF || kind >= profile::kMaskBits || (flags & ~known) != 0u ||
           std::bit_cast<std::uint32_t>(c.weight) != 0u || std::bit_cast<std::uint32_t>(c.timeSeconds) != 0u ||
-          (!select && (kind != 0u || c.snapshot != 0u || freeze)) ||
-          (freeze && (kind != 0u || c.snapshot != 0u))) {
+          (!select && (kind != 0u || c.snapshot != 0u || freeze || neutral)) ||
+          ((freeze || neutral) && (kind != 0u || c.snapshot != 0u)) || (freeze && neutral)) {
         Dropped(im, c);
         return;
       }
       p.request.mode = mode;
-      if (freeze) {  // keep the profile active when applied
+      if (freeze) {  // keep what is active when applied: never a change of sound at that moment
+        p.request.manualKind = 0u;
+        p.request.manualProfile = 0u;
+        p.request.neutral = false;
         if (p.active.source == SND_OUTPUT_PROFILE_SOURCE_BANK) {
-          p.request.manualKind = 0u;
-          p.request.manualProfile = p.active.profile;
+          p.request.manualProfile = p.active.profile;          // the bank profile, by id
+        } else if (p.active.source == SND_OUTPUT_PROFILE_SOURCE_BUILTIN && p.active.used.kind != 0u &&
+                   p.activeNeutral == 0u) {
+          p.request.manualKind = p.active.used.kind;           // the built-in of that kind
         } else {
-          p.request.manualKind = p.active.used.kind;
-          p.request.manualProfile = 0u;
+          p.request.neutral = true;                            // no kind known, or mode OFF: neutral
         }
       } else if (select) {
         p.request.manualKind = kind;
         p.request.manualProfile = c.snapshot;
+        p.request.neutral = neutral;
       }
       if ((flags & cmd::kOutputModeFlagSnap) != 0u) p.snapOnce = 1u;
       p.dirty = 1u;
@@ -338,6 +350,9 @@ void UpdateOutputProfile(Impl& im) noexcept {
   if (p.dirty != 0u) {
     p.dirty = 0u;
     const profile::Resolved r = SelectNow(im);
+    // The selection came from the neutral manual choice (a later freeze keeps neutral, not the kind).
+    p.activeNeutral = p.request.mode == SND_OUTPUT_PROFILE_MANUAL && p.request.neutral &&
+                              (r.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u ? 1u : 0u;
     const double offset = EffectiveOffset(r, p.playerOffsetSeconds);
     if (!SameResolved(r, p.active)) {
       Switch(im, r, offset);
@@ -399,8 +414,12 @@ void System::LiveOutputInputs(::snd::core::LiveOutputInputs* out) const noexcept
   v.maxBinauralVoices = im.config.max_binaural_voices;
   v.binauralQuality = im.config.binaural_quality;
   v.transitionMs = im.config.output_profile_transition_ms;
-  const bool manual = p.request.mode == SND_OUTPUT_PROFILE_MANUAL;
-  v.modeWord = cmd::OutputModeReserved(p.request.mode, p.request.manualKind, manual ? cmd::kOutputModeFlagSelect : 0u);
+  // Select whenever a manual choice exists (also a choice kept while the mode is AUTO / OFF): the
+  // applier takes a kind or a profile only with Select. No choice: OutputModeReserved(mode, 0, 0).
+  const bool choice = p.request.manualKind != 0u || p.request.manualProfile != 0u || p.request.neutral;
+  const std::uint32_t flags =
+      choice ? cmd::kOutputModeFlagSelect | (p.request.neutral ? cmd::kOutputModeFlagNeutral : 0u) : 0u;
+  v.modeWord = cmd::OutputModeReserved(p.request.mode, p.request.manualKind, flags);
   v.manualProfile = p.request.manualProfile;
   v.device = cmd::PackOutputDevice(p.device.kind, p.device.transport, p.device.layout, p.device.channels);
   v.playerOffsetSeconds = p.playerOffsetSeconds;

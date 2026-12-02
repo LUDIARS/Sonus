@@ -126,6 +126,9 @@ Resolved Selector::Finish(const Caps& caps) const noexcept {
   if (request_.mode == SND_OUTPUT_PROFILE_OFF && !request_.live) {
     r.source = SND_OUTPUT_PROFILE_SOURCE_NONE;
     r.fields = NeutralFields();
+  } else if (request_.mode == SND_OUTPUT_PROFILE_MANUAL && request_.neutral && !request_.live) {
+    r.source = SND_OUTPUT_PROFILE_SOURCE_BUILTIN;  // the neutral manual choice (a frozen neutral)
+    r.fields = NeutralFields();
   } else {
     const Candidate* winner = nullptr;
     if (wanted_ != 0u) {

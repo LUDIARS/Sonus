@@ -12,15 +12,16 @@ namespace {
 constexpr std::uint32_t kEqParams = 16;    // snd.fx.parameq: 4 bands x (Type, FreqHz, Q, GainDb)
 constexpr std::uint32_t kCompParams = 8;   // snd.fx.compressor: ThresholdDb .. UseSidechain
 
+// Makeup gain is 0 dB in both presets: the stage never raises the level (output_stage.hpp).
 // Initial values, to be tuned by listening on real devices (UNVERIFIED(sound quality of the presets):
 // not listened to on a phone, a laptop or a television). Parameter indices: snd/dsp/effects.hpp.
 // ParamEq band types: 0 off, 2 low shelf, 5 high-pass (12 dB / octave).
 constexpr float kCompactEq[kEqParams] = {5.0f, 150.0f, 0.707f, 0.0f,  2.0f, 300.0f,  0.707f, -3.0f,
                                          0.0f, 2000.0f, 0.707f, 0.0f, 0.0f, 8000.0f, 0.707f, 0.0f};
-constexpr float kCompactComp[kCompParams] = {-24.0f, 3.0f, 5.0f, 150.0f, 6.0f, 4.0f, 0.0f, 0.0f};
+constexpr float kCompactComp[kCompParams] = {-24.0f, 3.0f, 5.0f, 150.0f, 6.0f, 0.0f, 0.0f, 0.0f};
 constexpr float kTelevisionEq[kEqParams] = {5.0f, 60.0f,  0.707f, 0.0f,  2.0f, 200.0f,  0.707f, -2.0f,
                                             0.0f, 2000.0f, 0.707f, 0.0f, 0.0f, 8000.0f, 0.707f, 0.0f};
-constexpr float kTelevisionComp[kCompParams] = {-20.0f, 2.0f, 10.0f, 200.0f, 6.0f, 2.0f, 0.0f, 0.0f};
+constexpr float kTelevisionComp[kCompParams] = {-20.0f, 2.0f, 10.0f, 200.0f, 6.0f, 0.0f, 0.0f, 0.0f};
 
 std::size_t Align64(std::size_t n) noexcept { return (n + 63u) & ~std::size_t{63}; }
 
@@ -121,54 +122,76 @@ void OutputStageSetTarget(Impl& im, std::uint32_t stage, float amount, std::uint
   st.pending = 1u;
   st.pendingPreset = stage;
   st.pendingAmount = target;
-  st.pendingFrames = frames - down;
+  st.pendingEnd = now + frames;
 }
+
+namespace {
+
+// Frames [from, to) of the block starting at c0: wet = comp(eq(dry)), out = dry + a (wet - dry).
+void RunRange(OutputStagePriv& st, float* out, ClockSample c0, std::uint32_t from, std::uint32_t to) noexcept {
+  if (to <= from) return;
+  const TimedRamp r = st.amount;
+  if (RampValue(r, c0 + from) == 0.0f && RampValue(r, c0 + to) == 0.0f) return;  // linear: 0 throughout
+  ++st.processedRanges;
+  const std::uint32_t n = st.frames, len = to - from, ch = st.channels;
+  const float* in[kMaxChannels];
+  float* wet[kMaxChannels];
+  for (std::uint32_t c = 0; c < ch; ++c) {
+    float* w = st.wet + std::size_t{c} * n + from;
+    std::memcpy(w, out + std::size_t{c} * n + from, sizeof(float) * len);
+    in[c] = w;
+    wet[c] = w;
+  }
+  const ParamBlock eqBlock{st.eqParams, st.eqParams, kEqParams, 0u, nullptr};
+  const ParamBlock compBlock{st.compParams, st.compParams, kCompParams, 0u, nullptr};
+  dsp::EffectProcess(st.eq, in, wet, ch, len, &eqBlock);
+  dsp::EffectProcess(st.comp, in, wet, ch, len, &compBlock);
+  const bool steady = r.durationSamples == 0u || c0 + from >= r.startClock + r.durationSamples;
+  for (std::uint32_t c = 0; c < ch; ++c) {
+    float* y = out + std::size_t{c} * n + from;
+    const float* w = wet[c];
+    if (steady && r.to == 1.0f) {
+      std::memcpy(y, w, sizeof(float) * len);
+    } else if (steady) {
+      for (std::uint32_t f = 0; f < len; ++f) y[f] += r.to * (w[f] - y[f]);
+    } else {
+      for (std::uint32_t f = 0; f < len; ++f) {
+        const float a = RampValue(r, c0 + from + f);
+        y[f] += a * (w[f] - y[f]);
+      }
+    }
+  }
+}
+
+// The pending preset change at clock t (a = 0 there): new parameters, fresh state, up to pendingEnd.
+void Swap(OutputStagePriv& st, ClockSample t) noexcept {
+  LoadPreset(st, st.pendingPreset);
+  const std::uint32_t up = st.pendingEnd > t ? static_cast<std::uint32_t>(st.pendingEnd - t) : 0u;
+  st.amount = TimedRamp{0.0f, st.pendingAmount, t, up, 0u};
+  st.pending = 0u;
+}
+
+}  // namespace
 
 void OutputStageProcess(Impl& im) noexcept {
   OutputStagePriv& st = im.outStage;
   if (st.memory == nullptr) return;
   const ClockSample c0 = im.clock;
   const std::uint32_t n = st.frames;
-  float a0 = RampValue(st.amount, c0);
-  if (st.pending != 0u && a0 == 0.0f) {
-    LoadPreset(st, st.pendingPreset);
-    st.amount = TimedRamp{0.0f, st.pendingAmount, c0, st.pendingFrames, 0u};
-    st.pending = 0u;
-    a0 = 0.0f;
-  }
-  const float a1 = RampValue(st.amount, c0 + n);
-  if (a0 == 0.0f && a1 == 0.0f) return;  // off: no buffer is touched (bit-identical, no cost)
-  const std::uint32_t ch = st.channels;
   float* out = im.rd.outBuf;
-  const float* in[kMaxChannels];
-  float* wet[kMaxChannels];
-  for (std::uint32_t c = 0; c < ch; ++c) {
-    float* w = st.wet + std::size_t{c} * n;
-    std::memcpy(w, out + std::size_t{c} * n, sizeof(float) * n);
-    in[c] = w;
-    wet[c] = w;
+  std::uint32_t split = n;  // frame of this block where a pending change happens (n: not in this block)
+  if (st.pending != 0u) {
+    const ClockSample zero = st.amount.startClock + st.amount.durationSamples;  // the down-ramp reaches 0
+    split = zero <= c0 ? 0u : (zero < c0 + n ? static_cast<std::uint32_t>(zero - c0) : n);
   }
-  const ParamBlock eqBlock{st.eqParams, st.eqParams, kEqParams, 0u, nullptr};
-  const ParamBlock compBlock{st.compParams, st.compParams, kCompParams, 0u, nullptr};
-  dsp::EffectProcess(st.eq, in, wet, ch, n, &eqBlock);
-  dsp::EffectProcess(st.comp, in, wet, ch, n, &compBlock);
-  const TimedRamp r = st.amount;
-  const bool steady = r.durationSamples == 0u || c0 >= r.startClock + r.durationSamples;
-  for (std::uint32_t c = 0; c < ch; ++c) {
-    float* y = out + std::size_t{c} * n;
-    const float* w = wet[c];
-    if (steady && r.to == 1.0f) {
-      std::memcpy(y, w, sizeof(float) * n);
-    } else if (steady) {
-      for (std::uint32_t f = 0; f < n; ++f) y[f] += r.to * (w[f] - y[f]);
-    } else {
-      for (std::uint32_t f = 0; f < n; ++f) {
-        const float a = RampValue(r, c0 + f);
-        y[f] += a * (w[f] - y[f]);
-      }
-    }
+  if (split < n) {
+    RunRange(st, out, c0, 0u, split);  // old preset, down to 0
+    Swap(st, c0 + split);
+    RunRange(st, out, c0, split, n);   // new preset from a fresh state
+  } else {
+    // Off (a = 0 at both ends, no change pending): RunRange returns before touching any buffer.
+    RunRange(st, out, c0, 0u, n);
   }
-  ++st.processedBlocks;
 }
 
 }  // namespace snd::core

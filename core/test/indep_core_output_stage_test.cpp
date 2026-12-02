@@ -108,8 +108,8 @@ struct Preset {
   std::uint32_t kind, layout;
   double hpHz, shelfHz, shelfDb, makeupDb, thresholdDb, ratio;
 };
-const Preset kCompact{SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 150, 300, -3, 4, -24, 3};
-const Preset kTv{SND_DEVICE_KIND_HDMI, SND_SPEAKER_LAYOUT_STEREO, 60, 200, -2, 2, -20, 2};
+const Preset kCompact{SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 150, 300, -3, 0, -24, 3};
+const Preset kTv{SND_DEVICE_KIND_HDMI, SND_SPEAKER_LAYOUT_STEREO, 60, 200, -2, 0, -20, 2};
 
 bool SameBits(const std::vector<float>& a, const std::vector<float>& b, std::size_t from, std::size_t* diff) {
   if (a.size() != b.size()) return false;
@@ -209,7 +209,7 @@ SND_TEST(IndepOutputStage, EveryChannelIsProcessed) {
         if (hz == 50.0) {
           SND_CHECK_MSG(g[c] <= -12.0, "%u ch, channel %u: 50 Hz %.2f dB", ch, c, g[c]);
         } else {
-          SND_CHECK_MSG(std::fabs(g[c] - 4.0) <= 0.5, "%u ch, channel %u: 5 kHz %.2f dB", ch, c, g[c]);
+          SND_CHECK_MSG(std::fabs(g[c] - kCompact.makeupDb) <= 0.5, "%u ch, channel %u: 5 kHz %.2f dB", ch, c, g[c]);
         }
       }
       SND_CHECK_MSG(carrying == ch, "%u ch: %u channels carry the tone", ch, carrying);
@@ -233,7 +233,7 @@ SND_TEST(IndepOutputStage, ExtremeSampleRates) {
       if (hz == 50.0) {
         SND_CHECK_MSG(g[0] <= -12.0, "%u Hz render: 50 Hz %.2f dB", rate, g[0]);
       } else {
-        SND_CHECK_MSG(std::fabs(g[0] - 4.0) <= 1.0, "%u Hz render: 1.5 kHz %.2f dB", rate, g[0]);
+        SND_CHECK_MSG(std::fabs(g[0] - kCompact.makeupDb) <= 1.0, "%u Hz render: 1.5 kHz %.2f dB", rate, g[0]);
       }
       for (float x : on.h.all) SND_REQUIRE(std::isfinite(x));
     }

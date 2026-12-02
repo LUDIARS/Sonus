@@ -515,3 +515,27 @@ SND_TEST(OutputProfileSelect, ResolveEqualsSelectorWithShuffledOffers) {
     }
   }
 }
+
+SND_TEST(OutputProfileSelect, NeutralManualChoice) {
+  Request r;
+  r.mode = SND_OUTPUT_PROFILE_MANUAL;
+  r.neutral = true;
+  const Candidate row = Row(0x11u, 0xFFFFFFFFu, 1u, 0u);  // matches every device
+  for (std::uint32_t kind = 0; kind < kKinds; ++kind) {
+    const DeviceInput d{kind, 0u, SND_SPEAKER_LAYOUT_STEREO, 2u};
+    const Resolved x = Resolve(r, d, &row, 1u, kStereoVoice);
+    SND_CHECK_EQ(x.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+    SND_CHECK_EQ(x.profile, 0u);
+    SND_CHECK(SameFields(x.fields, NeutralFields()));
+    SND_CHECK_EQ(x.used.kind, kind);
+  }
+  // Only in MANUAL; a live override still wins.
+  Request a = r;
+  a.mode = SND_OUTPUT_PROFILE_AUTO;
+  SND_CHECK_EQ(Resolve(a, DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0u, 2u, 2u}, nullptr, 0u, kStereoVoice).spatialEffective,
+               SND_SPATIAL_MODE_BINAURAL);
+  Request l = r;
+  l.live = true;
+  l.liveDevice = DeviceInput{SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u, 2u, 2u};
+  SND_CHECK_EQ(Resolve(l, DeviceInput{}, nullptr, 0u, kStereoVoice).fields.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+}
