@@ -546,6 +546,7 @@ snd_result CreateImpl(Impl& im) noexcept {
   }
   for (std::uint32_t r = 0; r < g.realTotal; ++r) rd.lastAssign[r] = 0xFFFFFFFFu;
   if (!InitVoiceFx(im)) return SND_ERR_OUT_OF_BUDGET;
+  if (const snd_result binaural = InitBinaural(im); binaural != SND_OK) return binaural;  // WP-06
   dsp::LoudnessMeterInit(*rd.loudness, g.outChannels, g.sampleRate);
   // Stage 3 (group 4): D-143 layer weights, D-145 action children, D-146 fade-ins, analysis.
   im.dp.layerGain = Arr<float>(im, g.maxVirtual, MemTag::Tables);

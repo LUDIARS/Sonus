@@ -222,6 +222,7 @@ void MixBuses(Impl& im) noexcept {
       Downmix(buf, ch, rd.outBuf, im.cfg.outChannels, frames, 1.0f);
     }
   }
+  RunOutputChain(im);  // binaural virtualiser, output stage (FINAL F11)
   // Output loudness and spectrum ring (4.6; stage 3 group 4: meter 0, analysis.cpp).
   AnalysisMixOutput(im);
 }
