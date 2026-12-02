@@ -2228,6 +2228,56 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "core/src/output_profile_select.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/src",
+        "core/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "bank/include",
+        "io/include",
+        "codec/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/test/core_output_profile_select_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "buildtool/include",
+        "bank/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []
