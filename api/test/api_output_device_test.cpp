@@ -992,3 +992,112 @@ SND_TEST(ApiOutputDevice, ReportSequenceWrap) {
   SND_REQUIRE_EQ(rec.calls.size(), 2u);
   SND_CHECK_EQ(rec.calls[1].kind, SND_DEVICE_KIND_HEADPHONES);
 }
+
+// A report made on the owner thread (inside the device callback) while another reporter holds the
+// slot (preempted mid-copy) must not make snd_update wait: it is kept owner-private and applied
+// by the next update.
+SND_TEST(ApiOutputDevice, OwnerNeverSpinsOnReporter) {
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  Recorder rec;
+  rec.reportInsideOnce = 1;
+  Install(r.sys, &rec);
+  const snd_output_device_report a = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "A");
+  SND_CHECK_EQ(snd_report_output_device(r.sys, &a), SND_OK);
+  snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+  slot.writer.store(1u);  // a reporter thread holds the slot
+  // Watchdog: if the owner spins, the flag is freed after 3 s so the test ends (and fails).
+  std::atomic<bool> stop{false};
+  std::thread dog([&] {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!stop.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    if (!stop.load()) slot.writer.store(0u);
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);  // delivers A; the callback reports "Inside"
+  const auto took = std::chrono::steady_clock::now() - t0;
+  SND_CHECK(took < std::chrono::seconds(1));
+  SND_CHECK_EQ(rec.reportResult, SND_OK);
+  SND_REQUIRE_EQ(rec.calls.size(), 1u);
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);  // the slot is still taken: the owner-private copy
+  stop.store(true);
+  dog.join();
+  SND_REQUIRE_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(std::string(rec.calls[1].name), std::string("Inside"));
+  SND_CHECK_EQ(rec.calls[1].change_count, 2u);
+  slot.writer.store(0u);
+  r.device.EmitEvent(Ev(SND_DEVICE_EVENT_CHANGED));  // forces a refresh: the older slot entry loses
+  SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+  SND_CHECK_EQ(rec.calls.size(), 2u);
+  SND_CHECK_EQ(std::string(Info(r.sys).name), std::string("Inside"));
+}
+
+// The newest ticket wins between the owner-private copy and the shared slot, in both orders.
+SND_TEST(ApiOutputDevice, OwnerPrivateAndSharedTicketOrder) {
+  using Data = snd::compose::HostDeviceReportSlot::Data;
+  // Owner-private older, shared newer.
+  {
+    Rig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+    slot.writer.store(1u);
+    const snd_output_device_report x = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "X");
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &x), SND_OK);  // owner thread: kept private
+    SND_CHECK_EQ(r.sys->hostNewest.ticket, 1u);
+    SND_CHECK_EQ(slot.seq.load(), 0u);
+    slot.writer.store(0u);
+    const snd_output_device_report y = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "Y");
+    std::thread t([&] { SND_CHECK_EQ(snd_report_output_device(r.sys, &y), SND_OK); });
+    t.join();
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(rec.calls[0].name), std::string("Y"));
+  }
+  // Shared older (a reporter that took its ticket before the owner, then finished its write).
+  {
+    Rig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Recorder rec;
+    Install(r.sys, &rec);
+    snd::compose::HostDeviceReportSlot& slot = r.sys->hostReport;
+    const std::uint64_t early = slot.tickets.fetch_add(1u) + 1u;
+    slot.writer.store(1u);
+    const snd_output_device_report x = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "X");
+    SND_CHECK_EQ(snd_report_output_device(r.sys, &x), SND_OK);  // ticket 2, kept private
+    slot.writer.store(0u);
+    snd_output_device_report y = Report(SND_DEVICE_KIND_HDMI, 0x3Fu, "Y");
+    Data d = snd::compose::DeviceReportData(y);
+    d.ticket = early;
+    SND_CHECK(snd::compose::WriteHostReport(slot, d));
+    r.sys->deviceEvents.infoDirty.fetch_add(1u);
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_REQUIRE_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(rec.calls[0].name), std::string("X"));
+    r.sys->deviceEvents.infoDirty.fetch_add(1u);
+    SND_CHECK_EQ(snd_update(r.sys), SND_OK);
+    SND_CHECK_EQ(rec.calls.size(), 1u);
+    SND_CHECK_EQ(std::string(Info(r.sys).name), std::string("X"));
+  }
+  // The slot keeps a newer ticket: an older write is dropped.
+  {
+    snd::compose::HostDeviceReportSlot slot;
+    Data n{};
+    n.ticket = 5u;
+    n.info.kind = SND_DEVICE_KIND_HDMI;
+    Data o{};
+    o.ticket = 3u;
+    o.info.kind = SND_DEVICE_KIND_HEADPHONES;
+    SND_CHECK(snd::compose::WriteHostReport(slot, n));
+    SND_CHECK(snd::compose::WriteHostReport(slot, o));
+    Data got{};
+    bool any = false;
+    SND_CHECK(snd::compose::ReadHostReport(slot, &got, &any));
+    SND_CHECK(any);
+    SND_CHECK_EQ(got.ticket, 5u);
+    SND_CHECK_EQ(got.info.kind, SND_DEVICE_KIND_HDMI);
+    slot.writer.store(1u);
+    SND_CHECK(!snd::compose::WriteHostReport(slot, o, 4));  // bounded: gives up
+  }
+}

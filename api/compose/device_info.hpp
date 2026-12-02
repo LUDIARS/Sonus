@@ -6,7 +6,11 @@
 //   - OS / device threads only post (compose.cpp DeviceEvent sets DeviceEventFlags::infoDirty /
 //     lostNow) or publish (PlatformOutputDevice::PublishDeviceInfo).
 //   - Any thread except the audio thread and a device render callback may write the host report
-//     (snd_report_output_device): it never waits for the owner thread.
+//     (snd_report_output_device): it never waits for the owner thread. A non-owner reporter spins
+//     only against another reporter; the owner thread (a report from inside the device callback)
+//     tries the slot a bounded number of times and otherwise keeps the report owner-private
+//     (snd_system::hostNewest), so the owner never waits for a preempted reporter either.
+//   - Every report takes a ticket before it is written; the newest ticket wins wherever it lands.
 //   - The owner thread refreshes, records (OnDeviceInfoChanged) and calls back, inside
 //     snd_update; its read of the host report is bounded (ReadHostReport).
 //   - snd_get_output_device_info reads the published copy under snd_system::deviceInfoLock.
@@ -25,14 +29,15 @@ struct snd_system;
 
 namespace snd::compose {
 
-// Last host report (snd_report_output_device). Writers: any thread; reader: the owner.
+// Newest host report (snd_report_output_device). Writers: any thread; reader: the owner.
 struct HostDeviceReportSlot {
+  std::atomic<std::uint64_t> tickets{0};  // last ticket handed out (report order)
   std::atomic<std::uint32_t> writer{0};  // 0 free, 1 taken (writer-writer exclusion only)
   std::atomic<std::uint32_t> seq{0};     // seqlock count; odd = being written; 0 = never reported (skipped on wrap)
   struct alignas(8) Data {
     platform::DeviceInfo info;  // validated + sanitised
     double latency = -1.0;      // < 0 = not reported
-    std::uint64_t pad = 0;
+    std::uint64_t ticket = 0;   // order of the report; 0 = none
   } data;  // copied with base::AtomicCopyIn / AtomicCopyOut
 };
 static_assert(sizeof(HostDeviceReportSlot::Data) == 160 && sizeof(HostDeviceReportSlot::Data) % 8 == 0,
@@ -70,8 +75,14 @@ snd_result ValidateDeviceReport(const snd_output_device_report& r) noexcept;
 // Pure: a validated report -> the stored facts (host values win, Android raw values fill the
 // fields left 0, name sanitised).
 HostDeviceReportSlot::Data DeviceReportData(const snd_output_device_report& r) noexcept;
-// Any thread: publishes `d` into the slot (spins only against another reporter).
-void WriteHostReport(HostDeviceReportSlot& slot, const HostDeviceReportSlot::Data& d) noexcept;
+// Any thread: publishes `d` into the slot unless the slot already holds a newer ticket. Spins
+// only against another reporter, for at most `attempts` tries of the writer flag (< 0 = until it
+// is free). false: the flag stayed taken (nothing written).
+bool WriteHostReport(HostDeviceReportSlot& slot, const HostDeviceReportSlot::Data& d, int attempts = -1) noexcept;
+// Tries of the writer flag for a report made on the owner thread.
+inline constexpr int kOwnerWriteAttempts = 64;
+// Any thread: the whole report path after validation (ticket, slot or owner-private copy, dirty).
+void SubmitHostReport(snd_system& sys, HostDeviceReportSlot::Data d, bool ownerThread) noexcept;
 // Owner thread, bounded (at most kHostReadAttempts tries, never waits for a writer). true: *any
 // says whether a report exists, *out holds it when it does. false: a writer was busy every time.
 inline constexpr int kHostReadAttempts = 8;

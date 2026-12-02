@@ -162,6 +162,9 @@ struct snd_system {
 
   // --- output device facts (1.3, D-223..D-226; device_info.hpp; owner thread unless noted) ---
   snd::compose::HostDeviceReportSlot hostReport;  // any thread writes, the owner reads (bounded)
+  // Owner thread: the newest host report seen (from the slot, or made on the owner thread while
+  // the slot was taken); ticket 0 = none.
+  snd::compose::HostDeviceReportSlot::Data hostNewest{};
   // PLATFORM iff ownDevice != nullptr and its backend is not SilentTimer / Manual; fixed at create.
   std::uint32_t deviceInfoSource = SND_DEVICE_INFO_SOURCE_NONE;
   snd_output_device_info deviceInfo{};      // current state
