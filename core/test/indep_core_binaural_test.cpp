@@ -865,7 +865,7 @@ SND_TEST(IndepBinaural, KernelCapHoldsUnderChurn) {
     std::vector<snd_playback_handle> transient;
     r.Mode(true, kKeep, 0.0f);
     r.h.Step();
-    std::uint32_t peak = 0, violations = 0;
+    std::uint32_t peak = 0, violations = 0, sinceChange = 0, lastLimit = 0xFFFFFFFFu;
     Rng rng{capacity};
     for (std::uint32_t b = 0; b < 400; ++b) {
       // Rotate: a completely different set is nearest every block.
@@ -888,6 +888,14 @@ SND_TEST(IndepBinaural, KernelCapHoldsUnderChurn) {
       if ((b % 40u) == 39u) r.Mode((b / 40u) % 2u == 1u, kKeep, (b % 80u) == 39u ? 0.0f : 0.02f);
       r.h.Step();
       const Info i = r.I();
+      // Per-block bound while N is steady (orchestrator note): N = LOD-scaled limit, unchanged for
+      // more than the swap time (4 blocks at 48 kHz / 256) -> voicesBinaural <= min(cap, N + max(1, N/2)).
+      sinceChange = i.voiceLimit == lastLimit ? sinceChange + 1u : 0u;
+      lastLimit = i.voiceLimit;
+      if (sinceChange > 5u) {
+        SND_CHECK_MSG(i.voicesBinaural <= std::min(cap, CapOf(i.voiceLimit, realTotal)),
+                      "capacity %u block %u: %u kernels with N %u steady", capacity, b, i.voicesBinaural, i.voiceLimit);
+      }
       peak = std::max(peak, i.voicesBinaural);
       if (i.voicesBinaural > cap) ++violations;
       SND_CHECK(i.voicesFull <= i.voicesBinaural);
@@ -1595,5 +1603,155 @@ SND_TEST(IndepBinaural, EndedMembersDoNotHoldTheCap) {
     SND_CHECK_MSG(r.W(pb) == 1.0f, "round %u: the waiting voice was not promoted after the end (%g, voicesBinaural %u)", k,
                   double(r.W(pb)), r.I().voicesBinaural);
     SND_CHECK(r.I().voicesBinaural <= r.I().kernelCap);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Live rerouting and other ways out of eligibility (orchestrator note after the adversarial review:
+// a binaural voice moved onto a bus that is not stereo leaves binaural at once, pan takes over, state
+// resets on re-entry). Run under ASan + UBSan.
+// ---------------------------------------------------------------------------------------------------
+namespace {
+// Buses: S0 (row 0, stereo, parent Mono), S1 (row 1, stereo, parent Six), Mono (row 2, 1 ch), Six
+// (row 3, 6 ch), Master (row 4). Removing S0 / S1 live routes their voices to Mono / Six. Events on S0 /
+// S1 plus one on S0 with a distance blend curve (1 up to 5 m, 0 from 6 m). Dev build (override layer).
+std::vector<std::uint8_t> RerouteBank() {
+  TestBank b;
+  b.buses.push_back(TBus{HashId("S0"), 2u, 2, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("S1"), 3u, 2, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Mono"), 4u, 1, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Six"), 4u, 6, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Master"), kNone, 0, bf::kBusMaster, 0.0f, {}, {}});
+  b.assets.push_back(TAsset{HashId("noise"), 1, 48000, Noise(48000, 1, 29u, 0.3f), 0, 48000});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<std::uint32_t>(bf::CurveTarget::Blend3D),
+                            static_cast<std::uint32_t>(bf::CurveCompose::Min), {{0, 1}, {5, 1}, {6, 0}, {100, 0}}});
+  const char* names[] = {"on0", "on1", "blendOut"};
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    TEvent e = SimpleEvent(names[i], 0, i == 1u ? 1u : 0u);
+    e.flags = bf::kEvent3D;
+    e.tracks[0].clips[0].loopCount = 0;
+    if (i == 2u) e.curves = {0u};
+    b.events.push_back(e);
+  }
+  std::vector<std::uint8_t> bytes = b.Build(HashId("reroute"));
+  bf::FileHeader h{};
+  std::memcpy(&h, bytes.data(), sizeof(h));
+  h.flags |= bf::kFileDevBuild;
+  std::memcpy(bytes.data(), &h, sizeof(h));
+  h.headerChecksum = bf::HeaderChecksum(bytes.data());
+  std::memcpy(bytes.data(), &h, sizeof(h));
+  return bytes;
+}
+snd_config RerouteCfg() {
+  snd_config c = Cfg();
+  c.livelink.enabled = 1;
+  return c;
+}
+struct Reroute {
+  // removeBus: "S0" / "S1"; midFade: a nearer voice takes the only place first (the voice is fading).
+  // binaural: mode on (limit 1) or pan. Returns the output.
+  static std::vector<float> Run(const char* ev, const char* removeBus, bool midFade, bool binaural, float* wAfter,
+                                float* wBack) {
+    Harness h(RerouteCfg());
+    SND_CHECK_EQ(h.created, SND_OK);
+    if (h.created != SND_OK) return {};
+    const snd_bank_handle bh = h.Load("reroute", RerouteBank());
+    SND_CHECK_EQ(h.sys->GetBankState(bh), SND_BANK_STATE_LOADED);
+    h.Clear();
+    const snd_listener_desc l = Listener();
+    h.sys->SetListener(0, &l);
+    h.sys->SetSpatialModeForTesting(binaural, 1u, 0.0f);
+    auto play = [&](const char* e, snd_vec3 p) {
+      const snd_emitter_handle em = h.sys->CreateEmitter();
+      h.sys->SetTransform(em, &p, nullptr, nullptr);
+      return h.sys->Play(HashId(e), em, nullptr);
+    };
+    const snd_playback_handle a = play(ev, snd_vec3{1, 0, 1});
+    h.Steps(8);
+    if (binaural) SND_CHECK_EQ(h.sys->BinauralWeightForTesting(a), 1.0f);
+    if (midFade) {
+      play(ev, snd_vec3{0, 0, 0.5f});
+      h.Step();
+      if (binaural) {
+        const float w = h.sys->BinauralWeightForTesting(a);
+        SND_CHECK(w > 0.0f && w < 1.0f);
+      }
+    }
+    SND_CHECK_EQ(h.sys->LiveRemoveBus(HashId(removeBus), 7u), SND_OK);
+    h.Steps(6);
+    *wAfter = h.sys->BinauralWeightForTesting(a);
+    SND_CHECK_EQ(h.sys->LiveUndoEdit(7u), SND_OK);
+    h.Steps(10);
+    *wBack = h.sys->BinauralWeightForTesting(a);
+    return h.all;
+  }
+};
+}  // namespace
+
+// Steady state and mid-fade, onto a mono and a 6-channel bus: finite (no write through an unset output),
+// weight 0 while there, the output while rerouted equals pan mode's from the block after the move, and
+// back on the stereo bus a steady member is full again.
+SND_TEST(IndepBinaural, LiveRerouteToNonStereoBusLeavesBinaural) {
+  for (const char* bus : {"S0", "S1"}) {
+    const char* ev = bus[1] == '0' ? "on0" : "on1";
+    for (int midFade = 0; midFade < 2; ++midFade) {
+      float wa = -1, wb = -1, pa = -1, pbk = -1;
+      const std::vector<float> bin = Reroute::Run(ev, bus, midFade != 0, true, &wa, &wb);
+      const std::vector<float> pan = Reroute::Run(ev, bus, midFade != 0, false, &pa, &pbk);
+      SND_CHECK(AllFinite(bin));
+      SND_CHECK_MSG(wa == 0.0f, "%s mid-fade %d: weight %g on the non-stereo bus", bus, midFade, double(wa));
+      if (midFade == 0) SND_CHECK_MSG(wb == 1.0f, "%s: weight %g back on the stereo bus", bus, double(wb));
+      // Blocks: 8 (+1 mid-fade) before the move, 6 while moved. Compare blocks 2..5 of the moved span.
+      const std::size_t blk = 256u * 2u, first = static_cast<std::size_t>(8 + midFade + 2) * blk;
+      const std::vector<float> x(bin.begin() + static_cast<std::ptrdiff_t>(first), bin.begin() + static_cast<std::ptrdiff_t>(first + 4 * blk));
+      const std::vector<float> y(pan.begin() + static_cast<std::ptrdiff_t>(first), pan.begin() + static_cast<std::ptrdiff_t>(first + 4 * blk));
+      SND_CHECK_MSG(SameBits(x, y), "%s mid-fade %d: rerouted voice not panned as in pan mode", bus, midFade);
+      const std::vector<float> xb(bin.begin() + static_cast<std::ptrdiff_t>(4 * blk), bin.begin() + static_cast<std::ptrdiff_t>(8 * blk));
+      const std::vector<float> yb(pan.begin() + static_cast<std::ptrdiff_t>(4 * blk), pan.begin() + static_cast<std::ptrdiff_t>(8 * blk));
+      SND_CHECK(!SameBits(xb, yb));  // binaural before the move
+    }
+  }
+}
+
+// Neighbours of the reroute: blend dropping to 0 (distance curve), the distance turning NaN, both in
+// steady state and mid-fade: finite, weight goes to 0, the cap holds, and the voice comes back.
+SND_TEST(IndepBinaural, LeavingEligibilityWhileBinauralIsClean) {
+  for (int mode = 0; mode < 2; ++mode) {  // 0 blend -> 0, 1 NaN position
+    for (int midFade = 0; midFade < 2; ++midFade) {
+      Harness h(RerouteCfg());
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("reroute", RerouteBank())), SND_BANK_STATE_LOADED);
+      const snd_listener_desc l = Listener();
+      h.sys->SetListener(0, &l);
+      h.sys->SetSpatialModeForTesting(true, 1u, 0.0f);
+      const snd_emitter_handle e = h.sys->CreateEmitter();
+      snd_vec3 p{1, 0, 2};
+      h.sys->SetTransform(e, &p, nullptr, nullptr);
+      const snd_playback_handle a = h.sys->Play(HashId("blendOut"), e, nullptr);
+      h.Steps(8);
+      SND_CHECK_EQ(h.sys->BinauralWeightForTesting(a), 1.0f);
+      if (midFade != 0) {
+        const snd_emitter_handle n = h.sys->CreateEmitter();
+        const snd_vec3 q{0, 0, 0.5f};
+        h.sys->SetTransform(n, &q, nullptr, nullptr);
+        h.sys->Play(HashId("on0"), n, nullptr);
+        h.Step();
+      }
+      p = mode == 0 ? snd_vec3{0, 0, 8} : snd_vec3{Nan(), 0, 2};
+      h.sys->SetTransform(e, &p, nullptr, nullptr);
+      for (std::uint32_t b = 0; b < 8; ++b) {
+        h.Step();
+        SND_CHECK(h.sys->GetBinauralInfo().voicesBinaural <= h.sys->GetBinauralInfo().kernelCap);
+      }
+      SND_CHECK_MSG(h.sys->BinauralWeightForTesting(a) == 0.0f, "mode %d mid-fade %d: weight %g", mode, midFade,
+                    double(h.sys->BinauralWeightForTesting(a)));
+      if (mode == 0) SND_CHECK(AllFinite(h.all));
+      p = snd_vec3{1, 0, 2};
+      h.sys->SetTransform(e, &p, nullptr, nullptr);
+      h.Steps(10);
+      std::vector<float> tail(h.all.end() - 4 * 512, h.all.end());
+      SND_CHECK(AllFinite(tail));
+      if (midFade == 0) SND_CHECK_EQ(h.sys->BinauralWeightForTesting(a), 1.0f);
+    }
   }
 }
