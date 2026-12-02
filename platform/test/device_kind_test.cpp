@@ -919,6 +919,7 @@ SND_TEST(DeviceKindAlsa, Rows) {
   const int hw = kAlsaTypeHw;
   const int io = kAlsaTypeIoPlug;
   const int other = 6;  // SND_PCM_TYPE_PLUG
+  const int hooks = 1;  // SND_PCM_TYPE_HOOKS
   const Row rows[] = {
       {"default", other, "", nullptr, false, 0, 0, "default"},
       {"default", hw, "HDMI 0", "HDA-Intel", false, 0, 0, "default"},  // routed name wins
@@ -941,8 +942,12 @@ SND_TEST(DeviceKindAlsa, Rows) {
        SND_DEVICE_TRANSPORT_USB, "Card"},
       {"iec958:1", hw, "IEC958 Out", "USB-Audio", false, SND_DEVICE_KIND_SPDIF,
        SND_DEVICE_TRANSPORT_SPDIF, "Card"},  // the PCM id row still names S/PDIF
-      {"iec958:1", other, "", "USB-Audio", false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF,
-       "Card"},  // not a hw PCM: the alias row applies
+      {"iec958:1", hooks, "", "USB-Audio", false, 0, 0, "Card"},  // any type on a USB-Audio card
+      {"iec958:0", hooks, "IEC958", "USB-Audio", false, 0, 0, "Card"},  // id row needs hw
+      {"iec958:0", hooks, "", "HDA-Intel", false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF,
+       "Card"},  // other drivers: the alias row stays
+      {"iec958:0", hooks, "", nullptr, false, SND_DEVICE_KIND_SPDIF, SND_DEVICE_TRANSPORT_SPDIF,
+       "iec958:0"},  // no card: the alias row stays
       // Routed prefixes with a card present: a fall-through would publish the card name.
       {"jack", other, "", "HDA-Intel", false, 0, 0, "jack"},
       {"asym:x", hw, "HDMI 0", "HDA-Intel", false, 0, 0, "asym:x"},
@@ -1192,8 +1197,8 @@ SND_TEST(DeviceKindMac, MonoLabelAlone) {
   const std::uint32_t mono[] = {42u};
   SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(mono, 1u), 0x4u);
   SND_CHECK_EQ(SpeakerLayoutFromMask(0x4u, 0u), SND_SPEAKER_LAYOUT_MONO);
-  const std::uint32_t monoUnused[] = {0u, 42u, 0u};
-  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(monoUnused, 3u), 0x4u);
+  const std::uint32_t monoUnused[] = {0u, 42u, 0u};  // not exactly one label
+  SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(monoUnused, 3u), 0u);
   const std::uint32_t monoAndLeft[] = {42u, 1u};
   SND_CHECK_EQ(SpeakerMaskFromCoreAudioLabels(monoAndLeft, 2u), 0u);  // not positional among others
   const std::uint32_t twoMono[] = {42u, 42u};

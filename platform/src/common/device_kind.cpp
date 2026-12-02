@@ -461,17 +461,10 @@ std::uint32_t LabelBit(std::uint32_t label) noexcept {
 std::uint32_t SpeakerMaskFromCoreAudioLabels(const std::uint32_t* labels,
                                              std::uint32_t n) noexcept {
   if (labels == nullptr || n == 0u) return 0;
-  // kAudioChannelLabel_Mono (42) as the only label (Unused ones aside): a mono layout, one speaker
-  // in front -> FRONT_CENTER. Among other labels it names no position (mask 0 below).
+  // A layout of exactly one label, kAudioChannelLabel_Mono (42): one speaker in front ->
+  // FRONT_CENTER. Together with other labels it names no position (mask 0 below).
   // UNVERIFIED(kAudioChannelLabel_Mono = 42): no macOS / iOS SDK in the build container.
-  std::uint32_t used = 0;
-  bool mono = false;
-  for (std::uint32_t i = 0; i < n; ++i) {
-    if (labels[i] == 0u) continue;
-    ++used;
-    mono = labels[i] == 42u;
-  }
-  if (used == 1u && mono) return SND_SPEAKER_FRONT_CENTER;
+  if (n == 1u && labels[0] == 42u) return SND_SPEAKER_FRONT_CENTER;
   // LeftSurround / RightSurround are the side pair when a rear pair (33 / 34) is also present,
   // else the back pair (the 5.1 convention).
   bool rear = false;
@@ -539,8 +532,9 @@ bool IsRoutedPrefix(std::string_view p) noexcept {
 // ("Hardware output from HDMI"; the HDA driver also routes DisplayPort there), pcm/iec958.conf and
 // alsa.conf:362 ("pcm.spdif iec958"). Exception: alsa-lib defines the iec958 alias for every
 // USB-Audio card and by default points it at hw device 0 (cards/USB-Audio.conf:436-470), so on a
-// hw PCM of a USB-Audio card the alias name does not state S/PDIF; such a PCM falls through to the
-// PCM id row and otherwise to EXTERNAL_DAC / USB.
+// USB-Audio card the alias name does not state S/PDIF, whatever the PCM type (the alias is often
+// "hooks" around an hw slave). Such a PCM goes through the remaining rows as if it had no alias
+// name: hw + PCM id "IEC958" -> SPDIF, other hw -> EXTERNAL_DAC / USB, not hw -> UNKNOWN.
 // Not read, and therefore never reported (FINAL O15): the card's "Headphone Jack" control. With
 // auto-mute off both outputs play, so "jack plugged -> HEADPHONES" would be a guess, and following it
 // needs control-event monitoring that cannot be tested without a card. An HDA analog output stays
@@ -562,18 +556,20 @@ DeviceInfo MapAlsaEndpoint(const AlsaEndpointRaw& raw) noexcept {
   const bool hw = raw.pcmType == kAlsaTypeHw;
   // snd-usb-audio's card driver id. alsa-lib loads cards/<driver id>.conf for every card
   // (alsa.conf:50 load_for_all_cards) and ships cards/USB-Audio.conf for this driver.
-  const bool usbHw = hw && raw.hasCard && View(raw.cardDriver) == "USB-Audio";
+  const bool usbCard = raw.hasCard && View(raw.cardDriver) == "USB-Audio";
   if (raw.privateConfig || raw.pcmType == kAlsaTypeIoPlug || IsRoutedPrefix(prefix)) {
     return Make(kUnknownRow, 0u, pcmCut, pcmName);
   }
   if (prefix == "hdmi") return Make(kHdmi, 0u, hwCut, hwName);
-  if ((prefix == "iec958" || prefix == "spdif") && !usbHw) return Make(kSpdif, 0u, hwCut, hwName);
+  if ((prefix == "iec958" || prefix == "spdif") && !usbCard) {
+    return Make(kSpdif, 0u, hwCut, hwName);
+  }
   // UNVERIFIED(driver PCM id): that HDA names its HDMI / DP PCMs "HDMI n" and which drivers label a
   // PCM "IEC958..." was not checked (no kernel source, no hardware here).
   if (hw && StartsWith(pcmId, "HDMI")) return Make(kHdmi, 0u, hwCut, hwName);
   if (hw && StartsWith(pcmId, "IEC958")) return Make(kSpdif, 0u, hwCut, hwName);
   // A USB interface, form not reported (EXTERNAL_DAC, D-221).
-  if (usbHw) return Make(kUsb, 0u, hwCut, hwName);
+  if (hw && usbCard) return Make(kUsb, 0u, hwCut, hwName);
   return Make(kUnknownRow, 0u, hwCut, hwName);
 }
 
