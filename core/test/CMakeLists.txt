@@ -133,3 +133,7 @@ snd_add_test(core_binaural_load_test SOURCES core_binaural_load_test.cpp LINK ${
 set_tests_properties(core_binaural_load_test PROPERTIES TIMEOUT 300)
 # Device-adaptive audio (WP-07): output profiles. Pure selection model.
 snd_add_test(core_output_profile_select_test SOURCES core_output_profile_select_test.cpp LINK ${_core_test_link})
+# Output profiles in core: inputs, selection, switching, snapshot layer, latency, live override.
+# Repeat under TSan: ctest --repeat until-fail:20 -R core_output_profile_test
+snd_add_test(core_output_profile_test SOURCES core_output_profile_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_output_profile_test PROPERTIES TIMEOUT 300)
