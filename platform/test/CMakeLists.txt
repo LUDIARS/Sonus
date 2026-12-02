@@ -14,6 +14,7 @@ snd_add_header_checks(platform_header_check
     snd/platform/manual_output_device.hpp
     snd/platform/device_enum.hpp snd/platform/workgroup.hpp snd/platform/output_ring.hpp
     snd/platform/load_monitor.hpp snd/platform/driver_core.hpp snd/platform/audio_driver.hpp
+    snd/platform/device_info.hpp
   LINK sonus_platform)
 
 # --- Stage 2: output backends and the audio-thread driver (CONTRACTS.md D-61..D-66) ---------
@@ -22,6 +23,9 @@ snd_add_test(platform_stream_policy_test SOURCES stream_policy_test.cpp LINK son
 target_include_directories(platform_stream_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 snd_add_test(platform_driver_core_test SOURCES driver_core_test.cpp LINK sonus_platform)
 snd_add_test(platform_audio_driver_test SOURCES audio_driver_test.cpp LINK sonus_platform sonus_mocks)
+# Device kind / transport / layout tables and the name sanitiser (D-221..D-226): pure, every OS.
+snd_add_test(platform_device_kind_test SOURCES device_kind_test.cpp LINK sonus_platform)
+target_include_directories(platform_device_kind_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 # The manual silent device (D-102).
 snd_add_test(platform_manual_device_test SOURCES manual_device_test.cpp LINK sonus_platform)
 
