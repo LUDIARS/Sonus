@@ -284,6 +284,10 @@ SND_TEST(Binaural, IldIsFrequencyDependent) {
   const double freqs[] = {100, 200, 500, 1000, 2000, 4000, 6000, 8000, 12000, 16000};
   for (std::uint32_t rate : {44100u, 48000u, 96000u}) {
     const BinauralDirection dir{1.0f, 0.0f, 0.0f, 2.0f};  // 90 deg right
+    // Expected per ear: kEarGain x head shadow x rear shelf (flat at z = 0) x the 3rd-order Lagrange
+    // interpolator at that ear's delay. The work package lists only the first three factors; the
+    // interpolator is part of the prescribed model too, and on the far ear (fractional delay) it costs up
+    // to 3.2 dB at 16 kHz at 48 kHz (binaural.hpp), far more than the 0.2 dB tolerance.
     const double farDelay = 1.0 + WoodworthSeconds(kPi / 2.0) * rate;
     for (double f : freqs) {
       double l = 0.0, r = 0.0;
@@ -413,7 +417,7 @@ SND_TEST(Binaural, PinnaMovesWithElevation) {
     for (int bin = 400; bin <= 1600; ++bin) {  // 4 .. 16 kHz in 10 Hz steps
       const double f = 10.0 * bin;
       Cplx s = 0.0;
-      for (std::size_t i = 0; i < o.l.size(); ++i) s += static_cast<double>(o.l[i]) * std::polar(1.0, -2.0 * kPi * f / rate * i);
+      for (std::size_t i = 0; i < o.l.size(); ++i) s += static_cast<double>(o.l[i]) * std::polar(1.0, -2.0 * kPi * f / rate * static_cast<double>(i));
       if (std::abs(s) < best) {
         best = std::abs(s);
         notch = f;
@@ -472,17 +476,15 @@ SND_TEST(Binaural, NearField) {
 SND_TEST(Binaural, MovingSourceHasNoClicks) {
   constexpr std::uint32_t rate = 48000;
   const std::size_t n = 2 * rate;
-  const Vec sine = Sine(1000.0, rate, n, 0.5);
+  const float slewLimit = kMaxDelaySlew * static_cast<float>(kBlock) + 1e-4f;
   const Vec noise = NoiseVec(n, 21, 0.5f);
-  // Static references at 24 positions.
-  double refStep = 0.0, refHf = 0.0;
+  // Noise: HF energy of the 360 deg sweep vs the mean of 24 static positions (a sanity bound).
+  double refHf = 0.0;
   for (int az = 0; az < 360; az += 15) {
     const BinauralDirection dir = Dir(az);
-    Kernel ks(rate, 1, dir), kn(rate, 1, dir);
-    const Vec s(sine.begin(), sine.begin() + rate / 4), z(noise.begin(), noise.begin() + rate / 4);
-    const Stereo os = RenderStatic(ks, s, Params(ks.d, dir));
+    Kernel kn(rate, 1, dir);
+    const Vec z(noise.begin(), noise.begin() + rate / 4);
     const Stereo on = RenderStatic(kn, z, Params(kn.d, dir));
-    refStep = std::max({refStep, MaxStep(os.l, 2400), MaxStep(os.r, 2400)});
     refHf += (HfPower(on.l, 2400) + HfPower(on.r, 2400)) / 48.0;
   }
   // 360 deg sweep in 2 s, 256-frame blocks; the delay never moves faster than kMaxDelaySlew.
@@ -494,39 +496,133 @@ SND_TEST(Binaural, MovingSourceHasNoClicks) {
       const std::size_t at = b * kBlock;
       k.Run(in.data() + at, o->l.data() + at, o->r.data() + at, kBlock, Params(k.d, Dir(az)));
       const BinauralParams now = k.Current();
-      for (int e = 0; e < 2; ++e) SND_CHECK(std::fabs(now.ear[e].delay - before.ear[e].delay) <= kMaxDelaySlew * kBlock + 1e-4f);
-      for (unsigned t = 0; t < kBinauralPinnaTaps; ++t)
-        SND_CHECK(std::fabs(now.pinnaDelay[t] - before.pinnaDelay[t]) <= kMaxDelaySlew * kBlock + 1e-4f);
+      for (int e = 0; e < 2; ++e) SND_CHECK(std::fabs(now.ear[e].delay - before.ear[e].delay) <= slewLimit);
+      for (unsigned t = 0; t < kBinauralPinnaTaps; ++t) SND_CHECK(std::fabs(now.pinnaDelay[t] - before.pinnaDelay[t]) <= slewLimit);
       before = now;
     }
   };
-  Stereo ms(n), mn(n);
-  sweep(sine, &ms);
+  Stereo mn(n);
   sweep(noise, &mn);
-  const double step = std::max(MaxStep(ms.l, 2400), MaxStep(ms.r, 2400));
   const double hf = (HfPower(mn.l, 2400) + HfPower(mn.r, 2400)) / 2.0;
-  snd::test::Note("sweep: max step %.5f (static %.5f), HF > 18 kHz %.2f dB re static", step, refStep, 10.0 * std::log10(hf / refHf));
-  SND_CHECK_MSG(step <= 1.5 * refStep, "step %.5f vs %.5f", step, refStep);
+  snd::test::Note("sweep, noise: HF > 18 kHz %.2f dB re static", 10.0 * std::log10(hf / refHf));
   SND_CHECK_MSG(hf <= refHf * std::pow(10.0, 0.3), "HF %.3g vs %.3g", hf, refHf);
-  // Teleport front -> +90 -> -90 (held 0.5 s each): the delay glides.
-  Kernel k(rate, 1, Dir(0));
-  Stereo ot(282 * kBlock);  // about 1.5 s, whole blocks
+  // Tones: the largest per-sample step of the moving source against the largest step of the
+  // static source at 24 positions. A 1 kHz tone shows level steps; a 10 kHz tone also shows
+  // delay jumps (half a period is 2.4 frames), which is what the slew limit prevents.
+  for (double freq : {1000.0, 10000.0}) {
+    const Vec sine = Sine(freq, rate, n, 0.5);
+    double refStep = 0.0;
+    for (int az = 0; az < 360; az += 15) {
+      const BinauralDirection dir = Dir(az);
+      Kernel ks(rate, 1, dir);
+      const Vec s(sine.begin(), sine.begin() + rate / 4);
+      const Stereo os = RenderStatic(ks, s, Params(ks.d, dir));
+      refStep = std::max({refStep, MaxStep(os.l, 2400), MaxStep(os.r, 2400)});
+    }
+    Stereo ms(n);
+    sweep(sine, &ms);
+    const double step = std::max(MaxStep(ms.l, 2400), MaxStep(ms.r, 2400));
+    // Teleport front -> +90 -> -90 (held about 0.5 s each): the delay glides.
+    Kernel k(rate, 1, Dir(0));
+    Stereo ot(282 * kBlock);  // about 1.5 s, whole blocks
+    BinauralParams before = k.Current();
+    std::uint32_t glide = 0;
+    for (std::size_t b = 0; b * kBlock < ot.l.size(); ++b) {
+      const double az = b * kBlock < rate / 2 ? 0.0 : (b * kBlock < rate ? 90.0 : -90.0);
+      const std::size_t at = b * kBlock;
+      k.Run(sine.data() + at, ot.l.data() + at, ot.r.data() + at, kBlock, Params(k.d, Dir(az)));
+      const BinauralParams now = k.Current();
+      for (int e = 0; e < 2; ++e) {
+        SND_CHECK(std::fabs(now.ear[e].delay - before.ear[e].delay) <= slewLimit);
+        if (now.ear[e].delay != before.ear[e].delay) ++glide;
+      }
+      before = now;
+    }
+    const double tstep = std::max(MaxStep(ot.l, 2400), MaxStep(ot.r, 2400));
+    snd::test::Note("%5.0f Hz: static max step %.5f; sweep %.3fx, teleport %.3fx (%u ear-blocks of glide)", freq, refStep,
+                    step / refStep, tstep / refStep, glide);
+    SND_CHECK_MSG(step <= 1.1 * refStep, "%g Hz sweep step %.5f vs %.5f", freq, step, refStep);
+    SND_CHECK_MSG(tstep <= 1.1 * refStep, "%g Hz teleport step %.5f vs %.5f", freq, tstep, refStep);
+  }
+}
+
+// Pinna delays are slew-limited too: straight down -> straight up moves them by about 4.9 frames at
+// 48 kHz, more than one 64-frame block may move (1.28 frames).
+SND_TEST(Binaural, PinnaDelaySlew) {
+  constexpr std::uint32_t rate = 48000, block = 64;
+  const float limit = kMaxDelaySlew * static_cast<float>(block);
+  Kernel k(rate, 1, BinauralDirection{0, -1, 0, 2});
+  const BinauralParams up = Params(k.d, BinauralDirection{0, 1, 0, 2});
+  const Vec in = NoiseVec(32 * block, 23);
+  Stereo o(in.size());
   BinauralParams before = k.Current();
-  std::uint32_t glide = 0;
-  for (std::size_t b = 0; b * kBlock < ot.l.size(); ++b) {
-    const double az = b * kBlock < rate / 2 ? 0.0 : (b * kBlock < rate ? 90.0 : -90.0);
-    const std::size_t at = b * kBlock;
-    k.Run(sine.data() + at, ot.l.data() + at, ot.r.data() + at, kBlock, Params(k.d, Dir(az)));
+  std::uint32_t limited = 0;
+  for (std::size_t b = 0; b < 32; ++b) {
+    k.Run(in.data() + b * block, o.l.data() + b * block, o.r.data() + b * block, block, up);
     const BinauralParams now = k.Current();
-    for (int e = 0; e < 2; ++e) {
-      SND_CHECK(std::fabs(now.ear[e].delay - before.ear[e].delay) <= kMaxDelaySlew * kBlock + 1e-4f);
-      if (now.ear[e].delay != before.ear[e].delay) ++glide;
+    for (unsigned t = 0; t < kBinauralPinnaTaps; ++t) {
+      const float moved = std::fabs(now.pinnaDelay[t] - before.pinnaDelay[t]);
+      SND_CHECK_MSG(moved <= limit + 1e-4f, "block %zu tap %u moved %.4f", b, t, static_cast<double>(moved));
+      if (moved >= limit - 1e-4f) ++limited;
     }
     before = now;
   }
-  const double tstep = std::max(MaxStep(ot.l, 2400), MaxStep(ot.r, 2400));
-  snd::test::Note("teleport: max step %.5f (static %.5f), %u ear-blocks of delay glide", tstep, refStep, glide);
-  SND_CHECK_MSG(tstep <= 1.5 * refStep, "teleport step %.5f vs %.5f", tstep, refStep);
+  SND_CHECK_MSG(limited > 0, "no block reached the slew limit");
+  SND_CHECK(SameParams(k.Current(), up));  // reached after the glide
+}
+
+// The kernel adds into `out`: a prefilled buffer ends as prefill + (result into zeros), bit-exact.
+SND_TEST(Binaural, AccumulatesIntoOut) {
+  const BinauralDirection dir = Dir(50.0, 10.0, 0.5);
+  Kernel ka(48000, 1, dir), kb(48000, 1, dir);
+  const Vec in = NoiseVec(4 * kBlock, 25), pre = NoiseVec(4 * kBlock, 26, 0.3f), pre2 = NoiseVec(4 * kBlock, 27, 0.3f);
+  Stereo zero(in.size()), filled(in.size());
+  filled.l = pre;
+  filled.r = pre2;
+  for (std::size_t b = 0; b < 4; ++b) {
+    const std::size_t at = b * kBlock;
+    const BinauralParams p = Params(ka.d, Dir(50.0 + 10.0 * static_cast<double>(b), 10.0, 0.5));
+    ka.Run(in.data() + at, zero.l.data() + at, zero.r.data() + at, kBlock, p, 0.8f, 0.6f);
+    kb.Run(in.data() + at, filled.l.data() + at, filled.r.data() + at, kBlock, p, 0.8f, 0.6f);
+  }
+  bool exact = true;
+  for (std::size_t i = 0; i < in.size(); ++i) exact = exact && filled.l[i] == pre[i] + zero.l[i] && filled.r[i] == pre2[i] + zero.r[i];
+  SND_CHECK(exact);
+}
+
+// The weighted multi-channel input equals one channel holding the premix (same float operations
+// and order: 0 + w0 x0 + w1 x1 + ...), bit-exact; weights == nullptr means 1 each.
+SND_TEST(Binaural, WeightedMixEqualsPremix) {
+  constexpr std::uint32_t kN = 4 * kBlock;
+  const Vec x0 = NoiseVec(kN, 33), x1 = Sine(700.0, 48000, kN, 0.6), x2 = NoiseVec(kN, 34, 0.2f);
+  const float* ins[3] = {x0.data(), x1.data(), x2.data()};
+  const float wsets[2][3] = {{0.7f, 0.0f, -0.4f}, {1.0f, 1.0f, 1.0f}};
+  for (int set = 0; set < 2; ++set) {
+    const float* w = wsets[set];
+    Vec premix(kN);
+    for (std::uint32_t i = 0; i < kN; ++i) {
+      float m = 0.0f;
+      m = m + w[0] * x0[i];
+      m = m + w[1] * x1[i];
+      m = m + w[2] * x2[i];
+      premix[i] = m;
+    }
+    const BinauralDirection dir = Dir(-35.0, 5.0, 0.8);
+    Kernel ka(48000, 1, dir), kb(48000, 1, dir);
+    Stereo oa(kN), ob(kN);
+    for (std::uint32_t b = 0; b < 4; ++b) {
+      const std::uint32_t at = b * kBlock;
+      const BinauralParams p = Params(ka.d, Dir(-35.0 + 20.0 * b, 5.0, 0.8));
+      const float* bi[3] = {ins[0] + at, ins[1] + at, ins[2] + at};
+      float* bo[2] = {oa.l.data() + at, oa.r.data() + at};
+      {
+        SND_RT_SCOPE();
+        BinauralProcess(ka.mem.get(), ka.d, bi, set == 0 ? w : nullptr, 3, bo, kBlock, p, 1.0f, 1.0f, nullptr);
+      }
+      kb.Run(premix.data() + at, ob.l.data() + at, ob.r.data() + at, kBlock, p);
+    }
+    SND_CHECK_MSG(oa.l == ob.l && oa.r == ob.r, "weight set %d", set);
+  }
 }
 
 SND_TEST(Binaural, BlockSplitInvariance) {
@@ -547,9 +643,9 @@ SND_TEST(Binaural, BlockSplitInvariance) {
     }
     std::uint32_t done = 0;
     for (std::uint32_t n : {256u, 100u, 1u, 155u, 512u}) {
-      const float t = static_cast<float>(done + n) / kN;
+      const float t = static_cast<float>(done + n) / static_cast<float>(kN);
       const BinauralParams pt = LerpParams(p0, p1, t);
-      const float gs = g0 + (g1 - g0) * (static_cast<float>(done) / kN), ge = g0 + (g1 - g0) * t;
+      const float gs = g0 + (g1 - g0) * (static_cast<float>(done) / static_cast<float>(kN)), ge = g0 + (g1 - g0) * t;
       const float* bi[2] = {a.data() + done, s.data() + done};
       float* bo[2] = {ob.l.data() + done, ob.r.data() + done};
       SND_RT_SCOPE();

@@ -49,6 +49,7 @@
 #ifndef SND_INTERNAL_COMMANDS_HPP
 #define SND_INTERNAL_COMMANDS_HPP
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -314,7 +315,8 @@ struct LiveAudition {
   Vec3 position;
   std::uint32_t reserved;
 };
-enum class LiveOverrideKind : std::uint32_t { Param = 0, MusicState = 1, Switch = 2 };
+// 1.3 (D-229): OutputDevice = device emulation; id = profile id (0 = by device), value = PackOutputDevice(...).
+enum class LiveOverrideKind : std::uint32_t { Param = 0, MusicState = 1, Switch = 2, OutputDevice = 3 };
 struct LiveOverride {
   std::uint32_t kind;  // LiveOverrideKind
   Id id;               // param / switch group / music playback event
@@ -560,6 +562,47 @@ inline constexpr std::uint8_t kParamVariantZone = 3u;
 // Emitter SetSwitch variant 2: value = zone bus. Zero removes in one record;
 // a nonzero value is immediately followed by SetParam variant 3.
 inline constexpr std::uint8_t kSwitchVariantZone = 2u;
+
+// ---------------------------------------------------------------------------
+// 1.3 (D-229): ApplySnapshot.reserved bits 0-7 = variant. 0 apply, 1 action transition (D-165: whole field == 1),
+//  2 output device : snapshot = device kind; bits 8-15 transport, 16-23 speaker layout, 24-31 device stream channels
+//  3 output mode   : bits 8-15 mode, 16-23 manual kind, 24-31 kOutputModeFlag*; snapshot = manual profile id
+//  4 latency offset: the player offset as a full double (finite, [-1, 1] s) split in two words: snapshot = its low 32
+//                    bits, weight = its high 32 bits as a float bit pattern (finite for every |x| <= 1, so the existing
+//                    "finite weight" rule of command_check.cpp holds; timeSeconds stays 0, so its ">= 0" rule too)
+// weight / timeSeconds are 0 unless stated. 1.2 appliers drop reserved > 1. Never coalesced.
+// ---------------------------------------------------------------------------
+inline constexpr std::uint32_t kSnapshotVariantMask = 0xFFu;
+inline constexpr std::uint32_t kSnapshotVariantOutputDevice = 2u;
+inline constexpr std::uint32_t kSnapshotVariantOutputMode = 3u;
+inline constexpr std::uint32_t kSnapshotVariantLatencyOffset = 4u;
+inline constexpr std::uint32_t kOutputModeFlagSelect = 1u;  // carries a manual choice
+inline constexpr std::uint32_t kOutputModeFlagFreeze = 2u;  // manual = the profile active when applied
+inline constexpr std::uint32_t kOutputModeFlagSnap = 4u;    // the switch decided in this block uses the minimum transition
+                                                            // (shortFadeFrames); written only by a replay's start state (S13)
+// Variant 4: the exact double, split into the snapshot and weight words.
+inline ApplySnapshot LatencyOffsetCommand(double seconds) noexcept {
+  const std::uint64_t b = std::bit_cast<std::uint64_t>(seconds);
+  return ApplySnapshot{static_cast<Id>(b & 0xFFFFFFFFu), std::bit_cast<float>(static_cast<std::uint32_t>(b >> 32)), 0.0f,
+                       kSnapshotVariantLatencyOffset};
+}
+// The exact double back from a variant-4 command.
+inline double LatencyOffsetOf(const ApplySnapshot& c) noexcept {
+  return std::bit_cast<double>((std::uint64_t{std::bit_cast<std::uint32_t>(c.weight)} << 32) | std::uint64_t{c.snapshot});
+}
+// Variant 2 reserved word (snapshot = device kind).
+constexpr std::uint32_t OutputDeviceReserved(std::uint32_t transport, std::uint32_t layout, std::uint32_t channels) noexcept {
+  return kSnapshotVariantOutputDevice | ((transport & 0xFFu) << 8) | ((layout & 0xFFu) << 16) | ((channels & 0xFFu) << 24);
+}
+// Variant 3 reserved word (snapshot = manual profile id).
+constexpr std::uint32_t OutputModeReserved(std::uint32_t mode, std::uint32_t kind, std::uint32_t flags) noexcept {
+  return kSnapshotVariantOutputMode | ((mode & 0xFFu) << 8) | ((kind & 0xFFu) << 16) | ((flags & 0xFFu) << 24);
+}
+// A whole device in one word (LiveOverride.value of LiveOverrideKind::OutputDevice, EventType::OutputProfile b).
+constexpr std::uint32_t PackOutputDevice(std::uint32_t kind, std::uint32_t transport, std::uint32_t layout,
+                                         std::uint32_t channels) noexcept {
+  return (kind & 0xFFu) | ((transport & 0xFFu) << 8) | ((layout & 0xFFu) << 16) | ((channels & 0xFFu) << 24);
+}
 
 }  // namespace snd::cmd
 
