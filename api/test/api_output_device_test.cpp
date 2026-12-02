@@ -214,7 +214,8 @@ SND_TEST(ApiOutputDevice, AndroidRawValues) {
   };
   const Case cases[] = {
       {0u, 8, 0u, SND_DEVICE_KIND_BLUETOOTH, SND_SPEAKER_LAYOUT_UNKNOWN},
-      {0u, 26, 0xCu, SND_DEVICE_KIND_BLUETOOTH_HEADSET, SND_SPEAKER_LAYOUT_STEREO},
+      {0u, 26, 0xCu, SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO},  // BLE_HEADSET
+      {0u, 8, 0x4u, SND_DEVICE_KIND_BLUETOOTH, SND_SPEAKER_LAYOUT_MONO},  // CHANNEL_OUT_MONO alone
       {0u, 9999, 0u, SND_DEVICE_KIND_UNKNOWN, SND_SPEAKER_LAYOUT_UNKNOWN},
       {SND_DEVICE_KIND_HEADPHONES, 8, 0u, SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_UNKNOWN},
   };
@@ -231,8 +232,9 @@ SND_TEST(ApiOutputDevice, AndroidRawValues) {
     SND_CHECK_EQ(i.speaker_layout, k.wantLayout);
     SND_CHECK_EQ(i.source, SND_DEVICE_INFO_SOURCE_HOST);
   }
-  // The literal transports of the cases above, from the Android SDK constants (WP-02 tables).
+  // The literal transports of the cases above, from the WP-02 tables as amended (STATUS.md 5).
   SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(8), SND_DEVICE_TRANSPORT_BLUETOOTH);
+  SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(26), SND_DEVICE_TRANSPORT_BLUETOOTH_LE);
   SND_CHECK_EQ(snd::platform::TransportFromAndroidDeviceType(9999), SND_DEVICE_TRANSPORT_UNKNOWN);
 }
 
