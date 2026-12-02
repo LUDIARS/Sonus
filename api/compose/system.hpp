@@ -21,7 +21,9 @@
 #include <thread>
 #include <utility>
 
+#include "device_info.hpp"
 #include "snd/api/compose.hpp"
+#include "snd/base/mutex.hpp"
 #include "snd/codec/registry.hpp"
 #include "snd/core/core.hpp"
 #include "snd/ext/allocator.hpp"
@@ -97,6 +99,8 @@ struct DeviceEventFlags {
   std::atomic<std::uint32_t> rateMismatch{0}; // device rate != internal rate (reported once)
   std::atomic<std::uint32_t> deviceRate{0};
   std::atomic<std::uint32_t> deviceChannels{0};
+  std::atomic<std::uint32_t> infoDirty{0};    // 1.3: CHANGED / LOST / host report since the last refresh
+  std::atomic<std::uint32_t> lostNow{0};      // 1.3: LOST seen, no CHANGED since (SND_DEVICE_INFO_LOST)
 };
 
 }  // namespace snd::compose
@@ -155,6 +159,18 @@ struct snd_system {
   float focusGain = 1.0f;             // audio thread: SND_FOCUS_SILENCE ramp
   snd::compose::DeviceEventFlags deviceEvents;
   std::atomic<std::uint32_t> resumeRequested{0};  // snd_resume from a non-owner thread
+
+  // --- output device facts (1.3, D-223..D-226; device_info.hpp; owner thread unless noted) ---
+  snd::compose::HostDeviceReportSlot hostReport;  // any thread writes, the owner reads (bounded)
+  // PLATFORM iff ownDevice != nullptr and its backend is not SilentTimer / Manual; fixed at create.
+  std::uint32_t deviceInfoSource = SND_DEVICE_INFO_SOURCE_NONE;
+  snd_output_device_info deviceInfo{};      // current state
+  std::uint32_t deliveredChangeCount = 0;   // change_count last given to the device callback
+  std::uint32_t deviceInfoHookCalls = 0;    // OnDeviceInfoChanged calls so far (tests read it)
+  snd_device_changed_fn deviceCallback = nullptr;
+  void* deviceCallbackUser = nullptr;
+  mutable snd::base::Mutex deviceInfoLock;  // guards publishedInfo (owner writes, any thread reads)
+  snd_output_device_info publishedInfo{};
 
   // --- callbacks (owner thread) ----------------------------------------------------------
   // The game's callbacks. Core gets trampolines (user = this system): on_end of a synth

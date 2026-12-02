@@ -526,14 +526,9 @@ SND_TEST(ApiCreate, OneThreeFieldBoundaries) {
 
 // 1.3 (D-238): the eight new functions are stubs until WP-05 / WP-08 (each package deletes its part).
 SND_TEST(ApiCreate, OneThreeFunctionsAreStubs) {
-  snd_output_device_info info = snd::MakeOutputDeviceInfo();
-  snd_output_device_report report = snd::MakeOutputDeviceReport();
   snd_output_profile_state state = snd::MakeOutputProfileState();
   snd_binaural_info bin = snd::MakeBinauralInfo();
-  // WP-05: device facts.
-  SND_CHECK_EQ(snd_get_output_device_info(nullptr, &info), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_set_device_callback(nullptr, nullptr, nullptr), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_report_output_device(nullptr, &report), SND_ERR_NOT_IMPLEMENTED);
+  // WP-05 (device facts) is implemented: api_output_device_test.
   // WP-08: profiles and binaural.
   SND_CHECK_EQ(snd_set_output_profile_mode(nullptr, SND_OUTPUT_PROFILE_AUTO), SND_ERR_NOT_IMPLEMENTED);
   SND_CHECK_EQ(snd_select_output_profile(nullptr, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_NOT_IMPLEMENTED);
