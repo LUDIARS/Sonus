@@ -1151,7 +1151,7 @@ SND_TEST(IndepOutputProfile, FreezeKeepsTheActiveProfile) {
   SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_HEADPHONES);
   SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, 0u);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
-  // Freeze with nothing known (kind UNKNOWN, built-in): the manual kind is 0, so the device is followed.
+  // Freeze with nothing known (kind UNKNOWN, built-in): the neutral manual choice, whatever the device.
   SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
   SND_CHECK_EQ(r.Dev(0, 0, 0, 0), SND_OK);
   r.Step();
@@ -1162,7 +1162,9 @@ SND_TEST(IndepOutputProfile, FreezeKeepsTheActiveProfile) {
   s = r.S();
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
   SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
-  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
   // Freeze in the same block as a device change: applied in command order (the freeze sees the old profile).
   SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
   r.Step();
