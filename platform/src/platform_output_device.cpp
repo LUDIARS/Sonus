@@ -42,7 +42,23 @@ DeviceStats PlatformOutputDevice::Stats() const noexcept {
   s.losses = statLosses_.load(std::memory_order_relaxed);
   s.reopens = statReopens_.load(std::memory_order_relaxed);
   s.misuseFromCallback = statMisuse_.load(std::memory_order_relaxed);
+  s.infoRefreshMaxNs = statInfoRefreshMaxNs_.load(std::memory_order_relaxed);
   return s;
+}
+
+bool PlatformOutputDevice::PublishDeviceInfo(const DeviceInfo& info) noexcept {
+  base::LockGuard g(infoLock_);
+  if (infoGeneration_ != 0u && SameDeviceInfo(info_, info)) return false;
+  info_ = info;
+  ++infoGeneration_;
+  if (infoGeneration_ == 0u) infoGeneration_ = 1u;  // 0 means "never published"
+  return true;
+}
+
+std::uint32_t PlatformOutputDevice::CurrentDeviceInfo(DeviceInfo* out) const noexcept {
+  base::LockGuard g(infoLock_);
+  if (out != nullptr) *out = infoGeneration_ != 0u ? info_ : DeviceInfo{};
+  return infoGeneration_;
 }
 
 void PlatformOutputDevice::PublishClock(std::uint64_t written, std::uint64_t queued, std::uint32_t rate) noexcept {
