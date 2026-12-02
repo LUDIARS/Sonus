@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -607,7 +608,7 @@ struct Rig {
   explicit Rig(const snd_config& config = Cfg(), snd::IAllocator* alloc = nullptr, bool withReplay = false,
                snd::music::IMusicSystem* music = nullptr)
       : cfg(config) {
-    cap = new Capture();
+    cap = std::make_unique<Capture>();
     kinds.kinds[static_cast<int>(snd::SourceKind::Sample)] = &sample;
     kinds.kinds[static_cast<int>(snd::SourceKind::Oscillator)] = &osc;
     snd::core::CoreDesc d;
@@ -618,7 +619,7 @@ struct Rig {
     d.jobs = &jobs;
     d.bankFileSystem = &fs;
     d.rtWorkerRealtimePriority = false;
-    d.liveTap = MakeTap(cap);
+    d.liveTap = MakeTap(cap.get());
     if (withReplay) d.liveTap.replay = [](void* u, snd::BlockIndex block, snd::core::LiveArenaView* next) noexcept {
       Capture* c = static_cast<Capture*>(u);
       if (c->injectBytes != 0u) {
@@ -665,7 +666,6 @@ struct Rig {
   }
   ~Rig() {
     snd::core::System::Destroy(sys);
-    delete cap;
   }
   Rig(const Rig&) = delete;
   Rig& operator=(const Rig&) = delete;
@@ -724,7 +724,7 @@ struct Rig {
     std::uint64_t object;
   };
   snd_config cfg;
-  Capture* cap = nullptr;
+  std::unique_ptr<Capture> cap;
   snd::mock::MemoryFileSystem fs;
   snd::mock::DeterministicJobSystem jobs;
   TestSampleKind sample;
@@ -1932,7 +1932,7 @@ ScriptRun RunScript(Capture* recordInto, const Capture* replayFrom) {
   out.audio = r.all;
   if (recordInto != nullptr) {
     SND_CHECK(!r.cap->fallbackSeen);
-    std::memcpy(static_cast<void*>(recordInto), static_cast<const void*>(r.cap), sizeof(Capture));
+    std::memcpy(static_cast<void*>(recordInto), static_cast<const void*>(r.cap.get()), sizeof(Capture));
   }
   return out;
 }
@@ -1941,10 +1941,10 @@ ScriptRun RunScript(Capture* recordInto, const Capture* replayFrom) {
 // F5 / D-227: selection is a pure function of the recorded command stream: the recorded arenas of a scripted
 // device / mode / offset sequence replayed into a fresh system give the same audio bit for bit and the same states.
 SND_TEST(IndepOutputProfile, RecordReplayIsBitIdentical) {
-  Capture* rec = new Capture();
-  const ScriptRun a = RunScript(rec, nullptr);
+  const std::unique_ptr<Capture> rec = std::make_unique<Capture>();
+  const ScriptRun a = RunScript(rec.get(), nullptr);
   SND_CHECK(rec->arenas > 20u);
-  const ScriptRun b = RunScript(nullptr, rec);
+  const ScriptRun b = RunScript(nullptr, rec.get());
   const ScriptRun c = RunScript(nullptr, nullptr);  // and the plain rerun
   SND_REQUIRE_EQ(a.audio.size(), b.audio.size());
   SND_CHECK(std::memcmp(a.audio.data(), b.audio.data(), a.audio.size() * sizeof(float)) == 0);
@@ -1955,12 +1955,10 @@ SND_TEST(IndepOutputProfile, RecordReplayIsBitIdentical) {
   SND_CHECK_EQ(bad, 0u);
   SND_CHECK(a.states.back().change_count > 20u);
   // The replay did not just replay silence: the script changed the audio.
-  Capture* empty = new Capture();
-  const ScriptRun none = RunScript(nullptr, empty);
+  const std::unique_ptr<Capture> empty = std::make_unique<Capture>();
+  const ScriptRun none = RunScript(nullptr, empty.get());
   SND_CHECK(none.audio.size() == a.audio.size() &&
             std::memcmp(a.audio.data(), none.audio.data(), a.audio.size() * sizeof(float)) != 0);
-  delete empty;
-  delete rec;
 }
 
 // Principle 1: switching, storms and the state query allocate nothing after create.
