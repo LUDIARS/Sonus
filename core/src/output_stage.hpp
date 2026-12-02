@@ -10,6 +10,10 @@
 // gain would reach an onset after quiet in full before the attack pulls the gain down and would
 // create an over (0.99 in gave a 1.45 peak with +4 dB). A louder small-speaker sound is for the game
 // to author, through a bank profile (snapshot) ahead of its own limiter.
+// What remains is the EQ's own transient on a hard onset, before the compressor's attack acts
+// (measured, core_output_stage_test PresetsNeverRaiseTheLevel): +1.83 % with TELEVISION at amount 1
+// (1 kHz at 0.99 from phase 0: 0.9901 -> 1.0082) and +1.68 % with COMPACT_SPEAKER at amount 1 (60 Hz
+// at 0.1 starting at its peak). No ceiling is applied (owner decision).
 //
 // The memory is taken at create for every system (also mode OFF): a mode change or the tool's device
 // preview can switch the stage on in any running game (FINAL §1.6).
