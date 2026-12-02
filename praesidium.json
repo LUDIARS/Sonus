@@ -1748,6 +1748,27 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "platform/src/linux/alsa_endpoint_info.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "linux"
+      ]
     }
   ],
   "web": []

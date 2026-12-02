@@ -11,16 +11,19 @@
 
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "snd/base/allocator.hpp"
 #include "snd/platform/audio_driver.hpp"
 #include "snd/platform/clock.hpp"
 #include "snd/platform/cpu.hpp"
+#include "snd/platform/device_info.hpp"
 #include "snd/platform/output_device.hpp"
 #include "snd/test/rt_guard.hpp"
 #include "snd/test/test.hpp"
@@ -375,4 +378,146 @@ SND_TEST(Alsa, AudioDriverOverFilePluginUnderStress) {
   SND_CHECK_EQ(valid + s.core.lostFrames, s.core.framesConsumed);
   SND_CHECK(silent >= s.core.lostFrames);
   SND_CHECK_EQ(s.workgroup, WorkgroupJoinResult::NoWorkgroup);
+}
+
+// ---- Device info (D-226, WP-02): what a successful open publishes ----
+
+namespace {
+
+struct InfoEvents {
+  std::atomic<std::uint32_t> lost{0}, changed{0};
+  std::atomic<std::uint32_t> changedWithoutLost{0};
+  // Generation seen by the listener when CHANGED arrives: the info was published before it.
+  std::atomic<std::uint32_t> genAtChanged{0};
+  PlatformOutputDevice* device = nullptr;
+  static void Fn(void* u, const snd::DeviceEvent* e) {
+    auto* s = static_cast<InfoEvents*>(u);
+    if (e->kind == SND_DEVICE_EVENT_LOST) {
+      s->lost.fetch_add(1);
+    } else if (e->kind == SND_DEVICE_EVENT_CHANGED) {
+      if (s->changed.load() >= s->lost.load()) s->changedWithoutLost.fetch_add(1);
+      s->changed.fetch_add(1);
+      // Test only: the info lock is never held together with the event lock.
+      s->genAtChanged.store(s->device->CurrentDeviceInfo(nullptr));
+    }
+  }
+};
+
+bool ZeroInfo(const DeviceInfo& d) {
+  if (d.kind != 0u || d.transport != 0u || d.speakerMask != 0u || d.flags != 0u) return false;
+  for (char c : d.name) {
+    if (c != '\0') return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+SND_TEST(Alsa, OpenPublishesTheDeviceInfoOnce) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  OutputDeviceOptions o = Options("sndnull", kNullConfig);
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, acc, &o);
+  SND_REQUIRE(d != nullptr);
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 0u);
+  Ramp r;
+  SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  // A private configuration says nothing about the hardware: unknown, with the PCM name.
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(info.speakerMask, 0u);
+  SND_CHECK_EQ(info.flags, 0u);
+  SND_CHECK_EQ(std::string(info.name), std::string("sndnull"));
+  SND_REQUIRE(d->Start());
+  SND_CHECK(WaitCalls(r, 3));
+  d->Stop();
+  d->Close();
+  // Same device again: identical info, not republished; the info of the last open stays after Close.
+  SND_REQUIRE(d->Open(snd::DeviceDesc{44100, 1, 128, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  d->Close();
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(std::string(info.name), std::string("sndnull"));
+  DestroyOutputDevice(d, acc);
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+SND_TEST(Alsa, FailedOpenPublishesNothing) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  const char* names[] = {"does-not-exist", "hw:99,0"};
+  for (const char* name : names) {
+    // Private configuration (no such PCM) and the system configuration (no such card).
+    for (int priv = 1; priv >= 0; --priv) {
+      OutputDeviceOptions o = Options(name, priv != 0 ? kNullConfig : nullptr);
+      PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, acc, &o);
+      SND_REQUIRE(d != nullptr);
+      Ramp r;
+      SND_CHECK(!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+      DeviceInfo info;
+      SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 0u);
+      SND_CHECK(ZeroInfo(info));
+      DestroyOutputDevice(d, acc);
+    }
+  }
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+// The system configuration's "null" PCM (alsa.conf) without a private configuration: the
+// non-private path reads snd_pcm_info (no card) and reports UNKNOWN with the PCM name.
+SND_TEST(Alsa, SystemNullPcmIsUnknown) {
+  OutputDeviceOptions o = Options("null", nullptr);
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+  SND_REQUIRE(d != nullptr);
+  Ramp r;
+  if (!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r)) {
+    snd::test::Note("system \"null\" PCM not available here: not checked");
+    DestroyOutputDevice(d, snd::base::DefaultAllocator());
+    return;
+  }
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(std::string(info.name), std::string("null"));
+  d->Close();
+  DestroyOutputDevice(d, snd::base::DefaultAllocator());
+}
+
+// D-63 loss and re-open (pipe reader exits -> -EIO; pattern of indep_alsa_test.cpp): every re-open
+// publishes the same info, so the generation stays 1; it is current when CHANGED arrives; no CHANGED
+// without a LOST before it.
+SND_TEST(Alsa, ReopenAfterLossKeepsTheGeneration) {
+  signal(SIGPIPE, SIG_IGN);  // the pipe reader exits on purpose
+  const char* cfg =
+      "pcm.dnull { type null } "
+      "pcm.dpipe { type file slave.pcm \"dnull\" file \"|head -c 60000 >/dev/null\" format \"raw\" }";
+  OutputDeviceOptions o = Options("dpipe", cfg);
+  o.reopenIntervalMs = 30;
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+  SND_REQUIRE(d != nullptr);
+  InfoEvents ev;
+  ev.device = d;
+  d->SetEventListener(&InfoEvents::Fn, &ev);
+  Ramp r;
+  SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(nullptr), 1u);
+  SND_REQUIRE(d->Start());
+  const std::uint64_t deadline = MonotonicNanoseconds() + 5000000000ull;
+  while (ev.changed.load() < 2u && MonotonicNanoseconds() < deadline) SleepFor(1000000);
+  d->Stop();
+  const DeviceStats st = d->Stats();
+  snd::test::Note("lost %u changed %u reopens %llu", ev.lost.load(), ev.changed.load(),
+                  static_cast<unsigned long long>(st.reopens));
+  SND_CHECK(ev.lost.load() >= 2u);
+  SND_CHECK(ev.changed.load() >= 2u);
+  SND_CHECK_EQ(ev.changedWithoutLost.load(), 0u);
+  SND_CHECK_EQ(ev.genAtChanged.load(), 1u);
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(std::string(info.name), std::string("dpipe"));
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  d->SetEventListener(nullptr, nullptr);
+  d->Close();
+  DestroyOutputDevice(d, snd::base::DefaultAllocator());
 }
