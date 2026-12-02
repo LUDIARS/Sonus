@@ -1,0 +1,1583 @@
+diff --git a/bank/test/CMakeLists.txt b/bank/test/CMakeLists.txt
+index e905180..c86d037 100644
+--- a/bank/test/CMakeLists.txt
++++ b/bank/test/CMakeLists.txt
+@@ -137,3 +137,6 @@ target_link_libraries(bank_indep_mixed11_thread_test PRIVATE Threads::Threads)
+ set_tests_properties(bank_indep_mixed11_thread_test PROPERTIES TIMEOUT 600)
+ # Re-check of 7e2155b: dependencies resolve by bankId + hash (matching / mismatching copies, request order, Abort).
+ snd_add_test(bank_indep_hashcopy11_test SOURCES indep_bank_hashcopy11_test.cpp fixture_bank.cpp LINK sonus_bank sonus_io sonus_mocks)
++# WP-09 independent tests: bank format 2.2 OPRF chunk and its validation (bank-format.md §6, §8).
++snd_add_test(bank_indep_oprf_test SOURCES indep_oprf_test.cpp fixture_bank.cpp LINK sonus_bank sonus_mocks)
++set_tests_properties(bank_indep_oprf_test PROPERTIES TIMEOUT 600)
+diff --git a/bank/test/indep_oprf_test.cpp b/bank/test/indep_oprf_test.cpp
+new file mode 100644
+index 0000000..57bb22a
+--- /dev/null
++++ b/bank/test/indep_oprf_test.cpp
+@@ -0,0 +1,731 @@
++// Independent tests of bank format 2.2: the optional table chunk OPRF (D-233) and its validation.
++// Written from spec/interface/bank-format.md (§5 table chunks, §6 the OPRF column table, §6.1, §7,
++// §8 rule 5) and CONTRACTS.md D-233, not from the checker's code. Banks are hand-built with the test
++// writer (fixture_writer.hpp), which is independent of buildtool.
++//  - Valid rows read back column by column; absent optional columns read their defaults
++//    (stageAmount 1, transitionMs -1, the rest 0).
++//  - Required columns (id, kindMask) missing -> CORRUPT; unknown extra columns are ignored;
++//    a column of the wrong element size or a column id given twice -> CORRUPT.
++//  - Row counts 0 / 64 pass, 65 is CORRUPT; kindMask 0 and duplicate ids are CORRUPT and named.
++//  - Masks and enum values above the known values (0xFFFFFFFF) are accepted.
++//  - The three float columns: ±0, subnormals, the range ends pass; the next float beyond, NaN
++//    (every payload, both signs, quiet and signalling) and ±inf are CORRUPT, named by chunk /
++//    column / row.
++//  - An OPRF of an unknown chunk version is ignored (optional chunk), even with invalid rows.
++//  - Truncated, bit-flipped and re-signed mutated OPRF banks never crash the checker or the view
++//    (run under the address + undefined sanitizer); ParseBank and CheckBank always agree.
++// Float edge values are written as bit patterns (no libm).
++#include "snd/test/aligned_alloc.hpp"
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <limits>
++#include <vector>
++
++#include "fixture_writer.hpp"
++#include "snd/bank/bank_view.hpp"
++#include "snd/bank/validate.hpp"
++#include "snd/base/crc32c.hpp"
++#include "snd/format/bank_check.hpp"
++#include "snd/test/test.hpp"
++#include "snd/types.h"
++#include "test_support.hpp"
++
++namespace bf = snd::bank_format;
++namespace ck = snd::bank_format::check;
++namespace bc = snd::bank::col;
++
++namespace {
++
++constexpr std::uint32_t kOPRF = bf::chunk::OPRF;
++constexpr std::uint32_t kNoneIdx = 0xFFFFFFFFu;
++
++// Column ids from bank-format.md §6 (OPRF table).
++enum : std::uint16_t {
++  kId = 0, kKindMask = 1, kTransportMask = 2, kLayoutMask = 3, kSnapshot = 4, kSpatial = 5, kLatency = 6,
++  kLatencyOffset = 7, kStage = 8, kStageAmount = 9, kTransition = 10, kPriority = 11, kFlags = 12
++};
++
++float F(std::uint32_t bits) {
++  float f;
++  std::memcpy(&f, &bits, 4);
++  return f;
++}
++std::uint32_t Bits(float f) {
++  std::uint32_t b;
++  std::memcpy(&b, &f, 4);
++  return b;
++}
++
++struct Row {
++  std::uint32_t id = 0, kindMask = 0, transportMask = 0, layoutMask = 0, snapshot = 0, spatial = 0, latency = 0;
++  float latencyOffsetMs = 0.0f;
++  std::uint32_t stage = 0;
++  float stageAmount = 1.0f, transitionMs = -1.0f;
++  std::uint32_t priority = 0, flags = 0;
++};
++
++fixture::Column U32Col(std::uint16_t id, const std::vector<std::uint32_t>& v) {
++  fixture::Column c;
++  c.id = id;
++  c.elemBytes = 4;
++  c.data.resize(v.size() * 4u);
++  if (!v.empty()) std::memcpy(c.data.data(), v.data(), v.size() * 4u);
++  return c;
++}
++fixture::Column F32Col(std::uint16_t id, const std::vector<float>& v) {
++  fixture::Column c;
++  c.id = id;
++  c.elemBytes = 4;
++  c.data.resize(v.size() * 4u);
++  if (!v.empty()) std::memcpy(c.data.data(), v.data(), v.size() * 4u);
++  return c;
++}
++
++// All 13 columns, one entry per row.
++std::vector<fixture::Column> AllColumns(const std::vector<Row>& rows) {
++  std::vector<std::uint32_t> u[11];
++  std::vector<float> f[3];
++  for (const Row& r : rows) {
++    u[0].push_back(r.id);
++    u[1].push_back(r.kindMask);
++    u[2].push_back(r.transportMask);
++    u[3].push_back(r.layoutMask);
++    u[4].push_back(r.snapshot);
++    u[5].push_back(r.spatial);
++    u[6].push_back(r.latency);
++    f[0].push_back(r.latencyOffsetMs);
++    u[7].push_back(r.stage);
++    f[1].push_back(r.stageAmount);
++    f[2].push_back(r.transitionMs);
++    u[8].push_back(r.priority);
++    u[9].push_back(r.flags);
++  }
++  return {U32Col(kId, u[0]),        U32Col(kKindMask, u[1]),   U32Col(kTransportMask, u[2]),
++          U32Col(kLayoutMask, u[3]), U32Col(kSnapshot, u[4]),  U32Col(kSpatial, u[5]),
++          U32Col(kLatency, u[6]),   F32Col(kLatencyOffset, f[0]), U32Col(kStage, u[7]),
++          F32Col(kStageAmount, f[1]), F32Col(kTransition, f[2]), U32Col(kPriority, u[8]),
++          U32Col(kFlags, u[9])};
++}
++
++// n valid rows with distinct ids and every column non-default.
++std::vector<Row> ValidRows(std::uint32_t n) {
++  std::vector<Row> rows(n);
++  for (std::uint32_t i = 0; i < n; ++i) {
++    Row& r = rows[i];
++    r.id = 0x1000u + i * 7u;
++    r.kindMask = 1u << SND_DEVICE_KIND_HEADPHONES;
++    r.transportMask = 1u << SND_DEVICE_TRANSPORT_USB;
++    r.layoutMask = 1u << SND_SPEAKER_LAYOUT_STEREO;
++    r.snapshot = 0xABC0u + i;
++    r.spatial = SND_SPATIAL_MODE_BINAURAL;
++    r.latency = SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET;
++    r.latencyOffsetMs = 40.0f;
++    r.stage = SND_OUTPUT_STAGE_TELEVISION;
++    r.stageAmount = 0.5f;
++    r.transitionMs = 300.0f;
++    r.priority = i;
++    r.flags = 0;
++  }
++  return rows;
++}
++
++std::vector<std::uint8_t> BankWith(std::vector<fixture::Column> cols, std::uint32_t rows) {
++  fixture::Bank b;
++  b.Table(kOPRF, rows, std::move(cols));
++  return b.Build();
++}
++std::vector<std::uint8_t> BankWithRows(const std::vector<Row>& rows) {
++  return BankWith(AllColumns(rows), static_cast<std::uint32_t>(rows.size()));
++}
++
++snd_result Check(const std::vector<std::uint8_t>& b, ck::CheckError* err = nullptr) {
++  fixture::Image img(b);
++  ck::CheckedBank out;
++  ck::CheckError local;
++  return ck::CheckBank(img.data(), img.size(), ck::CheckOptions{}, &out, err != nullptr ? err : &local,
++                       &snd::base::Crc32cUpdate);
++}
++
++// Parses and walks every OPRF column of every row (ASan sees any read past the image).
++struct Parsed {
++  snd_result result = SND_OK;
++  std::uint32_t rows = 0;
++  bool present = false;
++  std::vector<Row> read;
++};
++Parsed ParseAndRead(const std::vector<std::uint8_t>& b) {
++  fixture::Image img(b);
++  snd::bank::BankView view;
++  snd::bank::ParseError err;
++  snd::bank::ParseOptions o;
++  Parsed p;
++  p.result = snd::bank::ParseBank(img.data(), img.size(), o, &view, &err);
++  if (p.result != SND_OK) return p;
++  p.present = view.HasChunk(kOPRF);
++  p.rows = view.Rows(kOPRF);
++  const auto id = view.Column<bc::OPRF_id>();
++  const auto km = view.Column<bc::OPRF_kindMask>();
++  const auto tm = view.Column<bc::OPRF_transportMask>();
++  const auto lm = view.Column<bc::OPRF_layoutMask>();
++  const auto sn = view.Column<bc::OPRF_snapshot>();
++  const auto sp = view.Column<bc::OPRF_spatialMode>();
++  const auto lp = view.Column<bc::OPRF_latencyPolicy>();
++  const auto lo = view.Column<bc::OPRF_latencyOffsetMs>();
++  const auto st = view.Column<bc::OPRF_stagePreset>();
++  const auto sa = view.Column<bc::OPRF_stageAmount>();
++  const auto tr = view.Column<bc::OPRF_transitionMs>();
++  const auto pr = view.Column<bc::OPRF_priority>();
++  const auto fl = view.Column<bc::OPRF_flags>();
++  for (std::uint32_t r = 0; r < p.rows; ++r) {
++    Row x;
++    x.id = id.Get(r);
++    x.kindMask = km.Get(r);
++    x.transportMask = tm.Get(r);
++    x.layoutMask = lm.Get(r);
++    x.snapshot = sn.Get(r);
++    x.spatial = sp.Get(r);
++    x.latency = lp.Get(r);
++    x.latencyOffsetMs = lo.Get(r);
++    x.stage = st.Get(r);
++    x.stageAmount = sa.Get(r);
++    x.transitionMs = tr.Get(r);
++    x.priority = pr.Get(r);
++    x.flags = fl.Get(r);
++    p.read.push_back(x);
++  }
++  return p;
++}
++
++bool SameRow(const Row& a, const Row& b) {
++  return a.id == b.id && a.kindMask == b.kindMask && a.transportMask == b.transportMask &&
++         a.layoutMask == b.layoutMask && a.snapshot == b.snapshot && a.spatial == b.spatial &&
++         a.latency == b.latency && Bits(a.latencyOffsetMs) == Bits(b.latencyOffsetMs) && a.stage == b.stage &&
++         Bits(a.stageAmount) == Bits(b.stageAmount) && Bits(a.transitionMs) == Bits(b.transitionMs) &&
++         a.priority == b.priority && a.flags == b.flags;
++}
++
++// Expects CORRUPT naming OPRF, the column and the row (parse agrees).
++void ExpectNamed(const std::vector<std::uint8_t>& b, std::uint32_t column, std::uint32_t row, const char* what) {
++  ck::CheckError err;
++  const snd_result r = Check(b, &err);
++  SND_CHECK_MSG(r == SND_ERR_CORRUPT, "%s: result %d", what, static_cast<int>(r));
++  SND_CHECK_MSG(err.chunk == kOPRF, "%s: chunk 0x%08x", what, err.chunk);
++  SND_CHECK_MSG(err.column == column, "%s: column %u (expected %u)", what, err.column, column);
++  SND_CHECK_MSG(err.row == row, "%s: row %u (expected %u)", what, err.row, row);
++  SND_CHECK_MSG(std::strncmp(err.message, "OPRF", 4) == 0, "%s: message '%s'", what, err.message);
++  SND_CHECK_MSG(ParseAndRead(b).result == r, "%s: parse disagrees", what);
++}
++
++void ExpectOk(const std::vector<std::uint8_t>& b, const char* what) {
++  ck::CheckError err;
++  const snd_result r = Check(b, &err);
++  SND_CHECK_MSG(r == SND_OK, "%s: result %d (%s)", what, static_cast<int>(r), err.message);
++  SND_CHECK_MSG(ParseAndRead(b).result == SND_OK, "%s: parse disagrees", what);
++}
++
++}  // namespace
++
++// --- layout: the chunk and its columns as documented -------------------------------------------------
++
++SND_TEST(IndepOprf, FormatDeclaresTheDocumentedChunkAndColumns) {
++  SND_CHECK_EQ(bf::kFormatMajor, 2);
++  SND_CHECK_EQ(bf::kFormatMinor, 2);
++  // OPRF is the last known chunk (appended after ALIS) and a table.
++  SND_CHECK_EQ(bf::kChunks[ck::kKnownChunkCount - 1].fourcc, kOPRF);
++  SND_CHECK_EQ(bf::kChunks[ck::kKnownChunkCount - 2].fourcc, bf::chunk::ALIS);
++  SND_CHECK(bf::kChunks[ck::kKnownChunkCount - 1].kind == bf::ChunkKind::Table);
++  SND_CHECK_EQ(ck::KnownColumnCount(kOPRF), 13u);
++  SND_CHECK_EQ(static_cast<std::uint32_t>(bf::NameKind::OutputProfile), 8u);
++  struct Expect {
++    std::uint16_t id;
++    bf::ColumnType type;
++    bool required;
++  };
++  const Expect e[13] = {{kId, bf::ColumnType::U32, true},          {kKindMask, bf::ColumnType::U32, true},
++                        {kTransportMask, bf::ColumnType::U32, false}, {kLayoutMask, bf::ColumnType::U32, false},
++                        {kSnapshot, bf::ColumnType::U32, false},    {kSpatial, bf::ColumnType::U32, false},
++                        {kLatency, bf::ColumnType::U32, false},     {kLatencyOffset, bf::ColumnType::F32, false},
++                        {kStage, bf::ColumnType::U32, false},       {kStageAmount, bf::ColumnType::F32, false},
++                        {kTransition, bf::ColumnType::F32, false},  {kPriority, bf::ColumnType::U32, false},
++                        {kFlags, bf::ColumnType::U32, false}};
++  for (const Expect& x : e) {
++    const bf::ColumnInfo* info = ck::FindColumnInfo(kOPRF, x.id);
++    SND_REQUIRE(info != nullptr);
++    SND_CHECK(info->type == x.type);
++    SND_CHECK_EQ(info->required != 0, x.required);
++  }
++  SND_CHECK(ck::FindColumnInfo(kOPRF, 13) == nullptr);
++  // Typed defaults (§6): stageAmount 1, transitionMs -1, everything else 0.
++  SND_CHECK_EQ(Bits(bc::OPRF_stageAmount::kDefault), 0x3F800000u);
++  SND_CHECK_EQ(Bits(bc::OPRF_transitionMs::kDefault), 0xBF800000u);
++  SND_CHECK_EQ(Bits(bc::OPRF_latencyOffsetMs::kDefault), 0u);
++  SND_CHECK_EQ(bc::OPRF_transportMask::kDefault, 0u);
++  SND_CHECK_EQ(bc::OPRF_priority::kDefault, 0u);
++}
++
++// --- valid chunks ------------------------------------------------------------------------------------
++
++SND_TEST(IndepOprf, EveryColumnReadsBackBitExact) {
++  std::vector<Row> rows = ValidRows(5);
++  rows[1].latencyOffsetMs = -1000.0f;
++  rows[1].stageAmount = 0.0f;
++  rows[1].transitionMs = 10000.0f;
++  rows[2].latencyOffsetMs = 1000.0f;
++  rows[2].stageAmount = 1.0f;
++  rows[2].transitionMs = 0.0f;
++  rows[3].flags = 0xFFFFFFFFu;  // reserved: readers ignore, the checker does not reject
++  rows[4].priority = 0xFFFFFFFFu;
++  const std::vector<std::uint8_t> b = BankWithRows(rows);
++  ExpectOk(b, "five valid rows");
++  const Parsed p = ParseAndRead(b);
++  SND_REQUIRE_EQ(p.result, SND_OK);
++  SND_CHECK(p.present);
++  SND_REQUIRE_EQ(p.rows, 5u);
++  for (std::uint32_t r = 0; r < 5; ++r) SND_CHECK_MSG(SameRow(p.read[r], rows[r]), "row %u", r);
++}
++
++SND_TEST(IndepOprf, AbsentOptionalColumnsReadTheirDefaults) {
++  // Only the two required columns.
++  const std::vector<std::uint8_t> b =
++      BankWith({U32Col(kId, {11u, 22u}), U32Col(kKindMask, {1u << SND_DEVICE_KIND_HDMI, 0xFFFFFFFFu})}, 2);
++  ExpectOk(b, "required columns only");
++  const Parsed p = ParseAndRead(b);
++  SND_REQUIRE_EQ(p.rows, 2u);
++  for (const Row& r : p.read) {
++    SND_CHECK_EQ(r.transportMask, 0u);
++    SND_CHECK_EQ(r.layoutMask, 0u);
++    SND_CHECK_EQ(r.snapshot, 0u);
++    SND_CHECK_EQ(r.spatial, 0u);
++    SND_CHECK_EQ(r.latency, 0u);
++    SND_CHECK_EQ(Bits(r.latencyOffsetMs), 0u);
++    SND_CHECK_EQ(r.stage, 0u);
++    SND_CHECK_EQ(Bits(r.stageAmount), 0x3F800000u);  // 1
++    SND_CHECK_EQ(Bits(r.transitionMs), 0xBF800000u); // -1 = not authored
++    SND_CHECK_EQ(r.priority, 0u);
++    SND_CHECK_EQ(r.flags, 0u);
++  }
++  // Each optional column absent alone: the bank passes and that column reads its default.
++  for (std::uint16_t c = kTransportMask; c <= kFlags; ++c) {
++    std::vector<fixture::Column> cols = AllColumns(ValidRows(3));
++    cols.erase(cols.begin() + c);
++    const std::vector<std::uint8_t> bc2 = BankWith(cols, 3);
++    ExpectOk(bc2, "one optional column absent");
++    const Parsed q = ParseAndRead(bc2);
++    SND_REQUIRE_EQ(q.rows, 3u);
++    const Row& r = q.read[2];
++    if (c == kStageAmount) {
++      SND_CHECK_EQ(Bits(r.stageAmount), 0x3F800000u);
++    } else if (c == kTransition) {
++      SND_CHECK_EQ(Bits(r.transitionMs), 0xBF800000u);
++    } else if (c == kLatencyOffset) {
++      SND_CHECK_EQ(Bits(r.latencyOffsetMs), 0u);
++    } else {
++      const std::uint32_t got[13] = {r.id,       r.kindMask, r.transportMask, r.layoutMask, r.snapshot,
++                                     r.spatial,  r.latency,  0u,              r.stage,      0u,
++                                     0u,         r.priority, r.flags};
++      SND_CHECK_MSG(got[c] == 0u, "column %u reads %u", c, got[c]);
++    }
++  }
++}
++
++SND_TEST(IndepOprf, RequiredColumnMissingIsCorrupt) {
++  for (std::uint16_t c : {kId, kKindMask}) {
++    std::vector<fixture::Column> cols = AllColumns(ValidRows(2));
++    cols.erase(cols.begin() + c);
++    ck::CheckError err;
++    const std::vector<std::uint8_t> b = BankWith(cols, 2);
++    SND_CHECK_EQ(Check(b, &err), SND_ERR_CORRUPT);
++    SND_CHECK_EQ(err.chunk, kOPRF);
++    SND_CHECK_EQ(ParseAndRead(b).result, SND_ERR_CORRUPT);
++  }
++  // Even with zero rows a required column must be present (§5: "必須列が無ければ破損").
++  std::vector<fixture::Column> cols = AllColumns({});
++  cols.erase(cols.begin() + kKindMask);
++  SND_CHECK_EQ(Check(BankWith(cols, 0)), SND_ERR_CORRUPT);
++}
++
++SND_TEST(IndepOprf, UnknownExtraColumnsAreIgnored) {
++  std::vector<Row> rows = ValidRows(3);
++  std::vector<fixture::Column> cols = AllColumns(rows);
++  cols.push_back(U32Col(13, {0xFFFFFFFFu, 0u, 7u}));          // a future column
++  fixture::Column wide;                                          // of an element size the format does not know
++  wide.id = 200;
++  wide.elemBytes = 8;
++  wide.data.assign(3 * 8, 0xEE);
++  cols.push_back(wide);
++  const std::vector<std::uint8_t> b = BankWith(cols, 3);
++  ExpectOk(b, "unknown extra columns");
++  const Parsed p = ParseAndRead(b);
++  SND_REQUIRE_EQ(p.rows, 3u);
++  for (std::uint32_t r = 0; r < 3; ++r) SND_CHECK(SameRow(p.read[r], rows[r]));
++  // Columns in any order (§5 "列の並び順は任意").
++  std::vector<fixture::Column> rev = AllColumns(rows);
++  std::vector<fixture::Column> reversed(rev.rbegin(), rev.rend());
++  const std::vector<std::uint8_t> b2 = BankWith(reversed, 3);
++  ExpectOk(b2, "columns reversed");
++  const Parsed q = ParseAndRead(b2);
++  SND_REQUIRE_EQ(q.rows, 3u);
++  for (std::uint32_t r = 0; r < 3; ++r) SND_CHECK(SameRow(q.read[r], rows[r]));
++}
++
++SND_TEST(IndepOprf, WrongElementSizeOrRepeatedColumnIsCorrupt) {
++  // §5: elemBytes must match the type (U32 / F32 = 4).
++  for (std::uint16_t c = 0; c <= kFlags; ++c) {
++    for (std::uint16_t elem : {std::uint16_t{1}, std::uint16_t{2}, std::uint16_t{8}, std::uint16_t{0}}) {
++      std::vector<fixture::Column> cols = AllColumns(ValidRows(2));
++      cols[c].elemBytes = elem;
++      cols[c].data.assign(static_cast<std::size_t>(elem) * 2u, 0);
++      ck::CheckError err;
++      const std::vector<std::uint8_t> b = BankWith(cols, 2);
++      SND_CHECK_MSG(Check(b, &err) == SND_ERR_CORRUPT, "column %u elemBytes %u accepted", c, elem);
++      SND_CHECK_EQ(err.chunk, kOPRF);
++      SND_CHECK_EQ(ParseAndRead(b).result, SND_ERR_CORRUPT);
++    }
++  }
++  // A column id given twice (§5 "同じ列 ID が 2 回出たら破損").
++  for (std::uint16_t c = 0; c <= kFlags; ++c) {
++    std::vector<fixture::Column> cols = AllColumns(ValidRows(2));
++    cols.push_back(cols[c]);
++    SND_CHECK_MSG(Check(BankWith(cols, 2)) == SND_ERR_CORRUPT, "column %u twice accepted", c);
++  }
++  // A column array shorter than rowCount runs past the chunk or into the next column: never OK
++  // with the declared row count larger than the data (last column, nothing after it).
++  {
++    fixture::Bank bank;
++    std::vector<fixture::Column> cols = AllColumns(ValidRows(2));
++    bank.Table(kOPRF, 0x40000000u, cols);
++    SND_CHECK_EQ(Check(bank.Build()), SND_ERR_CORRUPT);
++  }
++}
++
++SND_TEST(IndepOprf, RowCounts0And64PassAnd65IsCorrupt) {
++  {
++    const std::vector<std::uint8_t> b = BankWithRows({});
++    ExpectOk(b, "0 rows");
++    const Parsed p = ParseAndRead(b);
++    SND_CHECK_EQ(p.rows, 0u);
++  }
++  {
++    const std::vector<std::uint8_t> b = BankWithRows(ValidRows(64));
++    ExpectOk(b, "64 rows");
++    SND_CHECK_EQ(ParseAndRead(b).rows, 64u);
++  }
++  for (std::uint32_t n : {65u, 66u, 1000u}) {
++    ck::CheckError err;
++    const std::vector<std::uint8_t> b = BankWithRows(ValidRows(n));
++    SND_CHECK_MSG(Check(b, &err) == SND_ERR_CORRUPT, "%u rows accepted", n);
++    SND_CHECK_EQ(err.chunk, kOPRF);
++    SND_CHECK(std::strncmp(err.message, "OPRF", 4) == 0);
++    SND_CHECK_EQ(ParseAndRead(b).result, SND_ERR_CORRUPT);
++  }
++  // A bank without OPRF has no profile rows.
++  fixture::Bank none;
++  none.Table(bf::chunk::ALIS, 0, {U32Col(0, {}), U32Col(1, {})});
++  const Parsed p = ParseAndRead(none.Build());
++  SND_CHECK_EQ(p.result, SND_OK);
++  SND_CHECK(!p.present);
++  SND_CHECK_EQ(p.rows, 0u);
++}
++
++SND_TEST(IndepOprf, KindMaskZeroIsCorruptAndNamed) {
++  for (std::uint32_t at : {0u, 1u, 63u}) {
++    std::vector<Row> rows = ValidRows(64);
++    rows[at].kindMask = 0;
++    ExpectNamed(BankWithRows(rows), kKindMask, at, "kindMask 0");
++  }
++}
++
++SND_TEST(IndepOprf, DuplicateIdIsCorruptAndNamed) {
++  struct Pair {
++    std::uint32_t a, b;
++  };
++  for (const Pair pr : {Pair{0, 1}, Pair{0, 63}, Pair{30, 31}, Pair{5, 40}}) {
++    std::vector<Row> rows = ValidRows(64);
++    rows[pr.b].id = rows[pr.a].id;
++    ck::CheckError err;
++    const std::vector<std::uint8_t> b = BankWithRows(rows);
++    SND_CHECK_EQ(Check(b, &err), SND_ERR_CORRUPT);
++    SND_CHECK_EQ(err.chunk, kOPRF);
++    SND_CHECK_EQ(err.column, static_cast<std::uint32_t>(kId));
++    // The spec names "the row"; either of the two rows of the pair names the duplicate.
++    SND_CHECK_MSG(err.row == pr.a || err.row == pr.b, "row %u for duplicate (%u, %u)", err.row, pr.a, pr.b);
++    SND_CHECK_EQ(ParseAndRead(b).result, SND_ERR_CORRUPT);
++  }
++  // id 0 is an ordinary value (only duplicates are rejected), and so is 0xFFFFFFFF.
++  std::vector<Row> rows = ValidRows(3);
++  rows[0].id = 0;
++  rows[1].id = 0xFFFFFFFFu;
++  ExpectOk(BankWithRows(rows), "ids 0 and 0xFFFFFFFF");
++}
++
++SND_TEST(IndepOprf, UnknownMaskBitsAndEnumValuesAreAccepted) {
++  std::vector<Row> rows = ValidRows(4);
++  rows[0].kindMask = 0xFFFFFFFFu;
++  rows[0].transportMask = 0xFFFFFFFFu;
++  rows[0].layoutMask = 0xFFFFFFFFu;
++  rows[1].kindMask = 0x80000000u;  // only a bit no kind has
++  rows[1].transportMask = 1u << 31;
++  rows[1].layoutMask = 1u << 7;
++  rows[2].spatial = 0xFFFFFFFFu;
++  rows[2].latency = 0xFFFFFFFFu;
++  rows[2].stage = 0xFFFFFFFFu;
++  rows[3].spatial = SND_SPATIAL_MODE_BINAURAL + 1u;
++  rows[3].latency = SND_LATENCY_POLICY_OFFSET_ONLY + 1u;
++  rows[3].stage = SND_OUTPUT_STAGE_TELEVISION + 1u;
++  rows[3].snapshot = 0xFFFFFFFFu;  // an id: no row check
++  const std::vector<std::uint8_t> b = BankWithRows(rows);
++  ExpectOk(b, "unknown bits and values");
++  const Parsed p = ParseAndRead(b);
++  SND_REQUIRE_EQ(p.rows, 4u);
++  for (std::uint32_t r = 0; r < 4; ++r) SND_CHECK(SameRow(p.read[r], rows[r]));
++}
++
++// --- float columns -----------------------------------------------------------------------------------
++
++namespace {
++struct FloatCase {
++  std::uint32_t bits;
++  bool ok;
++};
++void RunFloatCases(std::uint16_t column, const std::vector<FloatCase>& cases) {
++  for (const FloatCase& fc : cases) {
++    for (std::uint32_t at : {0u, 2u}) {
++      std::vector<Row> rows = ValidRows(3);
++      float* field = column == kLatencyOffset ? &rows[at].latencyOffsetMs
++                     : column == kStageAmount ? &rows[at].stageAmount
++                                              : &rows[at].transitionMs;
++      *field = F(fc.bits);
++      const std::vector<std::uint8_t> b = BankWithRows(rows);
++      if (fc.ok) {
++        ck::CheckError err;
++        const snd_result r = Check(b, &err);
++        SND_CHECK_MSG(r == SND_OK, "column %u bits 0x%08x row %u rejected: %s", column, fc.bits, at, err.message);
++        const Parsed p = ParseAndRead(b);
++        SND_CHECK_EQ(p.result, SND_OK);
++        if (p.rows == 3u) SND_CHECK(SameRow(p.read[at], rows[at]));
++      } else {
++        char what[64];
++        std::snprintf(what, sizeof(what), "column %u bits 0x%08x", column, fc.bits);
++        ExpectNamed(b, column, at, what);
++      }
++    }
++  }
++}
++// Shared by every float column: NaN payloads of both signs, quiet and signalling, and infinities.
++std::vector<FloatCase> NonFinite() {
++  return {{0x7FC00000u, false}, {0xFFC00000u, false}, {0x7F800001u, false}, {0xFF800001u, false},
++          {0x7FC12345u, false}, {0x7FFFFFFFu, false}, {0xFFFFFFFFu, false}, {0x7FA00000u, false},
++          {0x7F800000u, false}, {0xFF800000u, false}};
++}
++}  // namespace
++
++SND_TEST(IndepOprf, LatencyOffsetRangeIsMinus1000To1000Inclusive) {
++  std::vector<FloatCase> c = {
++      {0x00000000u, true},  {0x80000000u, true},  // ±0
++      {0x00000001u, true},  {0x80000001u, true},  // ±smallest subnormal
++      {0x007FFFFFu, true},  {0x807FFFFFu, true},  // ±largest subnormal
++      {0x447A0000u, true},  {0xC47A0000u, true},  // ±1000
++      {0x447A0001u, false}, {0xC47A0001u, false}, // the next float beyond ±1000
++      {0x447A4000u, false},                        // 1001
++      {0x7F7FFFFFu, false}, {0xFF7FFFFFu, false}, // ±FLT_MAX
++  };
++  for (const FloatCase& n : NonFinite()) c.push_back(n);
++  RunFloatCases(kLatencyOffset, c);
++}
++
++SND_TEST(IndepOprf, StageAmountRangeIs0To1Inclusive) {
++  std::vector<FloatCase> c = {
++      {0x00000000u, true},  // 0
++      {0x80000000u, true},  // -0 == 0: inside [0, 1]
++      {0x00000001u, true},  {0x007FFFFFu, true},  // subnormals
++      {0x3F800000u, true},  {0x3F7FFFFFu, true},  // 1 and the float below
++      {0x3F800001u, false},                        // the next float above 1
++      {0x80000001u, false}, {0x807FFFFFu, false}, // negative subnormals: below 0
++      {0xBF800000u, false},                        // -1 (a "not authored" sentinel is not allowed here)
++      {0x40000000u, false},
++  };
++  for (const FloatCase& n : NonFinite()) c.push_back(n);
++  RunFloatCases(kStageAmount, c);
++}
++
++SND_TEST(IndepOprf, TransitionIsFiniteAndAtMost10000) {
++  std::vector<FloatCase> c = {
++      {0x00000000u, true},  {0x80000000u, true},  // ±0
++      {0x00000001u, true},  {0x80000001u, true},  // subnormals (a negative one = not authored)
++      {0xBF800000u, true},                         // -1, the default
++      {0xFF7FFFFFu, true},                         // -FLT_MAX: finite and < 0 = not authored
++      {0xC61C4000u, true},                         // -10000
++      {0x461C4000u, true},                         // 10000
++      {0x461C3FFFu, true},                         // just below 10000
++      {0x461C4001u, false},                        // the next float above 10000
++      {0x7F7FFFFFu, false},                        // FLT_MAX
++  };
++  for (const FloatCase& n : NonFinite()) c.push_back(n);
++  RunFloatCases(kTransition, c);
++}
++
++SND_TEST(IndepOprf, FirstViolationIsNamedWhenSeveralRowsAreBad) {
++  // Each rule on its own row: whatever the order the checker uses, the reported (column, row)
++  // must be one of the violations, never a valid cell.
++  std::vector<Row> rows = ValidRows(8);
++  rows[2].kindMask = 0;
++  rows[5].stageAmount = F(0x7FC00000u);
++  rows[7].transitionMs = F(0x7F800000u);
++  ck::CheckError err;
++  SND_CHECK_EQ(Check(BankWithRows(rows), &err), SND_ERR_CORRUPT);
++  SND_CHECK_EQ(err.chunk, kOPRF);
++  const bool named = (err.column == kKindMask && err.row == 2) || (err.column == kStageAmount && err.row == 5) ||
++                     (err.column == kTransition && err.row == 7);
++  SND_CHECK_MSG(named, "named column %u row %u", err.column, err.row);
++}
++
++// --- chunk-level -------------------------------------------------------------------------------------
++
++SND_TEST(IndepOprf, UnknownChunkVersionIsIgnoredEvenWithInvalidRows) {
++  // D-233: "OPRF は任意のチャンク（知らない版のものは無視）"; §7: an optional chunk of an unknown version
++  // is ignored.
++  std::vector<Row> rows = ValidRows(70);  // too many rows ...
++  rows[3].kindMask = 0;                   // ... and a zero mask: none of it is read
++  fixture::Bank bank;
++  fixture::Chunk& c = bank.Table(kOPRF, 70, AllColumns(rows));
++  c.version = 2;
++  const std::vector<std::uint8_t> b = bank.Build();
++  ExpectOk(b, "OPRF version 2");
++  const Parsed p = ParseAndRead(b);
++  SND_CHECK_EQ(p.rows, 0u);
++}
++
++SND_TEST(IndepOprf, TwoOprfChunksAreCorrupt) {
++  fixture::Bank bank;
++  bank.Table(kOPRF, 1, AllColumns(ValidRows(1)));
++  bank.Table(kOPRF, 1, AllColumns(ValidRows(1)));
++  SND_CHECK_EQ(Check(bank.Build()), SND_ERR_CORRUPT);
++}
++
++SND_TEST(IndepOprf, OprfAlongsideOtherChunksAndBeforeThem) {
++  // The rich fixture bank plus an OPRF at the end of the chunk table and, separately, at its start
++  // (§2: chunk order in the file is free).
++  for (bool first : {false, true}) {
++    fixture::Bank bank = fixture::RichBank();
++    for (std::size_t i = 0; i < bank.chunks.size(); ++i) {  // the shared fixture may carry its own OPRF
++      if (bank.chunks[i].fourcc == kOPRF) bank.chunks.erase(bank.chunks.begin() + static_cast<std::ptrdiff_t>(i--));
++    }
++    fixture::Chunk c;
++    c.fourcc = kOPRF;
++    c.table = true;
++    c.flags = bf::kChunkTable;
++    c.rows = 4;
++    c.columns = AllColumns(ValidRows(4));
++    if (first) {
++      bank.chunks.insert(bank.chunks.begin(), c);
++    } else {
++      bank.chunks.push_back(c);
++    }
++    const std::vector<std::uint8_t> b = bank.Build();
++    ExpectOk(b, first ? "OPRF first" : "OPRF last");
++    SND_CHECK_EQ(ParseAndRead(b).rows, 4u);
++  }
++}
++
++// --- robustness (run under ASan / UBSan) -------------------------------------------------------------
++
++SND_TEST(IndepOprf, TruncationsAndBitFlipsNeverCrashAndAreRejected) {
++  const std::vector<std::uint8_t> b = BankWithRows(ValidRows(64));
++  std::size_t accepted = 0, disagree = 0;
++  for (std::size_t len = 0; len < b.size(); ++len) {
++    const std::vector<std::uint8_t> t(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(len));
++    const snd_result r = Check(t);
++    if (r == SND_OK) ++accepted;
++    if (r != ParseAndRead(t).result) ++disagree;
++  }
++  SND_CHECK_EQ(accepted, 0u);
++  SND_CHECK_EQ(disagree, 0u);
++  accepted = disagree = 0;
++  for (std::size_t i = 0; i < b.size(); ++i) {
++    std::vector<std::uint8_t> m = b;
++    m[i] ^= static_cast<std::uint8_t>(1u << (i % 8));
++    const snd_result r = Check(m);
++    if (r == SND_OK) ++accepted;
++    if (r != ParseAndRead(m).result) ++disagree;
++  }
++  SND_CHECK_EQ(accepted, 0u);  // both checksums cover every byte
++  SND_CHECK_EQ(disagree, 0u);
++}
++
++SND_TEST(IndepOprf, ResignedMutationsOfTheChunkNeverCrash) {
++  // Mutate the OPRF chunk bytes (table header, column directory, data), re-sign the bank, and walk
++  // every column through the view whenever it parses. Outcome is OK or CORRUPT, never anything else,
++  // and an accepted bank satisfies every §8 OPRF rule as read back.
++  const std::vector<std::uint8_t> base = BankWithRows(ValidRows(64));
++  std::uint64_t chunkTable;
++  std::memcpy(&chunkTable, base.data() + 72, 8);
++  std::uint64_t chunkOff, chunkBytes;
++  std::memcpy(&chunkOff, base.data() + chunkTable + 16, 8);
++  std::memcpy(&chunkBytes, base.data() + chunkTable + 24, 8);
++  testsupport::Rng rng(0x0F0F2202u);
++  std::size_t ok = 0, corrupt = 0, other = 0, ruleBroken = 0;
++  const std::uint32_t specials[] = {0u, 1u, 63u, 64u, 65u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu,
++                                    0x7FC00000u, 0x7F800000u, 0x447A0001u, 0x3F800001u, 0x461C4001u, 13u, 16u};
++  for (int iter = 0; iter < 20000; ++iter) {
++    std::vector<std::uint8_t> m = base;
++    const int edits = 1 + static_cast<int>(rng.Below(3));
++    for (int e = 0; e < edits; ++e) {
++      // Bias towards the header and the column directory (first 16 + 13 * 16 bytes).
++      const std::uint64_t span = rng.Below(4) == 0 ? chunkBytes : 16u + 13u * 16u;
++      const std::uint64_t at = chunkOff + (rng.Below(static_cast<std::uint32_t>(span)) & ~std::uint64_t{3});
++      if (at + 4 > m.size()) continue;
++      const std::uint32_t v = rng.Below(2) == 0 ? specials[rng.Below(sizeof(specials) / sizeof(specials[0]))]
++                                                : static_cast<std::uint32_t>(rng.Next());
++      std::memcpy(m.data() + at, &v, 4);
++    }
++    fixture::Bank::Rehash(m);
++    const snd_result r = Check(m);
++    const Parsed p = ParseAndRead(m);
++    if (p.result != r) ++other;
++    if (r == SND_OK) {
++      ++ok;
++      bool broken = p.rows > 64;
++      for (std::uint32_t i = 0; i < p.rows && i < p.read.size(); ++i) {
++        const Row& x = p.read[i];
++        broken = broken || x.kindMask == 0 || !(x.latencyOffsetMs >= -1000.0f && x.latencyOffsetMs <= 1000.0f) ||
++                 !(x.stageAmount >= 0.0f && x.stageAmount <= 1.0f) ||
++                 !(x.transitionMs <= 10000.0f && x.transitionMs >= -std::numeric_limits<float>::max());
++        for (std::uint32_t j = 0; j < i; ++j) broken = broken || p.read[j].id == x.id;
++      }
++      if (broken) ++ruleBroken;
++    } else if (r == SND_ERR_CORRUPT) {
++      ++corrupt;
++    } else {
++      ++other;
++    }
++  }
++  SND_CHECK_EQ(other, 0u);
++  SND_CHECK_EQ(ruleBroken, 0u);
++  SND_CHECK(ok > 0u);
++  SND_CHECK(corrupt > 0u);
++}
++
++
++SND_TEST(IndepOprf, A21BankLoadsWithNoProfileRows) {
++  // bank-format.md §7: a 2.1 bank (formatMinor 1, no OPRF) is read by the 2.2 runtime and has no rows;
++  // an older minor carrying an OPRF is read too (only the major is checked).
++  fixture::Bank old = fixture::RichBank();
++  for (std::size_t i = 0; i < old.chunks.size(); ++i) {
++    if (old.chunks[i].fourcc == kOPRF) old.chunks.erase(old.chunks.begin() + static_cast<std::ptrdiff_t>(i--));
++  }
++  old.formatMinor = 1;
++  const Parsed p = ParseAndRead(old.Build());
++  SND_CHECK_EQ(p.result, SND_OK);
++  SND_CHECK(!p.present);
++  SND_CHECK_EQ(p.rows, 0u);
++  fixture::Bank b;
++  b.formatMinor = 0;
++  b.Table(kOPRF, 2, AllColumns(ValidRows(2)));
++  const Parsed q = ParseAndRead(b.Build());
++  SND_CHECK_EQ(q.result, SND_OK);
++  SND_CHECK_EQ(q.rows, 2u);
++  // A newer minor (2.9) is read as well (§3 "ランタイムより新しくても読める").
++  b.formatMinor = 9;
++  SND_CHECK_EQ(ParseAndRead(b.Build()).rows, 2u);
++}
+diff --git a/buildtool/test/CMakeLists.txt b/buildtool/test/CMakeLists.txt
+index a0e4e35..fb1309f 100644
+--- a/buildtool/test/CMakeLists.txt
++++ b/buildtool/test/CMakeLists.txt
+@@ -72,3 +72,9 @@ snd_add_test(buildtool_output_profile_test
+   LINK sonus_buildtool sonus_bank sonus_mocks)
+ target_compile_definitions(buildtool_output_profile_test PRIVATE
+   SND_BUILDTOOL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
++
++# WP-09 independent tests: project kind outputProfile -> OPRF (project-format.md, bank-format.md §6).
++snd_add_test(buildtool_indep_output_profile_test
++  SOURCES indep_output_profile_test.cpp
++  LINK sonus_buildtool sonus_bank sonus_mocks)
++set_tests_properties(buildtool_indep_output_profile_test PROPERTIES TIMEOUT 600)
+diff --git a/buildtool/test/indep_output_profile_test.cpp b/buildtool/test/indep_output_profile_test.cpp
+new file mode 100644
+index 0000000..a0e4fa2
+--- /dev/null
++++ b/buildtool/test/indep_output_profile_test.cpp
+@@ -0,0 +1,815 @@
++// Independent tests of the project object `outputProfile` -> bank chunk OPRF (bank format 2.2, D-233 /
++// D-234). Written from spec/interface/project-format.md (the outputProfile section: members, defaults,
++// ranges, errors, warnings; §3 bank assignment) and bank-format.md §6 / §6.1, not from the emitter.
++// Name -> value expectations come from the SND_* constants of snd/types.h; the name lists are copied
++// from project-format.md (not from output_profile_names.hpp, which is under test).
++//
++// Projects are held in memory (ProjectSource) and built into memory (memoryOutput); banks are read
++// back with the runtime's ParseBank, so every bank the tests look at also passes the shared checker.
++#include "snd/test/aligned_alloc.hpp"
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++#include "snd/bank/bank_view.hpp"
++#include "snd/bank/validate.hpp"
++#include "snd/buildtool/build.hpp"
++#include "snd/buildtool/diagnostics.hpp"
++#include "snd/buildtool/source.hpp"
++#include "snd/format/bank_format.hpp"
++#include "snd/id.h"
++#include "snd/test/test.hpp"
++#include "snd/types.h"
++
++#define INDEP_REQUIRE_MSG(cond, ...)                                              \
++  do {                                                                            \
++    if (!(cond)) {                                                                \
++      ::snd::test::ReportFailureF(__FILE__, __LINE__, #cond, __VA_ARGS__);        \
++      return;                                                                     \
++    }                                                                             \
++  } while (0)
++
++namespace bt = snd::buildtool;
++namespace bf = snd::bank_format;
++namespace bc = snd::bank::col;
++
++namespace {
++
++// --- in-memory project ---------------------------------------------------------------------------
++
++class Source final : public bt::ProjectSource {
++ public:
++  void ListObjectFiles(std::vector<std::string>* out) const override {
++    out->clear();
++    for (const auto& [f, b] : files) out->push_back(f);
++    if (order != nullptr) {  // enumeration order under test (a permutation of the sorted list)
++      std::vector<std::string> sorted = *out;
++      out->clear();
++      for (std::size_t i : *order) out->push_back(sorted[i % sorted.size()]);
++    }
++  }
++  bool ReadFile(const std::string& path, std::vector<std::uint8_t>* out) const override {
++    auto it = files.find(path);
++    if (it == files.end()) return false;
++    out->assign(it->second.begin(), it->second.end());
++    return true;
++  }
++  void Put(const std::string& path, const std::string& text) { files[path] = text; }
++  std::map<std::string, std::string> files;
++  const std::vector<std::size_t>* order = nullptr;
++};
++
++std::string Guid(std::uint32_t n) {
++  char b[48];
++  std::snprintf(b, sizeof b, "0b0f0000-0000-4000-8000-%012x", n);
++  return b;
++}
++
++class Proj {
++ public:
++  // Banks: Dep2 <- Dep <- Main <- Up (Up depends on Main), Other alone. Master bus.
++  // Snapshots: one per bank (SnapMain, SnapDep, SnapDep2, SnapUp, SnapOther) and SnapNoBank.
++  Proj() {
++    Obj("banks/Dep2.json", "bank", "Dep2", "");
++    Obj("banks/Dep.json", "bank", "Dep", "\"dependsOn\": [\"Dep2\"]");
++    Obj("banks/Main.json", "bank", "Main", "\"dependsOn\": [\"Dep\"]");
++    Obj("banks/Up.json", "bank", "Up", "\"dependsOn\": [\"Main\"]");
++    Obj("banks/Other.json", "bank", "Other", "");
++    Obj("buses/Master.json", "bus", "Master", "\"master\": true");
++    for (const char* b : {"Main", "Dep", "Dep2", "Up", "Other"}) {
++      Obj(std::string("snapshots/Snap") + b + ".json", "snapshot", std::string("Snap") + b,
++          std::string("\"bank\": \"") + b + "\", \"values\": [{\"kind\": \"busVolume\", \"bus\": \"Master\", \"value\": -6}]");
++    }
++    snapNoBankGuid = Obj("snapshots/SnapNoBank.json", "snapshot", "SnapNoBank",
++                         "\"values\": [{\"kind\": \"busVolume\", \"bus\": \"Master\", \"value\": -3}]");
++  }
++  std::string Obj(const std::string& path, const std::string& type, const std::string& name, const std::string& body) {
++    const std::string g = Guid(++guid_);
++    std::string t = "{\"type\": \"" + type + "\", \"guid\": \"" + g + "\", \"name\": \"" + name + "\"";
++    if (!body.empty()) t += ", " + body;
++    t += "}\n";
++    src.Put(path, t);
++    guids[name] = g;
++    return g;
++  }
++  // outputProfile in bank `bank` ("" = no bank member) with extra members `body`.
++  std::string Profile(const std::string& name, const std::string& bank, const std::string& body,
++                      const std::string& file = "") {
++    std::string b = bank.empty() ? std::string() : "\"bank\": \"" + bank + "\"";
++    if (!body.empty()) b += (b.empty() ? "" : ", ") + body;
++    return Obj("outputProfiles/" + (file.empty() ? name : file) + ".json", "outputProfile", name, b);
++  }
++  bool Build(bt::Diagnostics* d) {
++    out.clear();
++    bt::BuildOptions o;
++    o.projectDir = "mem";
++    o.source = &src;
++    o.memoryOutput = &out;
++    bt::BuildResult r;
++    return bt::Build(o, *d, &r);
++  }
++  const std::vector<std::uint8_t>* File(const std::string& path) const {
++    for (const bt::OutputFile& f : out) {
++      if (f.path == path) return &f.bytes;
++    }
++    return nullptr;
++  }
++  Source src;
++  std::vector<bt::OutputFile> out;
++  std::map<std::string, std::string> guids;
++  std::string snapNoBankGuid;
++
++ private:
++  std::uint32_t guid_ = 0;
++};
++
++std::string Dump(const bt::Diagnostics& d) {
++  std::string s;
++  for (const bt::Diagnostic& x : d.items()) s += bt::Diagnostics::Format(x) + "\n";
++  return s;
++}
++
++// A diagnostic of `sev` whose formatted text contains every needle.
++bool Has(const bt::Diagnostics& d, bt::Severity sev, std::initializer_list<std::string> needles) {
++  for (const bt::Diagnostic& x : d.items()) {
++    if (x.severity != sev) continue;
++    const std::string f = bt::Diagnostics::Format(x);
++    bool all = true;
++    for (const std::string& n : needles) all = all && f.find(n) != std::string::npos;
++    if (all) return true;
++  }
++  return false;
++}
++
++// A diagnostic names the object when its text carries the object's name or its file.
++bool NamesObject(const bt::Diagnostic& x, const std::string& name) {
++  const std::string f = bt::Diagnostics::Format(x);
++  return f.find("'" + name + "'") != std::string::npos || f.find("outputProfiles/" + name + ".json") != std::string::npos;
++}
++
++// --- reading a built bank ------------------------------------------------------------------------
++
++struct Row {
++  std::uint32_t id, kindMask, transportMask, layoutMask, snapshot, spatial, latency;
++  float latencyOffsetMs;
++  std::uint32_t stage;
++  float stageAmount, transitionMs;
++  std::uint32_t priority, flags;
++};
++
++struct Read {
++  bool ok = false;
++  std::vector<Row> rows;
++  std::vector<std::pair<std::uint32_t, std::uint32_t>> names;    // NAME (id, kind)
++  std::vector<std::array<std::uint32_t, 3>> aliases;              // ALIS (oldId, id, kind)
++};
++
++Read ReadBank(const std::vector<std::uint8_t>* bytes) {
++  Read r;
++  if (bytes == nullptr) return r;
++  void* mem = snd::test::AlignedAlloc(bytes->size() + 64, 64);
++  if (mem == nullptr) return r;
++  std::memcpy(mem, bytes->data(), bytes->size());
++  snd::bank::BankView v;
++  snd::bank::ParseError err;
++  snd::bank::ParseOptions o;
++  o.platform = bf::kPlatformAny;
++  if (snd::bank::ParseBank(mem, bytes->size(), o, &v, &err) == SND_OK) {
++    r.ok = true;
++    const std::uint32_t n = v.Rows(bf::chunk::OPRF);
++    for (std::uint32_t i = 0; i < n; ++i) {
++      r.rows.push_back(Row{v.Column<bc::OPRF_id>().Get(i), v.Column<bc::OPRF_kindMask>().Get(i),
++                           v.Column<bc::OPRF_transportMask>().Get(i), v.Column<bc::OPRF_layoutMask>().Get(i),
++                           v.Column<bc::OPRF_snapshot>().Get(i), v.Column<bc::OPRF_spatialMode>().Get(i),
++                           v.Column<bc::OPRF_latencyPolicy>().Get(i), v.Column<bc::OPRF_latencyOffsetMs>().Get(i),
++                           v.Column<bc::OPRF_stagePreset>().Get(i), v.Column<bc::OPRF_stageAmount>().Get(i),
++                           v.Column<bc::OPRF_transitionMs>().Get(i), v.Column<bc::OPRF_priority>().Get(i),
++                           v.Column<bc::OPRF_flags>().Get(i)});
++    }
++    for (std::uint32_t i = 0; i < v.Rows(bf::chunk::NAME); ++i) {
++      r.names.emplace_back(v.Column<bc::NAME_id>().Get(i), v.Column<bc::NAME_kind>().Get(i));
++    }
++    for (std::uint32_t i = 0; i < v.Rows(bf::chunk::ALIS); ++i) {
++      r.aliases.push_back({v.Column<bc::ALIS_oldId>().Get(i), v.Column<bc::ALIS_id>().Get(i),
++                           v.Column<bc::ALIS_kind>().Get(i)});
++    }
++  } else {
++    std::printf("ParseBank: %s\n", err.message);
++  }
++  snd::test::AlignedFree(mem);
++  return r;
++}
++
++std::uint32_t H(const std::string& s) { return snd_hash_id(s.c_str()); }
++std::uint32_t Bits(float f) {
++  std::uint32_t b;
++  std::memcpy(&b, &f, 4);
++  return b;
++}
++const Row* FindRow(const Read& r, const std::string& name) {
++  for (const Row& x : r.rows) {
++    if (x.id == H(name)) return &x;
++  }
++  return nullptr;
++}
++
++// Names and values (project-format.md lists; values from snd/types.h).
++struct NV {
++  const char* name;
++  std::uint32_t value;
++};
++const NV kKinds[] = {{"unknown", SND_DEVICE_KIND_UNKNOWN},
++                     {"builtinSpeaker", SND_DEVICE_KIND_BUILTIN_SPEAKER},
++                     {"builtinEarpiece", SND_DEVICE_KIND_BUILTIN_EARPIECE},
++                     {"speakers", SND_DEVICE_KIND_SPEAKERS},
++                     {"headphones", SND_DEVICE_KIND_HEADPHONES},
++                     {"headset", SND_DEVICE_KIND_HEADSET},
++                     {"lineOut", SND_DEVICE_KIND_LINE_OUT},
++                     {"hdmi", SND_DEVICE_KIND_HDMI},
++                     {"spdif", SND_DEVICE_KIND_SPDIF},
++                     {"bluetooth", SND_DEVICE_KIND_BLUETOOTH},
++                     {"bluetoothHeadphones", SND_DEVICE_KIND_BLUETOOTH_HEADPHONES},
++                     {"bluetoothHeadset", SND_DEVICE_KIND_BLUETOOTH_HEADSET},
++                     {"bluetoothSpeaker", SND_DEVICE_KIND_BLUETOOTH_SPEAKER},
++                     {"externalDac", SND_DEVICE_KIND_EXTERNAL_DAC},
++                     {"network", SND_DEVICE_KIND_NETWORK},
++                     {"carAudio", SND_DEVICE_KIND_CAR_AUDIO},
++                     {"hearingAid", SND_DEVICE_KIND_HEARING_AID},
++                     {"virtual", SND_DEVICE_KIND_VIRTUAL}};
++const NV kTransports[] = {{"unknown", SND_DEVICE_TRANSPORT_UNKNOWN},       {"builtin", SND_DEVICE_TRANSPORT_BUILTIN},
++                          {"analog", SND_DEVICE_TRANSPORT_ANALOG},         {"usb", SND_DEVICE_TRANSPORT_USB},
++                          {"bluetooth", SND_DEVICE_TRANSPORT_BLUETOOTH},   {"bluetoothLe", SND_DEVICE_TRANSPORT_BLUETOOTH_LE},
++                          {"hdmi", SND_DEVICE_TRANSPORT_HDMI},             {"displayPort", SND_DEVICE_TRANSPORT_DISPLAYPORT},
++                          {"spdif", SND_DEVICE_TRANSPORT_SPDIF},           {"thunderbolt", SND_DEVICE_TRANSPORT_THUNDERBOLT},
++                          {"firewire", SND_DEVICE_TRANSPORT_FIREWIRE},     {"pci", SND_DEVICE_TRANSPORT_PCI},
++                          {"network", SND_DEVICE_TRANSPORT_NETWORK},       {"virtual", SND_DEVICE_TRANSPORT_VIRTUAL}};
++const NV kLayouts[] = {{"unknown", SND_SPEAKER_LAYOUT_UNKNOWN},       {"mono", SND_SPEAKER_LAYOUT_MONO},
++                       {"stereo", SND_SPEAKER_LAYOUT_STEREO},         {"quad", SND_SPEAKER_LAYOUT_QUAD},
++                       {"surround5", SND_SPEAKER_LAYOUT_SURROUND_5},  {"surround7", SND_SPEAKER_LAYOUT_SURROUND_7},
++                       {"other", SND_SPEAKER_LAYOUT_OTHER}};
++const NV kSpatial[] = {{"inherit", SND_SPATIAL_MODE_INHERIT}, {"pan", SND_SPATIAL_MODE_PAN}, {"binaural", SND_SPATIAL_MODE_BINAURAL}};
++const NV kLatency[] = {{"inherit", SND_LATENCY_POLICY_INHERIT},
++                       {"device", SND_LATENCY_POLICY_DEVICE},
++                       {"devicePlusOffset", SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET},
++                       {"offsetOnly", SND_LATENCY_POLICY_OFFSET_ONLY}};
++const NV kStage[] = {{"inherit", SND_OUTPUT_STAGE_INHERIT},
++                     {"off", SND_OUTPUT_STAGE_OFF},
++                     {"compactSpeaker", SND_OUTPUT_STAGE_COMPACT_SPEAKER},
++                     {"television", SND_OUTPUT_STAGE_TELEVISION}};
++
++// Builds a project whose only change is one profile "P" in Main with `body`; expects an error that
++// names P (and every extra needle), and that nothing was written.
++void ExpectError(const std::string& body, std::initializer_list<std::string> needles = {}) {
++  Proj p;
++  p.Profile("P", "Main", body);
++  bt::Diagnostics d;
++  const bool ok = p.Build(&d);
++  SND_CHECK_MSG(!ok, "accepted: %s", body.c_str());
++  SND_CHECK_MSG(p.File("Main.sndb") == nullptr, "a bank was written for: %s", body.c_str());
++  bool named = false;
++  for (const bt::Diagnostic& x : d.items()) named = named || (x.severity == bt::Severity::Error && NamesObject(x, "P"));
++  SND_CHECK_MSG(named, "no error names the profile for: %s\n%s", body.c_str(), Dump(d).c_str());
++  for (const std::string& n : needles) {
++    SND_CHECK_MSG(Has(d, bt::Severity::Error, {n}), "missing '%s' for: %s\n%s", n.c_str(), body.c_str(), Dump(d).c_str());
++  }
++}
++
++// One profile "P" in Main; expects success and returns its row.
++bool BuildOne(const std::string& body, Row* row, bt::Diagnostics* diag = nullptr) {
++  Proj p;
++  p.Profile("P", "Main", body);
++  bt::Diagnostics local;
++  bt::Diagnostics& d = diag != nullptr ? *diag : local;
++  if (!p.Build(&d)) {
++    std::printf("build failed for %s\n%s", body.c_str(), Dump(d).c_str());
++    return false;
++  }
++  const Read r = ReadBank(p.File("Main.sndb"));
++  const Row* x = r.ok ? FindRow(r, "P") : nullptr;
++  if (x == nullptr || r.rows.size() != 1) return false;
++  *row = *x;
++  return true;
++}
++
++}  // namespace
++
++// --- members and defaults ------------------------------------------------------------------------
++
++SND_TEST(IndepOutputProfileBuild, EveryMemberBecomesItsColumn) {
++  Proj p;
++  p.Profile("HeadphonesBluetooth", "Main",
++            "\"deviceKinds\": [\"headphones\", \"bluetoothHeadphones\"], \"transports\": [\"bluetooth\", \"bluetoothLe\"], "
++            "\"speakerLayouts\": [\"stereo\", \"mono\"], \"snapshot\": \"SnapMain\", \"spatial\": \"binaural\", "
++            "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 40, \"stage\": \"television\", \"stageAmount\": 0.5, "
++            "\"transitionMs\": 300, \"priority\": 7");
++  bt::Diagnostics d;
++  SND_REQUIRE(p.Build(&d));
++  SND_CHECK_EQ(d.errors(), 0u);
++  const Read r = ReadBank(p.File("Main.sndb"));
++  SND_REQUIRE(r.ok);
++  SND_REQUIRE_EQ(r.rows.size(), std::size_t{1});
++  const Row& x = r.rows[0];
++  SND_CHECK_EQ(x.id, H("HeadphonesBluetooth"));
++  SND_CHECK_EQ(x.kindMask, (1u << SND_DEVICE_KIND_HEADPHONES) | (1u << SND_DEVICE_KIND_BLUETOOTH_HEADPHONES));
++  SND_CHECK_EQ(x.transportMask, (1u << SND_DEVICE_TRANSPORT_BLUETOOTH) | (1u << SND_DEVICE_TRANSPORT_BLUETOOTH_LE));
++  SND_CHECK_EQ(x.layoutMask, (1u << SND_SPEAKER_LAYOUT_STEREO) | (1u << SND_SPEAKER_LAYOUT_MONO));
++  SND_CHECK_EQ(x.snapshot, H("SnapMain"));
++  SND_CHECK_EQ(x.spatial, SND_SPATIAL_MODE_BINAURAL);
++  SND_CHECK_EQ(x.latency, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET);
++  SND_CHECK_EQ(Bits(x.latencyOffsetMs), Bits(40.0f));
++  SND_CHECK_EQ(x.stage, SND_OUTPUT_STAGE_TELEVISION);
++  SND_CHECK_EQ(Bits(x.stageAmount), Bits(0.5f));
++  SND_CHECK_EQ(Bits(x.transitionMs), Bits(300.0f));
++  SND_CHECK_EQ(x.priority, 7u);
++  SND_CHECK_EQ(x.flags, 0u);  // reserved: writers write 0
++  // The profile is in its own bank only (project-format.md §3).
++  for (const char* other : {"Dep.sndb", "Dep2.sndb", "Up.sndb", "Other.sndb"}) {
++    const Read o = ReadBank(p.File(other));
++    SND_CHECK(o.ok);
++    SND_CHECK_EQ(o.rows.size(), std::size_t{0});
++  }
++  // NAME carries the profile with NameKind::OutputProfile (8).
++  bool named = false;
++  for (const auto& [id, kind] : r.names) named = named || (id == H("HeadphonesBluetooth") && kind == 8u);
++  SND_CHECK(named);
++  // ids.json lists it.
++  const std::vector<std::uint8_t>* ids = p.File("ids.json");
++  SND_REQUIRE(ids != nullptr);
++  const std::string idsText(ids->begin(), ids->end());
++  SND_CHECK(idsText.find("HeadphonesBluetooth") != std::string::npos);
++}
++
++SND_TEST(IndepOutputProfileBuild, OmittedMembersTakeTheDocumentedDefaults) {
++  Row x{};
++  SND_REQUIRE(BuildOne("\"deviceKinds\": [\"speakers\"]", &x));
++  SND_CHECK_EQ(x.kindMask, 1u << SND_DEVICE_KIND_SPEAKERS);
++  SND_CHECK_EQ(x.transportMask, 0u);
++  SND_CHECK_EQ(x.layoutMask, 0u);
++  SND_CHECK_EQ(x.snapshot, 0u);
++  SND_CHECK_EQ(x.spatial, SND_SPATIAL_MODE_INHERIT);
++  SND_CHECK_EQ(x.latency, SND_LATENCY_POLICY_INHERIT);
++  SND_CHECK_EQ(Bits(x.latencyOffsetMs), 0u);
++  SND_CHECK_EQ(x.stage, SND_OUTPUT_STAGE_INHERIT);
++  SND_CHECK_EQ(Bits(x.stageAmount), Bits(1.0f));
++  SND_CHECK_EQ(Bits(x.transitionMs), Bits(-1.0f));  // not authored
++  SND_CHECK_EQ(x.priority, 0u);
++  SND_CHECK_EQ(x.flags, 0u);
++  // Explicit empty arrays and explicit defaults are the same row.
++  Row y{};
++  SND_REQUIRE(BuildOne("\"deviceKinds\": [\"speakers\"], \"transports\": [], \"speakerLayouts\": [], \"spatial\": \"inherit\", "
++                       "\"latency\": \"inherit\", \"latencyOffsetMs\": 0, \"stage\": \"inherit\", \"stageAmount\": 1, \"priority\": 0",
++                       &y));
++  SND_CHECK_EQ(std::memcmp(&x, &y, sizeof(Row)), 0);
++}
++
++SND_TEST(IndepOutputProfileBuild, EveryDocumentedNameMapsToItsContractValue) {
++  for (const NV& k : kKinds) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"") + k.name + "\"]", &x));
++    SND_CHECK_MSG(x.kindMask == (1u << k.value), "kind %s -> 0x%x", k.name, x.kindMask);
++  }
++  for (const NV& t : kTransports) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"transports\": [\"") + t.name + "\"]", &x));
++    SND_CHECK_MSG(x.transportMask == (1u << t.value), "transport %s -> 0x%x", t.name, x.transportMask);
++  }
++  for (const NV& l : kLayouts) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"") + l.name + "\"]", &x));
++    SND_CHECK_MSG(x.layoutMask == (1u << l.value), "layout %s -> 0x%x", l.name, x.layoutMask);
++  }
++  for (const NV& s : kSpatial) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"spatial\": \"") + s.name + "\"", &x));
++    SND_CHECK_MSG(x.spatial == s.value, "spatial %s -> %u", s.name, x.spatial);
++  }
++  for (const NV& s : kLatency) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"latency\": \"") + s.name + "\"", &x));
++    SND_CHECK_MSG(x.latency == s.value, "latency %s -> %u", s.name, x.latency);
++  }
++  for (const NV& s : kStage) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"stage\": \"") + s.name + "\"", &x));
++    SND_CHECK_MSG(x.stage == s.value, "stage %s -> %u", s.name, x.stage);
++  }
++  // Every name at once: masks of all documented bits; a name given twice is the same bit.
++  std::string kinds, transports, layouts;
++  for (const NV& k : kKinds) kinds += std::string(kinds.empty() ? "" : ", ") + "\"" + k.name + "\"";
++  for (const NV& t : kTransports) transports += std::string(transports.empty() ? "" : ", ") + "\"" + t.name + "\"";
++  for (const NV& l : kLayouts) layouts += std::string(layouts.empty() ? "" : ", ") + "\"" + l.name + "\"";
++  Row all{};
++  SND_REQUIRE(BuildOne("\"deviceKinds\": [" + kinds + ", \"hdmi\"], \"transports\": [" + transports + "], \"speakerLayouts\": [" +
++                           layouts + "]",
++                       &all));
++  SND_CHECK_EQ(all.kindMask, (1u << (SND_DEVICE_KIND_VIRTUAL + 1u)) - 1u);
++  SND_CHECK_EQ(all.transportMask, (1u << (SND_DEVICE_TRANSPORT_VIRTUAL + 1u)) - 1u);
++  SND_CHECK_EQ(all.layoutMask, (1u << (SND_SPEAKER_LAYOUT_OTHER + 1u)) - 1u);
++}
++
++SND_TEST(IndepOutputProfileBuild, NumberSpellingsAndBoundaries) {
++  struct Case {
++    const char* json;
++    std::uint32_t bits;
++  };
++  // latencyOffsetMs (-1000..1000): exponent, trailing .0, negative zero, both ends.
++  for (const Case c : {Case{"1e3", Bits(1000.0f)}, Case{"-1E3", Bits(-1000.0f)}, Case{"40.0", Bits(40.0f)},
++                       Case{"-1000", Bits(-1000.0f)}, Case{"1000.0", Bits(1000.0f)}, Case{"0.5", Bits(0.5f)}}) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"latencyOffsetMs\": ") + c.json, &x));
++    SND_CHECK_MSG(Bits(x.latencyOffsetMs) == c.bits, "latencyOffsetMs %s -> 0x%08x", c.json, Bits(x.latencyOffsetMs));
++  }
++  {
++    Row x{};
++    SND_REQUIRE(BuildOne("\"deviceKinds\": [\"hdmi\"], \"latencyOffsetMs\": -0", &x));
++    SND_CHECK(x.latencyOffsetMs == 0.0f);  // ±0 both read as zero
++  }
++  // stageAmount 0..1 ends; transitionMs 0..10000 ends (and -0, which is not negative).
++  for (const Case c : {Case{"0", Bits(0.0f)}, Case{"1", Bits(1.0f)}, Case{"1e0", Bits(1.0f)}, Case{"0.25", Bits(0.25f)}}) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"stageAmount\": ") + c.json, &x));
++    SND_CHECK_MSG(Bits(x.stageAmount) == c.bits, "stageAmount %s", c.json);
++  }
++  for (const Case c : {Case{"0", Bits(0.0f)}, Case{"10000", Bits(10000.0f)}, Case{"1e4", Bits(10000.0f)},
++                       Case{"250.0", Bits(250.0f)}}) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"transitionMs\": ") + c.json, &x));
++    SND_CHECK_MSG(Bits(x.transitionMs) == c.bits, "transitionMs %s", c.json);
++  }
++  {
++    Row x{};
++    SND_REQUIRE(BuildOne("\"deviceKinds\": [\"hdmi\"], \"transitionMs\": -0", &x));
++    SND_CHECK(x.transitionMs == 0.0f);  // -0 is authored zero, not "not authored"
++  }
++  // priority: integer 0..4294967295.
++  for (const char* pr : {"0", "1", "4294967295"}) {
++    Row x{};
++    SND_REQUIRE(BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"priority\": ") + pr, &x));
++    SND_CHECK_EQ(x.priority, static_cast<std::uint32_t>(std::stoull(pr)));
++  }
++}
++
++// --- errors ----------------------------------------------------------------------------------------
++
++SND_TEST(IndepOutputProfileBuild, DeviceKindsErrors) {
++  ExpectError("");                                          // missing
++  ExpectError("\"deviceKinds\": []");                       // empty
++  ExpectError("\"deviceKinds\": \"headphones\"");           // not an array
++  ExpectError("\"deviceKinds\": [\"Headphones\"]");         // names are case-sensitive
++  ExpectError("\"deviceKinds\": [\"tv\"]");                 // F3: "TV" is hdmi
++  ExpectError("\"deviceKinds\": [\"headphones\", \"x\"]");  // one unknown among known
++  ExpectError("\"deviceKinds\": [4]");                      // a number is not a name
++  ExpectError("\"deviceKinds\": [\"\"]");
++}
++
++SND_TEST(IndepOutputProfileBuild, UnknownNamesAreErrors) {
++  const std::string k = "\"deviceKinds\": [\"hdmi\"], ";
++  ExpectError(k + "\"transports\": [\"Bluetooth\"]");
++  ExpectError(k + "\"transports\": [\"usb\", \"wifi\"]");
++  ExpectError(k + "\"transports\": [\"displayport\"]");     // displayPort
++  ExpectError(k + "\"speakerLayouts\": [\"5.1\"]");
++  ExpectError(k + "\"speakerLayouts\": [\"surround51\"]");
++  ExpectError(k + "\"spatial\": \"Binaural\"");
++  ExpectError(k + "\"spatial\": \"stereo\"");
++  ExpectError(k + "\"latency\": \"deviceplusoffset\"");
++  ExpectError(k + "\"latency\": \"none\"");
++  ExpectError(k + "\"stage\": \"tv\"");
++  ExpectError(k + "\"stage\": \"compact\"");
++}
++
++SND_TEST(IndepOutputProfileBuild, OutOfRangeOrNonNumbersAreErrors) {
++  const std::string k = "\"deviceKinds\": [\"hdmi\"], ";
++  for (const char* v : {"1000.0001", "-1000.0001", "1001", "-1e4", "1e400", "-1e400", "\"40\"", "true", "[40]", "{}"}) {
++    ExpectError(k + "\"latencyOffsetMs\": " + v);
++  }
++  for (const char* v : {"-0.000001", "1.000001", "2", "-1", "1e400", "\"1\"", "false"}) {
++    ExpectError(k + "\"stageAmount\": " + v);
++  }
++  // An authored negative transition is an error (only "omitted" means not authored).
++  for (const char* v : {"-1", "-0.5", "-1e-30", "10000.001", "10001", "1e5", "1e400", "\"300\""}) {
++    ExpectError(k + "\"transitionMs\": " + v);
++  }
++  for (const char* v : {"4294967296", "-1", "1.5", "1e10", "\"3\"", "18446744073709551616", "true"}) {
++    ExpectError(k + "\"priority\": " + v);
++  }
++}
++
++SND_TEST(IndepOutputProfileBuild, SnapshotReferenceErrors) {
++  const std::string k = "\"deviceKinds\": [\"hdmi\"], ";
++  // In no bank.
++  ExpectError(k + "\"snapshot\": \"SnapNoBank\"", {"which is in no bank", "SnapNoBank"});
++  {  // same, referenced by GUID
++    Proj p;
++    p.Profile("P", "Main", k + "\"snapshot\": \"" + p.snapNoBankGuid + "\"");
++    bt::Diagnostics d;
++    SND_CHECK(!p.Build(&d));
++    SND_CHECK(Has(d, bt::Severity::Error, {"'P'", "which is in no bank"}));
++  }
++  ExpectError(k + "\"snapshot\": \"NoSuchSnapshot\"", {"unknown snapshot"});
++  ExpectError(k + "\"snapshot\": \"\"");
++  ExpectError(k + "\"snapshot\": 12");
++  // Not reachable from Main: an unrelated bank, and a bank that depends back on Main.
++  ExpectError(k + "\"snapshot\": \"SnapOther\"", {"SnapOther", "Other", "Main"});
++  ExpectError(k + "\"snapshot\": \"SnapUp\"", {"SnapUp", "Up", "Main"});
++  // A profile of a bank that the snapshot's bank depends on (reversed direction) is also unreachable.
++  {
++    Proj p;
++    p.Profile("P", "Dep", k + "\"snapshot\": \"SnapMain\"");
++    bt::Diagnostics d;
++    SND_CHECK(!p.Build(&d));
++    SND_CHECK_MSG(Has(d, bt::Severity::Error, {"SnapMain"}), "%s", Dump(d).c_str());
++  }
++}
++
++SND_TEST(IndepOutputProfileBuild, ReachableSnapshotsByNameAndGuid) {
++  // Own bank, direct dependency, transitive dependency; by name and by GUID (all the same id).
++  for (const char* s : {"SnapMain", "SnapDep", "SnapDep2"}) {
++    Proj p;
++    p.Profile("ByName", "Main", std::string("\"deviceKinds\": [\"hdmi\"], \"snapshot\": \"") + s + "\"");
++    p.Profile("ByGuid", "Main", "\"deviceKinds\": [\"hdmi\"], \"snapshot\": \"" + p.guids[s] + "\"");
++    p.Profile("ByBraceGuid", "Main", "\"deviceKinds\": [\"hdmi\"], \"snapshot\": \"{" + p.guids[s] + "}\"");
++    bt::Diagnostics d;
++    INDEP_REQUIRE_MSG(p.Build(&d), "%s: %s", s, Dump(d).c_str());
++    const Read r = ReadBank(p.File("Main.sndb"));
++    SND_REQUIRE(r.ok);
++    for (const char* n : {"ByName", "ByGuid", "ByBraceGuid"}) {
++      const Row* x = FindRow(r, n);
++      SND_REQUIRE(x != nullptr);
++      SND_CHECK_MSG(x->snapshot == H(s), "%s -> %s", n, s);
++    }
++  }
++}
++
++SND_TEST(IndepOutputProfileBuild, AtMost64ProfilesPerBank) {
++  {
++    Proj p;
++    for (int i = 0; i < 64; ++i) {
++      char n[16];
++      std::snprintf(n, sizeof n, "P%02d", i);
++      p.Profile(n, "Main", "\"deviceKinds\": [\"hdmi\"], \"priority\": " + std::to_string(i));
++    }
++    // 64 more in another bank: the limit is per bank.
++    for (int i = 0; i < 64; ++i) {
++      char n[16];
++      std::snprintf(n, sizeof n, "Q%02d", i);
++      p.Profile(n, "Other", "\"deviceKinds\": [\"hdmi\"], \"priority\": " + std::to_string(i));
++    }
++    bt::Diagnostics d;
++    INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++    SND_CHECK_EQ(ReadBank(p.File("Main.sndb")).rows.size(), std::size_t{64});
++    SND_CHECK_EQ(ReadBank(p.File("Other.sndb")).rows.size(), std::size_t{64});
++  }
++  {
++    Proj p;
++    for (int i = 0; i < 65; ++i) {
++      char n[16];
++      std::snprintf(n, sizeof n, "P%02d", i);
++      p.Profile(n, "Main", "\"deviceKinds\": [\"hdmi\"], \"priority\": " + std::to_string(i));
++    }
++    bt::Diagnostics d;
++    SND_CHECK(!p.Build(&d));
++    SND_CHECK_MSG(Has(d, bt::Severity::Error, {"Main", "more than 64"}), "%s", Dump(d).c_str());
++    SND_CHECK(p.File("Main.sndb") == nullptr);
++  }
++}
++
++SND_TEST(IndepOutputProfileBuild, DuplicateNamesAreErrors) {
++  Proj p;
++  p.Profile("Same", "Main", "\"deviceKinds\": [\"hdmi\"]", "a");
++  p.Profile("Same", "Other", "\"deviceKinds\": [\"speakers\"]", "b");
++  bt::Diagnostics d;
++  SND_CHECK(!p.Build(&d));
++  SND_CHECK_MSG(Has(d, bt::Severity::Error, {"Same"}), "%s", Dump(d).c_str());
++  // The same name as an object of another kind is fine (names are unique per kind).
++  Proj q;
++  q.Profile("SnapMain", "Main", "\"deviceKinds\": [\"hdmi\"]");
++  bt::Diagnostics e;
++  const bool ok = q.Build(&e);
++  // A runtime id shared with a snapshot is an id collision the build may refuse (10.1); it must not
++  // silently produce a bank where the two are confused: either an error, or a row with that id.
++  if (ok) {
++    const Read r = ReadBank(q.File("Main.sndb"));
++    SND_CHECK(FindRow(r, "SnapMain") != nullptr);
++  } else {
++    SND_CHECK(e.errors() > 0u);
++  }
++}
++
++// --- warnings --------------------------------------------------------------------------------------
++
++SND_TEST(IndepOutputProfileBuild, ProfileWithoutBankWarnsAndIsInNoBank) {
++  Proj p;
++  p.Profile("Loose", "", "\"deviceKinds\": [\"hdmi\"]");
++  bt::Diagnostics d;
++  INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++  bool named = false;
++  for (const bt::Diagnostic& x : d.items()) named = named || (x.severity == bt::Severity::Warning && NamesObject(x, "Loose"));
++  SND_CHECK_MSG(named, "%s", Dump(d).c_str());
++  SND_CHECK(Has(d, bt::Severity::Warning, {"not built into any bank"}));
++  for (const char* b : {"Main.sndb", "Dep.sndb", "Dep2.sndb", "Up.sndb", "Other.sndb"}) {
++    SND_CHECK_EQ(ReadBank(p.File(b)).rows.size(), std::size_t{0});
++  }
++  // --werror turns it into a failure.
++  bt::BuildOptions o;
++  o.projectDir = "mem";
++  o.source = &p.src;
++  std::vector<bt::OutputFile> out;
++  o.memoryOutput = &out;
++  o.warningsAsErrors = true;
++  bt::Diagnostics w;
++  bt::BuildResult r;
++  SND_CHECK(!bt::Build(o, w, &r));
++}
++
++SND_TEST(IndepOutputProfileBuild, AmbiguousPairWarnsOnlyWhenItCanHitTheSameDevice) {
++  struct Case {
++    const char* a;
++    const char* b;
++    const char* bankB;
++    bool warn;
++  };
++  const Case cases[] = {
++      // same kind, same specificity, same priority
++      {"\"deviceKinds\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\", \"speakers\"]", "Main", true},
++      {"\"deviceKinds\": [\"hdmi\"], \"transports\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\"], \"transports\": [\"hdmi\", \"usb\"]",
++       "Main", true},
++      {"\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"stereo\"], \"priority\": 3",
++       "\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"stereo\"], \"priority\": 3", "Main", true},
++      // no shared kind
++      {"\"deviceKinds\": [\"hdmi\"]", "\"deviceKinds\": [\"speakers\"]", "Main", false},
++      // different priority
++      {"\"deviceKinds\": [\"hdmi\"], \"priority\": 1", "\"deviceKinds\": [\"hdmi\"]", "Main", false},
++      // different specificity (transport-specific vs generic; layout vs transport)
++      {"\"deviceKinds\": [\"hdmi\"], \"transports\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\"]", "Main", false},
++      {"\"deviceKinds\": [\"hdmi\"], \"transports\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"stereo\"]",
++       "Main", false},
++      // same specificity but disjoint transports: never the same device
++      {"\"deviceKinds\": [\"hdmi\"], \"transports\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\"], \"transports\": [\"usb\"]", "Main",
++       false},
++      {"\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"mono\"]", "\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [\"stereo\"]",
++       "Main", false},
++      // different banks
++      {"\"deviceKinds\": [\"hdmi\"]", "\"deviceKinds\": [\"hdmi\"]", "Other", false},
++  };
++  for (const Case& c : cases) {
++    Proj p;
++    p.Profile("Alpha", "Main", c.a);
++    p.Profile("Beta", c.bankB, c.b);
++    bt::Diagnostics d;
++    INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++    const bool warned = Has(d, bt::Severity::Warning, {"wins by name order"});
++    SND_CHECK_MSG(warned == c.warn, "A {%s} B {%s} in %s: warned %d\n%s", c.a, c.b, c.bankB, warned ? 1 : 0, Dump(d).c_str());
++    if (c.warn) {
++      // "'A' wins by name order": the winner is the first by name.
++      SND_CHECK_MSG(Has(d, bt::Severity::Warning, {"'Alpha'", "wins by name order"}), "%s", Dump(d).c_str());
++    }
++  }
++}
++
++// --- names: order, aliases, non-ASCII --------------------------------------------------------------
++
++SND_TEST(IndepOutputProfileBuild, RowsAreInNameOrderNotFileOrder) {
++  Proj p;
++  // File names in the opposite order of the object names; byte order: "B" < "a" < "b" < "é…" < "ヘ…".
++  p.Profile("b", "Main", "\"deviceKinds\": [\"hdmi\"], \"transports\": [\"usb\"]", "1");
++  p.Profile("a", "Main", "\"deviceKinds\": [\"hdmi\"], \"transports\": [\"pci\"]", "2");
++  p.Profile("B", "Main", "\"deviceKinds\": [\"speakers\"]", "3");
++  p.Profile("\xE3\x83\x98\xE3\x83\x83\xE3\x83\x89\xE3\x83\x9B\xE3\x83\xB3", "Main", "\"deviceKinds\": [\"headphones\"]", "0");
++  p.Profile("\xC3\xA9t\xC3\xA9", "Main", "\"deviceKinds\": [\"lineOut\"]", "00");
++  bt::Diagnostics d;
++  INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++  const Read r = ReadBank(p.File("Main.sndb"));
++  SND_REQUIRE(r.ok);
++  std::vector<std::string> names = {"b", "a", "B", "\xE3\x83\x98\xE3\x83\x83\xE3\x83\x89\xE3\x83\x9B\xE3\x83\xB3",
++                                    "\xC3\xA9t\xC3\xA9"};
++  std::sort(names.begin(), names.end());
++  SND_REQUIRE_EQ(r.rows.size(), names.size());
++  for (std::size_t i = 0; i < names.size(); ++i) {
++    SND_CHECK_MSG(r.rows[i].id == H(names[i]), "row %zu is not '%s'", i, names[i].c_str());
++  }
++  // Non-ASCII names hash their UTF-8 bytes and are in NAME as output profiles.
++  bool found = false;
++  for (const auto& [id, kind] : r.names) found = found || (id == H("\xC3\xA9t\xC3\xA9") && kind == 8u);
++  SND_CHECK(found);
++}
++
++SND_TEST(IndepOutputProfileBuild, RenamedProfileKeepsItsOldNameAsAlias) {
++  Proj p;
++  p.Profile("NewName", "Main", "\"aliases\": [\"OldName\"], \"deviceKinds\": [\"hdmi\"]");
++  bt::Diagnostics d;
++  INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++  const Read r = ReadBank(p.File("Main.sndb"));
++  SND_REQUIRE(r.ok);
++  SND_REQUIRE_EQ(r.rows.size(), std::size_t{1});
++  SND_CHECK_EQ(r.rows[0].id, H("NewName"));  // the row carries the current id
++  // ALIS: OldName -> NewName, kind = NameKind of the object (OutputProfile, 8).
++  bool alis = false;
++  for (const auto& a : r.aliases) alis = alis || (a[0] == H("OldName") && a[1] == H("NewName") && a[2] == 8u);
++  SND_CHECK(alis);
++  // NAME: the old name is listed under the current id with kind Alias (6) (§6 "id -> name (and rename aliases)").
++  bool alias = false;
++  for (const auto& [id, kind] : r.names) alias = alias || (id == H("NewName") && kind == 6u);
++  SND_CHECK(alias);
++  const std::vector<std::uint8_t>* ids = p.File("ids.json");
++  SND_REQUIRE(ids != nullptr);
++  SND_CHECK(std::string(ids->begin(), ids->end()).find("OldName") != std::string::npos);
++}
++
++// --- determinism -----------------------------------------------------------------------------------
++
++namespace {
++Proj DeterminismProject() {
++  Proj p;
++  const char* bodies[] = {"\"deviceKinds\": [\"hdmi\"], \"snapshot\": \"SnapMain\", \"transitionMs\": 100",
++                          "\"deviceKinds\": [\"headphones\"], \"transports\": [\"usb\"], \"spatial\": \"binaural\"",
++                          "\"deviceKinds\": [\"speakers\"], \"speakerLayouts\": [\"surround5\"], \"snapshot\": \"SnapDep\"",
++                          "\"deviceKinds\": [\"builtinSpeaker\"], \"stage\": \"compactSpeaker\", \"stageAmount\": 0.75",
++                          "\"deviceKinds\": [\"bluetoothHeadphones\"], \"latency\": \"offsetOnly\", \"latencyOffsetMs\": -12.5"};
++  const char* names[] = {"Zeta", "alpha", "Mu", "\xE3\x83\x86\xE3\x83\xAC\xE3\x83\x93", "beta"};
++  for (int i = 0; i < 5; ++i) p.Profile(names[i], i == 3 ? "Other" : "Main", bodies[i]);
++  return p;
++}
++}  // namespace
++
++SND_TEST(IndepOutputProfileBuild, BuildsAreByteIdenticalUnderAnyEnumerationOrder) {
++  Proj ref = DeterminismProject();
++  bt::Diagnostics d0;
++  INDEP_REQUIRE_MSG(ref.Build(&d0), "%s", Dump(d0).c_str());
++  const std::vector<bt::OutputFile> first = ref.out;
++  SND_REQUIRE(!first.empty());
++  // Same project twice.
++  bt::Diagnostics d1;
++  SND_REQUIRE(ref.Build(&d1));
++  SND_CHECK_EQ(ref.out.size(), first.size());
++  for (std::size_t i = 0; i < first.size() && i < ref.out.size(); ++i) {
++    SND_CHECK_EQ(ref.out[i].path, first[i].path);
++    SND_CHECK_MSG(ref.out[i].bytes == first[i].bytes, "%s differs on a second build", first[i].path.c_str());
++  }
++  // Enumeration reversed and shuffled (fixed seeds).
++  const std::size_t n = ref.src.files.size();
++  std::vector<std::vector<std::size_t>> orders;
++  std::vector<std::size_t> rev(n);
++  for (std::size_t i = 0; i < n; ++i) rev[i] = n - 1 - i;
++  orders.push_back(rev);
++  std::uint64_t s = 0x9E3779B97F4A7C15ull;
++  for (int k = 0; k < 6; ++k) {
++    std::vector<std::size_t> o(n);
++    for (std::size_t i = 0; i < n; ++i) o[i] = i;
++    for (std::size_t i = n - 1; i > 0; --i) {
++      s ^= s << 13;
++      s ^= s >> 7;
++      s ^= s << 17;
++      std::swap(o[i], o[static_cast<std::size_t>(s % (i + 1))]);
++    }
++    orders.push_back(o);
++  }
++  for (const std::vector<std::size_t>& o : orders) {
++    Proj p = DeterminismProject();
++    p.src.order = &o;
++    bt::Diagnostics d;
++    INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++    SND_CHECK_EQ(p.out.size(), first.size());
++    for (const bt::OutputFile& f : first) {
++      const std::vector<std::uint8_t>* g = p.File(f.path);
++      SND_CHECK_MSG(g != nullptr && *g == f.bytes, "%s differs under a shuffled enumeration", f.path.c_str());
++    }
++  }
++  // And the rows of Main are in name order: "Mu" < "Zeta" < "alpha" < "beta" (bytes).
++  const Read r = ReadBank(ref.File("Main.sndb"));
++  SND_REQUIRE_EQ(r.rows.size(), std::size_t{4});
++  SND_CHECK_EQ(r.rows[0].id, H("Mu"));
++  SND_CHECK_EQ(r.rows[1].id, H("Zeta"));
++  SND_CHECK_EQ(r.rows[2].id, H("alpha"));
++  SND_CHECK_EQ(r.rows[3].id, H("beta"));
++  SND_CHECK_EQ(Bits(r.rows[3].latencyOffsetMs), Bits(-12.5f));
++  SND_CHECK_EQ(ReadBank(ref.File("Other.sndb")).rows.size(), std::size_t{1});
++}
++
++SND_TEST(IndepOutputProfileBuild, ProjectWithoutProfilesHasNoOprfChunk) {
++  // bank-format.md §7 2.2: a bank without OPRF has zero profile rows; a project with no outputProfile
++  // writes none (and the header says 2.2).
++  Proj p;
++  bt::Diagnostics d;
++  INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
++  const std::vector<std::uint8_t>* b = p.File("Main.sndb");
++  SND_REQUIRE(b != nullptr);
++  std::uint16_t minor;
++  std::memcpy(&minor, b->data() + 6, 2);
++  SND_CHECK_EQ(minor, 2u);
++  std::uint32_t chunkCount;
++  std::uint64_t table;
++  std::memcpy(&chunkCount, b->data() + 60, 4);
++  std::memcpy(&table, b->data() + 72, 8);
++  bool hasOprf = false;
++  for (std::uint32_t i = 0; i < chunkCount; ++i) {
++    std::uint32_t fc;
++    std::memcpy(&fc, b->data() + table + 32u * i, 4);
++    hasOprf = hasOprf || fc == bf::chunk::OPRF;
++  }
++  SND_CHECK(!hasOprf);
++}
