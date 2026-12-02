@@ -834,7 +834,7 @@ SND_TEST(IndepOutputDevice, ReportedNamesAreSanitised) {
     // Alternate the kind so every report is a change even when two names sanitise equally.
     snd_output_device_report rep = Report((idx++ % 2u) == 0u ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_HEADPHONES,
                                           0, 0, nullptr);
-    std::memcpy(rep.name, c.in.data(), c.in.size() < 128u ? c.in.size() : 128u);
+    if (!c.in.empty()) std::memcpy(rep.name, c.in.data(), c.in.size() < 128u ? c.in.size() : 128u);
     SND_REQUIRE_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
     r.Update();
     const snd_output_device_info i = Query(r.sys);
