@@ -155,4 +155,7 @@ Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS
 ## 7. PR
 
 開いた（番号は下）。01 と 04 が完了した時点で開いたので、残りのパッケージのコミットは同じ PR に積まれる。
+
+#17: https://github.com/LUDIARS/Sonus/pull/17
+
 `spec/handoff/device-adaptive-audio/` は作業用の文書なので、取り込む前に消すか残すかをオーナーが決める（12）。
