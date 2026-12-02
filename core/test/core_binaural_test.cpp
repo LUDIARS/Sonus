@@ -11,10 +11,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "../src/binaural_host.hpp"
+#include "../src/core_impl.hpp"
 #include "harness.hpp"
 #include "snd/dsp/binaural.hpp"
 
@@ -83,6 +85,8 @@ TestBank Bank() {
   }
   b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::ReverbSend),
                             static_cast<unsigned>(bf::CurveCompose::Max), {{0, 0.5f}, {20, 0.5f}}});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::Spread),
+                            static_cast<unsigned>(bf::CurveCompose::Max), {{0, 1.0f}, {50, 1.0f}}});
   auto loop3d = [&](const char* name, std::uint32_t asset, std::uint32_t bus) {
     TEvent e = SimpleEvent(name, asset, bus);
     e.flags = bf::kEvent3D;
@@ -103,6 +107,11 @@ TestBank Bank() {
     e.tracks[0].clips[0].loopCount = 0;
     b.events.push_back(e);
   };
+  TEvent diffuse = SimpleEvent("diffuse3d", 0, 0);  // spread 1 at every distance: no point share
+  diffuse.flags = bf::kEvent3D;
+  diffuse.tracks[0].clips[0].loopCount = 0;
+  diffuse.curves = {1u};
+  b.events.push_back(diffuse);
   loop2d("noise2d", 0);
   loop2d("c6", 3);
   loop2d("sl6", 4);
@@ -113,9 +122,11 @@ TestBank Bank() {
 }
 
 struct Rig {
-  explicit Rig(const snd_config& cfg, std::uint32_t claimDelayUs = 0) : h(cfg, {}, nullptr, claimDelayUs) {
+  explicit Rig(const snd_config& cfg, std::uint32_t claimDelayUs = 0, const TestBank* bank = nullptr)
+      : h(cfg, {}, nullptr, claimDelayUs) {
     SND_REQUIRE_EQ(h.created, SND_OK);
-    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("bank", Bank().Build(HashId("bank")))), SND_BANK_STATE_LOADED);
+    const TestBank chosen = bank != nullptr ? *bank : Bank();
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("bank", chosen.Build(HashId("bank")))), SND_BANK_STATE_LOADED);
     Seat(0, {0, 0, 0}, {0, 0, 1}, 1.0f);
     h.Clear();
   }
@@ -286,7 +297,7 @@ SND_TEST(CoreBinaural, SelectionStopsInPanMode) {
 // --- kernel cap (F18) ----------------------------------------------------------------------
 
 namespace {
-void Churn(std::uint32_t capacity, std::uint32_t limit, std::uint32_t expectCap) {
+void Churn(std::uint32_t capacity, std::uint32_t limit, std::uint32_t expectCap, std::uint32_t expectPeak = 0) {
   snd_config cfg = Config(64, capacity);
   Rig rig(cfg);
   std::vector<snd_emitter_handle> em(64);
@@ -307,15 +318,22 @@ void Churn(std::uint32_t capacity, std::uint32_t limit, std::uint32_t expectCap)
       rig.Move(em[i], r * std::sin(a), 0, r * std::cos(a));
     }
   };
-  std::uint32_t over = 0;
+  // F18 per block: N = min(limit, capacity), at most min(kernelCap, N + max(1, N / 2)) kernels.
+  const std::uint32_t n = std::min(limit, std::min(capacity, 68u));
+  const std::uint32_t bound = std::min(expectCap, n + std::max(1u, n / 2u));
+  std::uint32_t over = 0, overBound = 0, peak = 0;
   for (std::uint32_t k = 0; k < 300; ++k) {
     if (k % 40 == 0) rig.h.sys->SetSpatialModeForTesting((k / 40) % 2 == 1, kKeepLimit, 0.0f);
     place(k % 4u);
     rig.h.Step();
     const auto info = rig.Info();
     if (info.voicesBinaural > expectCap) ++over;
+    if (info.voicesBinaural > bound) ++overBound;
+    peak = std::max(peak, info.voicesBinaural);
   }
   SND_CHECK_EQ(over, 0u);
+  SND_CHECK_EQ(overBound, 0u);
+  if (expectPeak != 0u) SND_CHECK_EQ(peak, expectPeak);  // the churn reaches the bound
   SND_CHECK(rig.Info().kernelPeak <= expectCap);
   SND_CHECK(rig.Info().kernelPeak > 0u);
   // The churn stops (mode on since block 280): the nearest set (a new group) becomes full within
@@ -338,6 +356,7 @@ void Churn(std::uint32_t capacity, std::uint32_t limit, std::uint32_t expectCap)
 
 SND_TEST(CoreBinaural, KernelCountIsCapped) {
   Churn(16, 16, 24);   // 16 + 8
+  Churn(16, 8, 24, 12); // limit 8 below the capacity: the per-block bound is 8 + 4 = 12
   Churn(1, 1, 2);      // capacity 1: cap 2
   Churn(1000, 68, 68); // capacity = realTotal (64 + 4): cap = realTotal
 }
@@ -669,6 +688,20 @@ SND_TEST(CoreBinaural, PromotionIsClickFree) {
     const float limit = std::max(MaxStep(pan, 2, c, from, to), MaxStep(all, 2, c, from, to));
     SND_CHECK(MaxStep(x, 2, c, from, to) <= 1.1f * limit);
   }
+}
+
+SND_TEST(CoreBinaural, VoiceWithoutPointShareIsNotSelected) {
+  // The dominant seat's point share w b (1 - s) is 0 at spread 1: such a voice runs no kernel, so
+  // it must not take a place; the farther point voice is the member (N = 1).
+  Rig rig(Config());
+  rig.h.sys->SetSpatialModeForTesting(true, 1, 0.0f);
+  const snd_playback_handle diffuse = rig.Play("diffuse3d", rig.Emitter(0.5f, 0, 1));
+  const snd_playback_handle point = rig.Play("noise3d", rig.Emitter(2, 0, 3));
+  rig.h.Steps(6);
+  SND_CHECK_EQ(rig.W(diffuse), 0.0f);
+  SND_CHECK_EQ(rig.W(point), 1.0f);
+  SND_CHECK_EQ(rig.Info().voicesBinaural, 1u);  // the counters agree with the kernels run
+  SND_CHECK_EQ(rig.Info().voicesFull, 1u);
 }
 
 SND_TEST(CoreBinaural, LodLowersTheLimit) {
@@ -1163,4 +1196,324 @@ SND_TEST(CoreBinaural, RequestIsIgnoredWhilePinned) {
   rig.h.Steps(3);
   SND_CHECK_EQ(rig.Info().requested, 1u);
   SND_CHECK_EQ(rig.Info().modeWeight, 1.0f);
+}
+
+// --- the binaural share against the kernel run alone (review of 1bad6e2, item 4) ---------------
+
+namespace {
+constexpr float kInvSqrt2 = 0.70710678f;
+
+// Buses: Out (row 0, the output's channels, no sends) -> Master (row 1). Every asset loops.
+//   noise (mono), stereo (noise L / R), c6 (5.1, noise on C), lfe6 (5.1, noise on LFE),
+//   lfe8 (7.1, noise on LFE), ch8_k (7.1, noise on channel k only), tone1k (mono 1 kHz).
+// Events: <asset>3d (3D, spread 0), <asset>2d (2D), half3d (noise, 3D, spread 0.5).
+TestBank PlainBank() {
+  TestBank b;
+  b.buses.push_back(TBus{HashId("Out"), 1u, 0, 0, 0.0f, {}, {}});  // channels of the output
+  b.buses.push_back(TBus{HashId("Master"), kNone, 0, bf::kBusMaster, 0.0f, {}, {}});
+  const std::vector<float> n = Noise(24000, 1, 31u, 0.4f);
+  auto spread = [&](std::uint32_t channels, std::uint32_t at) {
+    std::vector<float> d(std::size_t{24000} * channels, 0.0f);
+    for (std::size_t i = 0; i < 24000; ++i) d[i * channels + at] = n[i];
+    return d;
+  };
+  std::vector<std::pair<std::string, std::uint32_t>> assets;  // name, channels
+  auto asset = [&](const std::string& name, std::uint32_t channels, std::vector<float> data, std::size_t frames) {
+    b.assets.push_back(TAsset{HashId(name.c_str()), channels, 48000, std::move(data), 0, frames});
+    assets.emplace_back(name, channels);
+  };
+  asset("noise", 1, n, 24000);
+  asset("stereo", 2, Noise(24000, 2, 37u, 0.4f), 24000);
+  asset("c6", 6, spread(6, 2), 24000);
+  asset("lfe6", 6, spread(6, 3), 24000);
+  asset("lfe8", 8, spread(8, 3), 24000);
+  for (std::uint32_t k = 0; k < 8; ++k) asset("ch8_" + std::to_string(k), 8, spread(8, k), 24000);
+  asset("tone1k", 1, Sine(48000, 1000.0, 48000, 0.3f), 48000);
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::Spread),
+                            static_cast<unsigned>(bf::CurveCompose::Max), {{0, 0.5f}, {50, 0.5f}}});
+  for (std::uint32_t i = 0; i < assets.size(); ++i) {
+    for (bool is3d : {true, false}) {
+      TEvent e = SimpleEvent((assets[i].first + (is3d ? "3d" : "2d")).c_str(), i, 0);
+      if (is3d) e.flags = bf::kEvent3D;
+      e.tracks[0].clips[0].loopCount = 0;
+      b.events.push_back(e);
+    }
+  }
+  TEvent half = SimpleEvent("half3d", 0, 0);
+  half.flags = bf::kEvent3D;
+  half.tracks[0].clips[0].loopCount = 0;
+  half.curves = {0u};
+  b.events.push_back(half);
+  return b;
+}
+
+struct PlainRun {
+  std::vector<float> out;  // interleaved, outChannels
+  std::uint32_t channels;
+};
+// One voice of `event` (at (x, y, z) when 3D) for `blocks` blocks; mode pinned before the first.
+PlainRun RunPlain(const char* event, bool binaural, float x, float y, float z, std::uint32_t blocks,
+                  std::uint32_t outChannels = 2, float fadeSeconds = 0.0f, int switchAt = -1) {
+  snd_config cfg = Config();
+  cfg.output_channels = outChannels;
+  const TestBank bank = PlainBank();
+  Rig rig(cfg, 0, &bank);
+  rig.h.sys->SetSpatialModeForTesting(switchAt < 0 ? binaural : !binaural, kKeepLimit, 0.0f);
+  rig.Play(event, rig.Emitter(x, y, z));
+  for (std::uint32_t k = 0; k < blocks; ++k) {
+    if (static_cast<int>(k) == switchAt) rig.h.sys->SetSpatialModeForTesting(binaural, kKeepLimit, fadeSeconds);
+    rig.h.Step();
+  }
+  return PlainRun{rig.h.all, rig.h.Ch()};
+}
+
+// The kernel alone: inputs (one vector per channel), mono-sum weights, a fixed direction and gain.
+std::vector<float> KernelAlone(const std::vector<std::vector<float>>& in, const std::vector<float>& weights,
+                               snd::dsp::BinauralDirection dir, float gain) {
+  snd::dsp::BinauralDesign design{};
+  snd::dsp::BinauralDesignInit(&design, 48000, SND_BINAURAL_QUALITY_PINNA);
+  snd::dsp::BinauralParams params{};
+  snd::dsp::ComputeBinauralParams(design, dir, &params);
+  const std::size_t bytes = snd::dsp::BinauralStateBytes(48000);
+  std::vector<std::uint8_t> memory(bytes + 64);
+  void* state = memory.data() + (64u - reinterpret_cast<std::uintptr_t>(memory.data()) % 64u) % 64u;
+  snd::dsp::BinauralReset(state, bytes, design, params);
+  const std::size_t frames = in[0].size();
+  std::vector<float> left(frames, 0.0f), right(frames, 0.0f), out(frames * 2);
+  for (std::size_t at = 0; at < frames; at += 256) {
+    const float* ins[snd::kMaxChannels];
+    for (std::size_t c = 0; c < in.size(); ++c) ins[c] = in[c].data() + at;
+    float* outs[2] = {left.data() + at, right.data() + at};
+    snd::dsp::BinauralProcess(state, design, ins, weights.data(), static_cast<std::uint32_t>(in.size()), outs, 256,
+                              params, gain, gain, nullptr);
+  }
+  for (std::size_t i = 0; i < frames; ++i) {
+    out[2 * i] = left[i];
+    out[2 * i + 1] = right[i];
+  }
+  return out;
+}
+
+std::vector<float> Channel(const PlainRun& r, std::uint32_t c, float scale = 1.0f) {
+  std::vector<float> x(r.out.size() / r.channels);
+  for (std::size_t i = 0; i < x.size(); ++i) x[i] = r.out[i * r.channels + c] * scale;
+  return x;
+}
+
+double MaxDiff(const std::vector<float>& a, const std::vector<float>& b, std::size_t from) {
+  double m = 0;
+  for (std::size_t i = from; i < a.size() && i < b.size(); ++i) m = std::max(m, std::fabs(double(a[i]) - b[i]));
+  return m;
+}
+
+snd::dsp::BinauralDirection Toward(float x, float y, float z) {
+  const float d = std::sqrt(x * x + y * y + z * z);
+  return snd::dsp::BinauralDirection{x / d, y / d, z / d, d};
+}
+
+// Tolerance of the comparisons with the kernel run alone: the inputs are rebuilt from a 2D run
+// (one float division) and the direction from float geometry, so a few ulp of a 0.4 signal.
+constexpr double kKernelTolerance = 2e-6;
+}  // namespace
+
+SND_TEST(CoreBinaural, PointShareIsTheKernelAlone) {
+  // Mono 3D voice, blend 1, spread 0, one seat, full binaural: the pan share is all point share, so
+  // the output is the kernel alone on the voice signal (x 1 / distance, the inverse-distance gain).
+  constexpr std::uint32_t kBlocks = 16;
+  const PlainRun flat = RunPlain("noise2d", false, 0, 0, 0, kBlocks);  // mono -> stereo at pan 0: x / sqrt 2
+  const std::vector<float> x = Channel(flat, 0, 1.0f / kInvSqrt2);
+  const float d = std::sqrt(5.0f);
+  const PlainRun bin = RunPlain("noise3d", true, 2, 0, 1, kBlocks);
+  const std::vector<float> ref = KernelAlone({x}, {1.0f}, Toward(2, 0, 1), 1.0f / d);
+  const double err = MaxDiff(bin.out, ref, 0);
+  snd::test::Note("mono: max |out - kernel alone| = %.3g", err);
+  SND_CHECK(err < kKernelTolerance);
+  // Spread 0.5: the binaural part scales by (1 - s), the pan part is pan mode's spread share s P3.
+  const PlainRun halfPan = RunPlain("half3d", false, 2, 0, 1, kBlocks), halfBin = RunPlain("half3d", true, 2, 0, 1, kBlocks);
+  std::vector<float> expect(ref.size());
+  for (std::size_t i = 0; i < expect.size(); ++i) expect[i] = 0.5f * ref[i] + 0.5f * halfPan.out[i];
+  const double errHalf = MaxDiff(halfBin.out, expect, 0);
+  snd::test::Note("spread 0.5: max error %.3g", errHalf);
+  SND_CHECK(errHalf < kKernelTolerance);
+}
+
+SND_TEST(CoreBinaural, MonoSumWeightsAndLfeExclusion) {
+  constexpr std::uint32_t kBlocks = 12;
+  const float d = std::sqrt(5.0f);
+  {  // stereo source: both channels at 1 / sqrt 2 (2D stereo -> stereo at pan 0 is the identity)
+    const PlainRun flat = RunPlain("stereo2d", false, 0, 0, 0, kBlocks);
+    const PlainRun bin = RunPlain("stereo3d", true, -2, 0, 1, kBlocks);
+    const std::vector<float> ref = KernelAlone({Channel(flat, 0), Channel(flat, 1)}, {kInvSqrt2, kInvSqrt2},
+                                               Toward(-2, 0, 1), 1.0f / d);
+    const double err = MaxDiff(bin.out, ref, 0);
+    snd::test::Note("stereo: max error %.3g", err);
+    SND_CHECK(err < kKernelTolerance);
+  }
+  {  // 5.1 source with signal on C: weight 1 / sqrt 5 (five positioned channels)
+    const PlainRun flat = RunPlain("c62d", false, 0, 0, 0, kBlocks);  // 5.1 -> stereo: C x 0.7071 into L and R
+    std::vector<std::vector<float>> in(6, std::vector<float>(flat.out.size() / 2, 0.0f));
+    in[2] = Channel(flat, 0, 1.0f / kInvSqrt2);
+    const float w = 1.0f / std::sqrt(5.0f);
+    const PlainRun bin = RunPlain("c63d", true, 2, 0, 1, kBlocks);
+    const std::vector<float> ref = KernelAlone(in, {w, w, w, 0.0f, w, w}, Toward(2, 0, 1), 1.0f / d);
+    const double err = MaxDiff(bin.out, ref, 0);
+    snd::test::Note("5.1 C: max error %.3g", err);
+    SND_CHECK(err < kKernelTolerance);
+  }
+  {  // 5.1 source with signal on the LFE only: excluded from the mono sum (and no LFE out): silence
+    const PlainRun bin = RunPlain("lfe63d", true, 2, 0, 1, kBlocks);
+    SND_CHECK(std::all_of(bin.out.begin(), bin.out.end(), [](float v) { return v == 0.0f; }));
+  }
+}
+
+SND_TEST(CoreBinaural, VirtualiserFeedsEachSpeakerAtItsAzimuth) {
+  constexpr std::uint32_t kBlocks = 12;
+  for (std::uint32_t ch : {6u, 8u}) {  // LFE only: L == R == 0.70710678 LFE, the rest 0 (from block 1, G = 1)
+    const PlainRun run = RunPlain(ch == 6u ? "lfe62d" : "lfe82d", true, 0, 0, 0, kBlocks, ch);
+    const PlainRun pan = RunPlain(ch == 6u ? "lfe62d" : "lfe82d", false, 0, 0, 0, kBlocks, ch);
+    bool ok = true;
+    double lfeEnergy = 0;
+    for (std::size_t i = 256; i < run.out.size() / ch; ++i) {
+      const float lfe = pan.out[i * ch + 3];
+      lfeEnergy += double(lfe) * lfe;
+      ok = ok && run.out[i * ch] == kInvSqrt2 * lfe && run.out[i * ch + 1] == kInvSqrt2 * lfe;
+      for (std::uint32_t c = 2; c < ch; ++c) ok = ok && run.out[i * ch + c] == 0.0f;
+    }
+    SND_CHECK_MSG(ok, "%u channels: LFE fold", ch);
+    SND_CHECK(lfeEnergy > 1.0);  // the bed really has an LFE signal
+  }
+  // 7.1, each positioned speaker alone: the fold equals the kernel alone at the speaker's azimuth,
+  // 2 m, unity feed (pins the angle, front against back, and the level).
+  for (std::uint32_t k = 0; k < 8; ++k) {
+    float az = 0.0f;
+    if (!snd::dsp::SpeakerAzimuth(snd::dsp::SpeakerLayout::Surround71, k, &az)) continue;
+    const std::string name = "ch8_" + std::to_string(k) + "2d";
+    const PlainRun pan = RunPlain(name.c_str(), false, 0, 0, 0, kBlocks, 8);  // 2D 7.1 -> 7.1: the bed itself
+    const PlainRun run = RunPlain(name.c_str(), true, 0, 0, 0, kBlocks, 8);
+    const std::vector<float> ref =
+        KernelAlone({Channel(pan, k)}, {1.0f}, snd::dsp::BinauralDirection{std::sin(az), 0, std::cos(az), 2.0f}, 1.0f);
+    std::vector<float> lr;
+    for (std::size_t i = 0; i < run.out.size() / 8; ++i) {
+      lr.push_back(run.out[i * 8]);
+      lr.push_back(run.out[i * 8 + 1]);
+    }
+    const double err = MaxDiff(lr, ref, 2 * 256);  // from block 1 (G = 1)
+    SND_CHECK_MSG(err < kKernelTolerance, "7.1 channel %u (azimuth %.1f deg): max error %.3g", k, az * 57.29578f, err);
+  }
+}
+
+SND_TEST(CoreBinaural, ReleaseFromHoldResetsTheKernelOnce) {
+  snd_config cfg = Config(16);
+  cfg.jobs.realtime_workers = 2;
+  cfg.jobs.voices_per_chunk = 1;
+  cfg.tuning.rt_spin_microseconds = 20000;
+  Rig rig(cfg);
+  rig.h.sys->SetSpatialModeForTesting(true, kKeepLimit, 0.0f);
+  rig.Play("tone3d", rig.Emitter(2, 0, 1));
+  rig.Play("tone3d", rig.Emitter(-1, 0, 2));
+  rig.h.Steps(10);
+  const snd::core::BinauralPriv& b = rig.h.sys->impl()->bin;
+  std::uint32_t cycles = 0;
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    const std::uint32_t before = b.forcedResets;
+    rig.h.sample.CloseGate();
+    bool late = false;
+    for (int i = 0; i < 20000 && !late; ++i) {
+      rig.h.Step();
+      late = rig.h.sys->LastBlock().lateChunks != 0u;
+      if (!late) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    rig.h.Steps(2);
+    SND_CHECK_EQ(b.forcedResets, before);  // nothing while held
+    rig.h.sample.OpenGate();
+    for (int k = 0; k < 2000; ++k) {
+      rig.h.Step();
+      if (rig.h.sys->LastBlock().heldVoices == 0u && rig.h.sys->LastBlock().lateChunks == 0u) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    rig.h.Steps(6);
+    if (late) {
+      ++cycles;
+      SND_CHECK_EQ(b.forcedResets, before + 1u);  // exactly one reset per released hold
+    }
+  }
+  SND_CHECK(cycles > 0u);
+}
+
+SND_TEST(CoreBinaural, FadingSlotCountsUntilItsLastKernelRun) {
+  // limit 1: a's weight runs 1 -> 0 over 960 frames (3.75 blocks); in its 4th block t0 = 0.2 > 0 and
+  // t1 = 0, so a still runs its kernel and is counted: voicesBinaural 2, 2, 2, 2, then 1.
+  Rig rig(Config());
+  rig.h.sys->SetSpatialModeForTesting(true, 1, 0.0f);
+  rig.Play("noise3d", rig.Emitter(0, 0, 3));
+  rig.h.Steps(6);
+  rig.Play("noise3d", rig.Emitter(0, 0, 1));
+  // b starts nearer: a fresh slot inside the cap (2) jumps to 1; a fades 0.733 (this block),
+  // 0.467, 0.2, 0 (t0 = 0.2: still a kernel run), then 0.
+  rig.h.Step();
+  const std::uint32_t expect[4] = {2, 2, 2, 1};
+  for (std::uint32_t k = 0; k < 4; ++k) {
+    rig.h.Step();
+    SND_CHECK_MSG(rig.Info().voicesBinaural == expect[k], "block %u: %u kernels", k + 2, rig.Info().voicesBinaural);
+  }
+}
+
+SND_TEST(CoreBinaural, NewVoiceIsBinauralFromItsFirstBlock) {
+  // A new voice inside the cap: its binaural gain does not ramp from 0 (first block energy within
+  // 1.5 dB of the second; a ramp from 0 would lose 4.8 dB).
+  Rig rig(Config());
+  rig.h.sys->SetSpatialModeForTesting(true, kKeepLimit, 0.0f);
+  rig.h.Steps(4);
+  rig.h.Clear();
+  rig.Play("noise3d", rig.Emitter(2, 0, 1));
+  rig.h.Steps(2);
+  const double e0 = Energy(rig.h.all, 2, 0, 0, 256) + Energy(rig.h.all, 2, 1, 0, 256);
+  const double e1 = Energy(rig.h.all, 2, 0, 256, 512) + Energy(rig.h.all, 2, 1, 256, 512);
+  snd::test::Note("first block %.2f dB against the second", 10 * std::log10(e0 / e1));
+  SND_CHECK(std::fabs(10 * std::log10(e0 / e1)) < 1.5);
+}
+
+SND_TEST(CoreBinaural, ReentryStartsFromTheNewDirection) {
+  // demote -> move to the other side -> promote: the first re-entry block resets the kernel, so its
+  // delays are the new side's (left ear later for a source on the right), not the old side's slewed.
+  Rig rig(Config());
+  rig.h.sys->SetSpatialModeForTesting(true, 1, 0.0f);
+  const snd_emitter_handle ea = rig.Emitter(-2, 0, 1);  // a on the left
+  const snd_playback_handle a = rig.Play("noise3d", ea);
+  rig.h.Steps(6);
+  SND_REQUIRE_EQ(rig.W(a), 1.0f);
+  const snd_emitter_handle eb = rig.Emitter(0, 0, 0.5f);
+  rig.Play("noise3d", eb);  // b nearer: a is demoted and fades out
+  rig.h.Steps(8);
+  SND_REQUIRE_EQ(rig.W(a), 0.0f);
+  rig.Move(ea, 2, 0, 1);    // a moves to the right
+  rig.Move(eb, 0, 0, 30);   // b goes far: a is promoted again
+  rig.h.Step();
+  SND_REQUIRE(rig.W(a) > 0.0f);
+  const snd::core::BinauralPriv& b = rig.h.sys->impl()->bin;
+  // a's real slot: the lowest one with a's playback (slot 0, started first).
+  snd::dsp::BinauralParams p{};
+  SND_REQUIRE(snd::dsp::BinauralCurrentParams(b.voiceStates, &p));
+  snd::test::Note("re-entry delays: left %.2f, right %.2f frames", p.ear[0].delay, p.ear[1].delay);
+  SND_CHECK(p.ear[0].delay > p.ear[1].delay + 20.0f);  // the right side's ITD, in full
+}
+
+SND_TEST(CoreBinaural, CrossfadeNotchIsClickFree) {
+  // Known limit (binaural_host.hpp): during the pan <-> binaural ramp the far ear sums the undelayed
+  // pan share and the delayed binaural share; a 1 kHz tone at 45 deg dips. No click, though.
+  const PlainRun pan = RunPlain("tone1k3d", false, 2, 0, 2, 80), bin = RunPlain("tone1k3d", true, 2, 0, 2, 80);
+  const PlainRun to = RunPlain("tone1k3d", true, 2, 0, 2, 80, 2, 0.5f, 10);
+  float limit = 0.0f;
+  for (std::uint32_t c = 0; c < 2; ++c) {
+    limit = std::max(limit, MaxStep(pan.out, 2, c, 256, 80 * 256));
+    limit = std::max(limit, MaxStep(bin.out, 2, c, 256, 80 * 256));
+  }
+  for (std::uint32_t c = 0; c < 2; ++c) SND_CHECK(MaxStep(to.out, 2, c, 256, 80 * 256) <= 1.1f * limit);
+  auto rms = [](const std::vector<float>& x, std::size_t block) {
+    return std::sqrt(Energy(x, 2, 0, block * 256, (block + 1) * 256) / 256.0);  // far ear: left
+  };
+  const double quiet = std::min(rms(pan.out, 70), rms(bin.out, 70));
+  double dip = 1e9;
+  for (std::size_t k = 10; k < 10 + 94; ++k) dip = std::min(dip, rms(to.out, std::min<std::size_t>(k, 79)));
+  snd::test::Note("far-ear dip during the ramp: %.1f dB below the quieter end point", 20 * std::log10(dip / quiet));
 }

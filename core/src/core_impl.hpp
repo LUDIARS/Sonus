@@ -827,8 +827,9 @@ struct BinauralPriv {
   float modeStep = 1.0f;         // per frame
   float g0 = 0.0f, g1 = 0.0f;    // this block's G at the start / end
   // Render serial, [realTotal]
-  float* swap = nullptr;               // thinning weight t_v at the end of the last block
-  float* swap0 = nullptr;              // t_v at the start of this block (BinauralSelect -> BinauralPrepareItem)
+  float* swap = nullptr;               // thinning weight t_v at the end of the last block (BinauralSelect
+                                       // writes this block's end value; BinauralPrepareItem reads it for g_b1,
+                                       // g_b0 is gainPrev)
   std::uint8_t* member = nullptr;      // 1 = in the binaural set (target 1)
   float* gainPrev = nullptr;           // g_b at the end of the last render of the slot
   std::uint8_t* forceReset = nullptr;  // bits: 1 reset the kernel state at the next run (hold release,
@@ -852,6 +853,7 @@ struct BinauralPriv {
   std::uint32_t virtLfe = 0xFFFFFFFFu;  // LFE output channel, or none
   std::uint32_t virtActive = 0;
   std::uint32_t kernelPeak = 0;
+  std::uint32_t forcedResets = 0;  // tests: kernel resets decided because of forceReset (hold release, reroute)
   // info (Render serial writes at the end of BinauralSelect, relaxed; any thread reads)
   std::atomic<std::uint32_t> infoRequested{0}, infoModeWeight{0}, infoVoiceLimit{0}, infoVoicesBinaural{0},
       infoVoicesFull{0}, infoKernelPeak{0};

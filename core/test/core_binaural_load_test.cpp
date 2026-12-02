@@ -158,8 +158,9 @@ SND_TEST(CoreBinauralLoad, Real128VoicesWithBinauralWithinBudget) {
     // some of them while they ramped).
     rig.h.Steps(8);
     for (int k = 0; k < 400 && rig.h.sys->GetBinauralInfo().voicesFull != limits[i]; ++k) rig.h.Step();
+    SND_REQUIRE_EQ(rig.h.sys->GetBinauralInfo().voicesFull, limits[i]);  // a timeout fails loudly
     std::uint32_t worst = 0;
-    bool heldBefore = false;
+    bool heldBefore = rig.h.sys->LastBlock().heldVoices != 0u;  // the last unobserved block may have held voices
     const Timing t = rig.Measure([](std::uint32_t) {}, [&] {
       const auto info = rig.h.sys->GetBinauralInfo();
       worst = std::max(worst, info.voicesBinaural);
