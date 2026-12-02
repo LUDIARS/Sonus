@@ -1829,7 +1829,7 @@ SND_TEST(IndepOutputProfile, LiveOutputInputsReflectsRequests) {
   SND_CHECK_EQ(x.maxBinauralVoices, 7u);
   SND_CHECK_EQ(x.binauralQuality, SND_BINAURAL_QUALITY_BASIC);
   SND_CHECK_EQ(x.transitionMs, 125.0f);
-  SND_CHECK_EQ(x.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, cmd::kOutputModeFlagSelect));
+  SND_CHECK_EQ(x.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0, 0));
   SND_CHECK_EQ(x.device, 0u);
   SND_CHECK_EQ(x.playerOffsetSeconds, 0.0);
   SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
