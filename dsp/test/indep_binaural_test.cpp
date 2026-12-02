@@ -1423,31 +1423,73 @@ SND_TEST(IndepBinaural, SpeakerAzimuthTable) {
 // ================================================================ cross-build identity
 
 // Scalar vs SIMD build (dsp_test / dsp_test_scalar), gcc / clang, sanitizers:
-// the same inputs produce the same bits. This checksum is NOT a correctness
-// reference: it was taken once from the gcc Debug SIMD build of this commit
-// (pattern indep_fft_test.cpp) and must be equal in every configuration. A
-// deliberate kernel change that alters bits updates it together with the goldens.
+// the same inputs produce the same bits. The hash depends only on IEEE add /
+// multiply / divide, conversions and std::floor (exact), never on a libm function
+// that is not correctly rounded (sin, tan, asin, pow ... differ in the last bit
+// between glibc, the Microsoft UCRT and Apple's libm):
+//  - BinauralDesign is filled by hand (ringFrames 64, a1 of both shelves as float
+//    literals; shadowK / rearK / sampleRate are set but BinauralProcess does not
+//    read them), not by BinauralDesignInit;
+//  - BinauralParams are hand-built literal sets (integer and fractional ear delays,
+//    pinna delays, both qualities), with ramps between them (slew-limited delays);
+//  - the input is dsptest::Noise (integer xorshift, scaled by a power of two);
+//  - hashed: everything BinauralProcess writes (both outputs, accumulated onto a
+//    non-zero start, and lastOut) and BinauralCurrentParams after each block.
+// Not covered: ComputeBinauralParams and BinauralDesignInit (libm; checked against
+// the analytic model with tolerances elsewhere in this file). The constant is NOT a
+// correctness reference: it was taken from the gcc build of this commit (pattern
+// indep_fft_test.cpp) and must be equal in every configuration; a deliberate change
+// of the kernel's arithmetic updates it.
 SND_TEST(IndepBinaural, BitExactChecksumAcrossBuilds) {
   std::uint64_t h = 1469598103934665603ull;
-  dsptest::Noise nz(2026);
-  for (std::uint32_t rate : {44100u, 48000u, 96000u}) {
-    for (std::uint32_t q : {0u, 1u}) {
-      Kern k(rate, q);
-      for (int az = -180; az < 180; az += 20) {
-        const BinauralParams p = Params(k.d, FromAngles(az, az / 4.0, 0.05 + (az + 180) / 120.0));
-        h = Fnv(reinterpret_cast<const float*>(&p), sizeof(p) / 4, h);
+  BinauralParams sets[4]{};
+  sets[0].ear[0] = {1.0f, 1.0f, -0.85f, 0.70710678f};
+  sets[0].ear[1] = {1.0f, 1.0f, -0.85f, 0.70710678f};
+  sets[0].rearB0 = 1.0f, sets[0].rearB1 = -0.5f;
+  sets[1].ear[0] = {7.25f, 0.375f, -0.25f, 0.5f};
+  sets[1].ear[1] = {2.0f, 1.875f, -1.125f, 0.875f};
+  sets[1].rearB0 = 0.75f, sets[1].rearB1 = -0.3125f;
+  sets[2].ear[0] = {12.0f, 0.3720535f, -0.6f, 0.62f};
+  sets[2].ear[1] = {3.6875f, 2.643985f, -1.9f, 0.81f};
+  sets[2].rearB0 = 0.6f, sets[2].rearB1 = -0.2f;
+  sets[3].ear[0] = {5.5f, 1.25f, -0.5f, 1.0f};
+  sets[3].ear[1] = {30.75f, 0.5f, -0.125f, 0.25f};
+  sets[3].rearB0 = 0.9375f, sets[3].rearB1 = -0.4375f;
+  const float pinna[4][kBinauralPinnaTaps] = {
+      {2.0f, 4.0f, 7.0f, 11.0f, 13.0f}, {1.5f, 3.25f, 6.75f, 10.5f, 12.125f}, {0.0f, 4.5f, 8.0f, 14.25f, 20.5f}, {3.0f, 5.0f, 9.5f, 12.0f, 16.75f}};
+  for (int i = 0; i < 4; ++i) std::memcpy(sets[i].pinnaDelay, pinna[i], sizeof(pinna[i]));
+  for (std::uint32_t q : {0u, 1u}) {
+    BinauralDesign d{};
+    d.sampleRate = 48000, d.quality = q, d.ringFrames = 64, d.reserved = 0;
+    d.shadowK = 96000.0f, d.shadowA1 = -0.84863281f, d.rearK = 96000.0f, d.rearA1 = -0.5f;
+    dsptest::AlignedMem mem(BinauralStateBytes(48000) + 64, dsptest::kDirty);
+    {
+      SND_RT_SCOPE();
+      BinauralReset(mem.get(), BinauralStateBytes(48000), d, sets[0]);
+    }
+    dsptest::Noise nz(2026u + q);
+    const std::uint32_t blocks[] = {256, 1, 37, 512, 100, 64, 3, 700, 255, 1024, 128, 9};
+    for (std::uint32_t b = 0; b < 24; ++b) {
+      const std::uint32_t n = blocks[b % 12];
+      std::vector<float> x(n), l(n), r(n);
+      for (std::uint32_t i = 0; i < n; ++i) x[i] = nz.Next(0.75f), l[i] = nz.Next(0.125f), r[i] = nz.Next(0.125f);
+      const float* in[1] = {x.data()};
+      float* out[2] = {l.data(), r.data()};
+      float last[2] = {kSentinel, kSentinel};
+      const float g0 = static_cast<float>(b % 5) * 0.25f, g1 = static_cast<float>((b + 2) % 5) * 0.25f;
+      {
+        SND_RT_SCOPE();
+        BinauralProcess(mem.get(), d, in, nullptr, 1, out, n, sets[(b * 3 + 1) % 4], g0, g1, last);
       }
-      k.Reset(Params(k.d, 0, 0, 1, 1));
-      const std::uint32_t total = 8192;
-      const std::vector<float> x = NoiseVec(total, rate + q);
-      std::vector<float> l(total, 0.0f), r(total, 0.0f);
-      for (std::uint32_t pos = 0; pos < total; pos += 512)
-        Process(k, x.data() + pos, l.data() + pos, r.data() + pos, 512, Params(k.d, RandomDir(nz)), 0.5f, 1.0f);
-      h = Fnv(l.data(), total, h);
-      h = Fnv(r.data(), total, h);
+      BinauralParams cur{};
+      SND_CHECK(BinauralCurrentParams(mem.get(), &cur));
+      h = Fnv(l.data(), n, h);
+      h = Fnv(r.data(), n, h);
+      h = Fnv(last, 2, h);
+      h = Fnv(reinterpret_cast<const float*>(&cur), sizeof(cur) / 4, h);
     }
   }
   snd::test::Note("binaural checksum %016llx", static_cast<unsigned long long>(h));
-  constexpr std::uint64_t kExpected = 0x7aac3367c6ab4710ull;
+  constexpr std::uint64_t kExpected = 0x4c68c5f303aecb00ull;
   SND_CHECK_EQ(h, kExpected);
 }
