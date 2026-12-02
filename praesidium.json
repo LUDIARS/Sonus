@@ -2376,6 +2376,64 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "core/test/core_output_stage_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "buildtool/include",
+        "bank/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/test/core_output_stage_load_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "buildtool/include",
+        "bank/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "ios",
+        "android"
+      ]
     }
   ],
   "web": []
