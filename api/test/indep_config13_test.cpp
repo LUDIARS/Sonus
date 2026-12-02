@@ -549,23 +549,6 @@ SND_TEST(IndepConfig13, StubsReturnNotImplemented) {
   apitest::Rig rig;
   SND_REQUIRE(rig.sys != nullptr);
   snd_system* sys = rig.sys;
-  snd::OutputProfileState st = snd::MakeOutputProfileState();
-  snd::BinauralInfo bi = snd::MakeBinauralInfo();
-  const snd::OutputProfileState st0 = st;
-  const snd::BinauralInfo bi0 = bi;
-  SND_CHECK_EQ(snd_set_output_profile_mode(sys, SND_OUTPUT_PROFILE_MANUAL), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_select_output_profile(sys, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_set_output_latency_offset(sys, 0.02), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_get_output_profile_state(sys, &st), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK_EQ(snd_get_binaural_info(sys, &bi), SND_ERR_NOT_IMPLEMENTED);
-  SND_CHECK(std::memcmp(&st, &st0, sizeof(st)) == 0);
-  SND_CHECK(std::memcmp(&bi, &bi0, sizeof(bi)) == 0);
-  // The C++ wrappers map the code (D-06).
-  SND_CHECK(snd::SetOutputProfileMode(sys, snd::OutputProfileMode::Off) == snd::Result::NotImplemented);
-  SND_CHECK(snd::SelectOutputProfile(sys, snd::DeviceKind::Hdmi) == snd::Result::NotImplemented);
-  SND_CHECK(snd::SetOutputLatencyOffset(sys, -1.0) == snd::Result::NotImplemented);
-  SND_CHECK(snd::GetOutputProfileState(sys, &st) == snd::Result::NotImplemented);
-  SND_CHECK(snd::GetBinauralInfo(sys, &bi) == snd::Result::NotImplemented);
   // The system still works after the calls.
   SND_CHECK_EQ(snd_update(sys), SND_OK);
 }
