@@ -49,6 +49,7 @@
 #include <cstdint>
 
 #include "snd/config.h"
+#include "snd/core/output_profile.hpp"
 #include "snd/ext/allocator.hpp"
 #include "snd/ext/codec.hpp"
 #include "snd/ext/file_system.hpp"
@@ -118,6 +119,17 @@ struct CoreLimits {
 using LiveCommandFn = void (*)(void* user, cmd::CommandType type, const void* payload) noexcept;
 
 class System;
+
+// WP-07 (seam S13): what a recording needs to restore the output profile at its start
+// (System::LiveOutputInputs; written into the live link record Output by WP-10).
+struct LiveOutputInputs {
+  std::uint32_t configMode, maxBinauralVoices, binauralQuality;  // create-time config, as given
+  float transitionMs;                                            // config.output_profile_transition_ms
+  std::uint32_t modeWord;      // cmd::OutputModeReserved(mode, manual kind, MANUAL ? kOutputModeFlagSelect : 0)
+  Id manualProfile;
+  std::uint32_t device;        // cmd::PackOutputDevice(actual device)
+  double playerOffsetSeconds;
+};
 struct PreparedLivePlugin;
 
 // --- Live link taps (11.2 profiler, 11.3 recording; dev builds) ----------------------
@@ -423,6 +435,27 @@ class System {
   // Thinning weight t_v of the playback's first real voice (lowest real slot), 0 if none. Tests
   // only (no audio thread inside RenderBlock).
   float BinauralWeightForTesting(snd_playback_handle playback) const noexcept;
+
+  // --- WP-07: output profiles (core/src/output_profile.cpp; seams S5, S13) ----------------------
+  // Recording (registered threads; ApplySnapshot variants 2..4, applied at the next block). Errors:
+  // THREAD_NOT_REGISTERED, INVALID_ARGUMENT, COMMAND_BUFFER_FULL (never coalesced).
+  // kind / transport < 32, layout <= SND_SPEAKER_LAYOUT_OTHER; channels above 255 are recorded as 255.
+  snd_result SetOutputDevice(const profile::DeviceInput& device) noexcept;
+  snd_result SetOutputProfileMode(std::uint32_t mode) noexcept;  // mode > SND_OUTPUT_PROFILE_OFF: INVALID_ARGUMENT
+  // Mode MANUAL; profile != 0: that bank profile; else kind != 0: what AUTO picks for that kind; both 0:
+  // keep the profile active when applied (freeze). kind >= 32: INVALID_ARGUMENT.
+  snd_result SelectOutputProfile(std::uint32_t kind, Id profileId) noexcept;
+  // Player calibration [-1, 1] s, recorded as the full double. Non-finite or outside: INVALID_ARGUMENT.
+  snd_result SetOutputLatencyOffset(double seconds) noexcept;
+  // Any thread: the state of the latest rendered block (complete struct, struct_size = sizeof);
+  // device_latency_seconds is sampled now. INVALID_ARGUMENT: null.
+  snd_result GetOutputProfileState(snd_output_profile_state* out) const noexcept;
+  // Audio thread (LiveTap hook, like LiveStats): the four create-time config values and the profile
+  // inputs now (live overrides excluded: a recording has its own Override records).
+  void LiveOutputInputs(::snd::core::LiveOutputInputs* out) const noexcept;
+  // Tests only (no audio thread inside RenderBlock): bank-row candidates offered in addition to the
+  // registered banks' rows (seam S7); `rows` must outlive their use; null / 0 removes them.
+  void SetOutputProfileRowsForTesting(const profile::Candidate* rows, std::uint32_t count) noexcept;
 
   struct Impl;
   Impl* impl() noexcept { return impl_; }

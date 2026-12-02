@@ -38,6 +38,8 @@
 #include "snd/internal/schema.hpp"
 #include "snd/jobs/rt_workers.hpp"
 #include "fx_control.hpp"
+#include "output_profile.hpp"
+#include "output_stage.hpp"
 
 namespace snd::core {
 
@@ -239,6 +241,8 @@ struct BankRecord {
   std::uint32_t* sidechainIndex = nullptr;
   float* sidechainPrev = nullptr;
   std::uint32_t* sidechainChannels = nullptr;
+  // WP-07: registration order for the output-profile selection (the bank registered last wins a tie).
+  std::uint64_t registerSerial = 0;
 };
 
 enum class BankAudioState : std::uint8_t { Free = 0, Registered = 1, Unloading = 2, AwaitEpoch = 3 };
@@ -991,6 +995,8 @@ struct System::Impl {
   SelectPriv sel;
   RenderPriv rd;
   BinauralPriv bin;  // WP-06
+  OutputProfilePriv prof;     // WP-07: output profiles (output_profile.hpp)
+  OutputStagePriv outStage;   // WP-07: runtime-owned output stage (output_stage.hpp)
   TransportPriv tp;
   PublishPriv pub;
 

@@ -4,9 +4,13 @@
 // stage (WP-07 appends it here). Audio thread, principle 1.
 #include "binaural_host.hpp"
 #include "core_impl.hpp"
+#include "output_stage.hpp"
 
 namespace snd::core {
 
-void RunOutputChain(Impl& im) noexcept { BinauralOutputStage(im); }
+void RunOutputChain(Impl& im) noexcept {
+  BinauralOutputStage(im);
+  OutputStageProcess(im);  // WP-07
+}
 
 }  // namespace snd::core

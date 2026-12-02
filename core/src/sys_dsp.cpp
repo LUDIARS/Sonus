@@ -525,7 +525,9 @@ void EvaluateDspParams(Impl& im) noexcept {
         request = SnapshotActionRamp(request, ts.weight, ts.start, ts.duration);
       }
     }
-    const float w = RampValue(request, endClock);
+    // WP-07 (O8): the output profile's own weight adds to the game's (bit-identical while it is 0).
+    const float pw = RampValue(im.prof.snapWeight[s], endClock);
+    const float w = pw == 0.0f ? RampValue(request, endClock) : std::min(1.0f, RampValue(request, endClock) + pw);
     sw[d] = w;
     if (w == 0.0f) continue;
     const SnapDef& def = im.snapDefs[s];
