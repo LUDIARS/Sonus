@@ -19,13 +19,20 @@ namespace {
 constexpr std::size_t kInfoBytes = 512;
 
 // Copies an untrusted C string into `dst` (bounded, always NUL-terminated); null -> empty.
+// Returns true when the string did not fit; then it is cut at a UTF-8 code point boundary, so the
+// sanitiser does not see a broken sequence the OS did not send.
 template <std::size_t N>
-void CopyBounded(char (&dst)[N], const char* src) noexcept {
+bool CopyBounded(char (&dst)[N], const char* src) noexcept {
   std::memset(dst, 0, N);
-  if (src == nullptr) return;
+  if (src == nullptr) return false;
   std::size_t n = 0;
   while (n + 1u < N && src[n] != '\0') ++n;
+  const bool cut = src[n] != '\0';
+  if (cut) {
+    while (n > 0u && (static_cast<unsigned char>(src[n]) & 0xC0u) == 0x80u) --n;
+  }
   std::memcpy(dst, src, n);
+  return cut;
 }
 
 void ReadCard(int card, AlsaEndpointRaw* out) noexcept {
@@ -40,7 +47,7 @@ void ReadCard(int card, AlsaEndpointRaw* out) noexcept {
   if (snd_ctl_card_info(ctl, info) >= 0) {
     out->hasCard = true;
     CopyBounded(out->cardDriver, snd_ctl_card_info_get_driver(info));
-    CopyBounded(out->cardName, snd_ctl_card_info_get_name(info));
+    out->cardNameCut = CopyBounded(out->cardName, snd_ctl_card_info_get_name(info));
   }
   snd_ctl_close(ctl);
 }
@@ -51,7 +58,7 @@ void ReadAlsaEndpointRaw(snd_pcm_t* pcm, const char* pcmName, bool privateConfig
                          AlsaEndpointRaw* out) noexcept {
   if (out == nullptr) return;
   *out = AlsaEndpointRaw{};
-  CopyBounded(out->pcmName, pcmName);
+  out->pcmNameCut = CopyBounded(out->pcmName, pcmName);
   out->privateConfig = privateConfig;
   if (pcm == nullptr) return;
   out->pcmType = static_cast<int>(snd_pcm_type(pcm));

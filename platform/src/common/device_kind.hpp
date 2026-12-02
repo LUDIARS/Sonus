@@ -107,14 +107,18 @@ inline constexpr int kAlsaTypeIoPlug = 28;
 inline constexpr int kAlsaTypeUnknown = -1;  // the type was not read
 
 struct AlsaEndpointRaw {
-  char pcmName[128] = {};  // the name Sonus opened ("default", "hw:0,3", "hdmi:CARD=PCH,DEV=0")
+  char pcmName[256] = {};  // the name Sonus opened ("default", "hw:0,3", "hdmi:CARD=PCH,DEV=0")
   int pcmType = kAlsaTypeUnknown;
   bool privateConfig = false;  // opened from OutputDeviceOptions::alsaConfig
   bool hasCard = false;
+  // The glue had to cut the name to fit its field (at a code point boundary): the mapper reports
+  // SND_DEVICE_INFO_NAME_TRUNCATED when it uses that name.
+  bool pcmNameCut = false;
+  bool cardNameCut = false;
   char cardDriver[64] = {};  // snd_ctl_card_info_get_driver ("HDA-Intel", "USB-Audio")
-  char cardName[128] = {};   // snd_ctl_card_info_get_name
-  char pcmId[64] =
-      {};  // snd_pcm_info_get_id: the driver's label of the PCM ("HDMI 0", "ALC295 Analog")
+  char cardName[256] = {};   // snd_ctl_card_info_get_name
+  // snd_pcm_info_get_id: the driver's label of the PCM ("HDMI 0", "ALC295 Analog").
+  char pcmId[64] = {};
 };
 DeviceInfo MapAlsaEndpoint(const AlsaEndpointRaw& raw) noexcept;
 
