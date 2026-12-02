@@ -468,11 +468,14 @@ typedef uint32_t snd_speaker_layout;
 #define SND_SPEAKER_LAYOUT_QUAD       3u /* 0x033 or 0x603 */
 #define SND_SPEAKER_LAYOUT_SURROUND_5 4u /* 0x037 or 0x607 */
 #define SND_SPEAKER_LAYOUT_SURROUND_7 5u /* 0x637 */
-#define SND_SPEAKER_LAYOUT_OTHER      6u /* any other non-zero mask */
+/* OTHER: any other non-zero mask, and also when the device's own mask named positions outside
+ * SND_SPEAKER_MASK_DEFINED (speaker_mask then holds only the representable bits, so a mask such as 0x3 can come
+ * with layout OTHER). */
+#define SND_SPEAKER_LAYOUT_OTHER      6u
 
 typedef uint32_t snd_device_info_source;
-#define SND_DEVICE_INFO_SOURCE_NONE     0u /* nobody said: unknown, name "" */
-#define SND_DEVICE_INFO_SOURCE_PLATFORM 1u /* Sonus's OS backend */
+#define SND_DEVICE_INFO_SOURCE_NONE     0u /* no OS backend of Sonus and no host report yet: unknown, name "" */
+#define SND_DEVICE_INFO_SOURCE_PLATFORM 1u /* Sonus's OS backend is the device (its facts may all be unknown) */
 #define SND_DEVICE_INFO_SOURCE_HOST     2u /* snd_report_output_device */
 
 /* snd_output_device_info.flags */
@@ -609,6 +612,8 @@ typedef uint32_t snd_binaural_quality;
 #define SND_BINAURAL_PATH_VOICE       1u /* stereo render: per voice */
 #define SND_BINAURAL_PATH_VIRTUALISER 2u /* 4 / 6 / 8 channel render: speaker bed folded to L/R */
 
+/* path VIRTUALISER: per-voice binaural is off; voice_limit, voices_binaural and voices_full are 0 (the bed's
+ * virtual speakers always run). */
 typedef struct snd_binaural_info {   /* 40 bytes */
   uint32_t struct_size;
   uint32_t capacity;        /* max_binaural_voices after clamping; 0 = unavailable */
@@ -617,8 +622,8 @@ typedef struct snd_binaural_info {   /* 40 bytes */
   uint32_t requested;       /* 1 = the active profile's effective spatial mode is binaural */
   float mode_weight;        /* 0..1 crossfade position at the last block */
   uint32_t voice_limit;     /* effective limit at the last block (capacity, LOD) */
-  uint32_t voices_binaural; /* real voices with binaural weight > 0 (= kernels run); may exceed voice_limit while
-                               voices cross-fade, never above capacity + max(1, capacity / 2) */
+  uint32_t voices_binaural; /* real voices with binaural weight > 0 (= per-voice kernels run); may exceed
+                               voice_limit while voices cross-fade, never above capacity + max(1, capacity / 2) */
   uint32_t voices_full;     /* real voices with binaural weight 1 */
   snd_binaural_quality quality;
 } snd_binaural_info;
