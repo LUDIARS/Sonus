@@ -197,6 +197,17 @@ struct ProfRig : indep::Rig {
     return snd_report_output_device(sys, &r);
   }
   snd_output_profile_state State() const { return QueryState(sys); }
+  // Steps one period at a time until `done` holds, at most `max` periods (never wall-clock); false + a
+  // message naming `what` when it never happens.
+  bool TickUntil(const std::function<bool()>& done, const char* what, std::uint32_t max = 400u) {
+    for (std::uint32_t i = 0; i < max; ++i) {
+      if (done()) return true;
+      Tick();
+    }
+    const bool ok = done();
+    SND_CHECK_MSG(ok, "%s: not observed within %u periods", what, max);
+    return ok;
+  }
   snd_binaural_info Binaural() const { return QueryBinaural(sys); }
   // Ticks until the state shows no transition (at most `max`); returns the ticks used.
   std::uint32_t SettleProfile(std::uint32_t max = kSettleTicks) {
@@ -843,7 +854,8 @@ SND_TEST(IndepOutputProfile, ManualByKindIgnoresLaterDeviceChanges) {
   e.kind = SND_DEVICE_EVENT_CHANGED;
   e.channels = 1;
   r.device.EmitEvent(e);
-  r.Tick(3);  // a format change reaches the profile one update after the report path would (driver ring flush)
+  // Wait (in steps) until the profile used the new stream: the format change goes through the driver first.
+  r.TickUntil([&] { return r.State().device_channels == 1u; }, "manual headphones: device_channels 1");
   r.SettleProfile();
   CheckBuiltin(r.State(), BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 1u, 2u, 16u),
                "manual headphones on a mono stream");
