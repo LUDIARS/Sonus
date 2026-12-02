@@ -731,7 +731,7 @@ SND_TEST(CoreOutputProfile, LiveOutputInputsReflectsRequests) {
   SND_CHECK_EQ(v.maxBinauralVoices, 7u);
   SND_CHECK_EQ(v.binauralQuality, SND_BINAURAL_QUALITY_BASIC);
   SND_CHECK_EQ(v.transitionMs, 123.5f);
-  SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0u, cmd::kOutputModeFlagSelect));
+  SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0u, 0u));  // no manual choice
   SND_CHECK_EQ(v.device, 0u);
   SND_REQUIRE_EQ(r.sys->SetOutputDevice(pf::DeviceInput{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB,
                                                         SND_SPEAKER_LAYOUT_STEREO, 300u}),
@@ -754,11 +754,12 @@ SND_TEST(CoreOutputProfile, LiveOutputInputsReflectsRequests) {
   SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, SND_DEVICE_KIND_BUILTIN_SPEAKER,
                                                    cmd::kOutputModeFlagSelect));
   SND_CHECK_EQ(v.manualProfile, 0u);
-  // AUTO: no Select flag (the manual choice is kept for a later MANUAL).
+  // AUTO: the manual choice is kept for a later MANUAL, so it still travels with Select.
   SND_REQUIRE_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
   r.Step();
   v = r.Inputs();
-  SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u));
+  SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_BUILTIN_SPEAKER,
+                                                   cmd::kOutputModeFlagSelect));
   // A live override is not part of the inputs.
   const cmd::LiveOverride lo{static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice), 0u, snd::HandleRef{},
                              cmd::PackOutputDevice(SND_DEVICE_KIND_HDMI, 0u, 2u, 2u), 1u};
@@ -1065,5 +1066,83 @@ SND_TEST(CoreOutputProfile, ConfigValidation) {
     c.output_profile_transition_ms = k.ms;
     Rig r(c);
     SND_CHECK_EQ(r.created, k.want);
+  }
+}
+
+namespace {
+// What a replay's start state does with LiveOutputInputs (S13): variant 3 (mode word + Snap), variant 2
+// (device), variant 4 (player offset), applied in one block of a fresh system.
+void RestoreStartState(Rig& b, const snd::core::LiveOutputInputs& v) {
+  b.Inject(cmd::ApplySnapshot{v.manualProfile, 0.0f, 0.0f, v.modeWord | (cmd::kOutputModeFlagSnap << 24)});
+  const std::uint32_t d = v.device;
+  b.Inject(cmd::ApplySnapshot{d & 0xFFu, 0.0f, 0.0f,
+                              cmd::OutputDeviceReserved((d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24)});
+  b.Inject(cmd::LatencyOffsetCommand(v.playerOffsetSeconds));
+}
+
+bool SameProfileState(const snd_output_profile_state& a, const snd_output_profile_state& b) {
+  const std::uint32_t mask = ~SND_OUTPUT_PROFILE_FLAG_TRANSITIONING;
+  return a.mode == b.mode && a.source == b.source && a.profile == b.profile && a.device_kind == b.device_kind &&
+         a.device_transport == b.device_transport && a.device_layout == b.device_layout &&
+         a.device_channels == b.device_channels && a.snapshot == b.snapshot &&
+         a.spatial_requested == b.spatial_requested && a.spatial_effective == b.spatial_effective &&
+         a.latency_policy == b.latency_policy && a.stage == b.stage && a.stage_amount == b.stage_amount &&
+         (a.flags & mask) == (b.flags & mask) && a.latency_offset_seconds == b.latency_offset_seconds;
+}
+
+double MaxDiffLastBlocks(const Rig& a, const Rig& b, std::size_t blocks) {
+  const std::size_t n = blocks * kN * 2u;
+  double worst = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    worst = std::max(worst, std::fabs(double(a.all[a.all.size() - n + i]) - double(b.all[b.all.size() - n + i])));
+  }
+  return worst;
+}
+}  // namespace
+
+SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
+  enum Choice { kNone, kKind, kProfile };
+  pf::Candidate row = Row(0xB1u, SND_DEVICE_KIND_HEADPHONES, kQuiet, 0.05f);
+  row.fields.stage = SND_OUTPUT_STAGE_COMPACT_SPEAKER;
+  row.fields.spatial = SND_SPATIAL_MODE_PAN;
+  for (std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_MANUAL, SND_OUTPUT_PROFILE_OFF}) {
+    for (Choice choice : {kNone, kKind, kProfile}) {
+      Rig a(Config(SND_OUTPUT_PROFILE_AUTO));
+      Rig b(Config(mode == SND_OUTPUT_PROFILE_OFF ? SND_OUTPUT_PROFILE_MANUAL : SND_OUTPUT_PROFILE_OFF));
+      SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
+      for (Rig* r : {&a, &b}) {
+        SND_REQUIRE_EQ(r->sys->GetBankState(r->Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
+        r->sys->SetOutputProfileRowsForTesting(&row, 1u);
+        SND_REQUIRE(r->sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+      }
+      SND_REQUIRE_EQ(a.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI)), SND_OK);
+      SND_REQUIRE_EQ(a.sys->SetOutputLatencyOffset(0.0625), SND_OK);
+      if (choice == kKind) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
+      if (choice == kProfile) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0xB1u), SND_OK);
+      SND_REQUIRE_EQ(a.sys->SetOutputProfileMode(mode), SND_OK);
+      a.Steps(4);
+      const snd::core::LiveOutputInputs v = a.Inputs();
+      if (choice == kNone) SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(mode, 0u, 0u));
+      RestoreStartState(b, v);
+      a.Steps(150);
+      b.Steps(150);
+      SND_CHECK_MSG(SameProfileState(a.State(), b.State()), "mode %u choice %d: state differs", mode,
+                    static_cast<int>(choice));
+      double d = MaxDiffLastBlocks(a, b, 8);
+      SND_CHECK_MSG(d < 1e-5, "mode %u choice %d: audio differs by %g", mode, static_cast<int>(choice), d);
+      // A later switch to MANUAL uses the same (kept) manual choice in both.
+      for (Rig* r : {&a, &b}) SND_REQUIRE_EQ(r->sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_MANUAL), SND_OK);
+      a.Steps(150);
+      b.Steps(150);
+      SND_CHECK_MSG(SameProfileState(a.State(), b.State()), "mode %u choice %d: state differs after MANUAL", mode,
+                    static_cast<int>(choice));
+      d = MaxDiffLastBlocks(a, b, 8);
+      SND_CHECK_MSG(d < 1e-5, "mode %u choice %d: audio differs by %g after MANUAL", mode, static_cast<int>(choice), d);
+      SND_CHECK(a.Inputs().modeWord == b.Inputs().modeWord && a.Inputs().manualProfile == b.Inputs().manualProfile);
+      for (Rig* r : {&a, &b}) {
+        r->sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+        r->Step();
+      }
+    }
   }
 }

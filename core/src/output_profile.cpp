@@ -399,8 +399,10 @@ void System::LiveOutputInputs(::snd::core::LiveOutputInputs* out) const noexcept
   v.maxBinauralVoices = im.config.max_binaural_voices;
   v.binauralQuality = im.config.binaural_quality;
   v.transitionMs = im.config.output_profile_transition_ms;
-  const bool manual = p.request.mode == SND_OUTPUT_PROFILE_MANUAL;
-  v.modeWord = cmd::OutputModeReserved(p.request.mode, p.request.manualKind, manual ? cmd::kOutputModeFlagSelect : 0u);
+  // Select whenever a manual choice exists (also a choice kept while the mode is AUTO / OFF): the
+  // applier takes a kind or a profile only with Select. No choice: OutputModeReserved(mode, 0, 0).
+  const bool choice = p.request.manualKind != 0u || p.request.manualProfile != 0u;
+  v.modeWord = cmd::OutputModeReserved(p.request.mode, p.request.manualKind, choice ? cmd::kOutputModeFlagSelect : 0u);
   v.manualProfile = p.request.manualProfile;
   v.device = cmd::PackOutputDevice(p.device.kind, p.device.transport, p.device.layout, p.device.channels);
   v.playerOffsetSeconds = p.playerOffsetSeconds;
