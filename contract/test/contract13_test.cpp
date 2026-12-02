@@ -1,6 +1,7 @@
 // Contract 1.3 (CONTRACTS.md D-220 .. D-239): output device facts, output profiles,
 // binaural rendering. The additions are present, the C and C++ views agree, the
 // frozen structs are unchanged and the internal command variants round-trip.
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -283,6 +284,12 @@ SND_TEST(Contract13, InternalVariants) {
   static_assert(cmd::kSnapshotVariantOutputDevice == 2u && cmd::kSnapshotVariantOutputMode == 3u &&
                 cmd::kSnapshotVariantLatencyOffset == 4u);
   static_assert(cmd::kOutputModeFlagSelect == 1u && cmd::kOutputModeFlagFreeze == 2u && cmd::kOutputModeFlagSnap == 4u);
+  static_assert(cmd::kOutputModeFlagNeutral == 8u);
+  static_assert(std::has_single_bit(cmd::kOutputModeFlagSelect) && std::has_single_bit(cmd::kOutputModeFlagFreeze) &&
+                std::has_single_bit(cmd::kOutputModeFlagSnap) && std::has_single_bit(cmd::kOutputModeFlagNeutral));
+  static_assert((cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagFreeze | cmd::kOutputModeFlagSnap |
+                 cmd::kOutputModeFlagNeutral) == 0xFu);  // distinct: four single bits cover four bits
+  static_assert(cmd::OutputModeReserved(1, 0, cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral) == 0x09000103u);
   static_assert(cmd::OutputDeviceReserved(5, 4, 6) == 0x06040502u);
   static_assert(cmd::OutputModeReserved(1, 4, cmd::kOutputModeFlagSelect) == 0x01040103u);
   static_assert(cmd::PackOutputDevice(10, 4, 2, 2) == 0x0202040Au);

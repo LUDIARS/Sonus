@@ -22,6 +22,7 @@
 #include "snd/codec/codec_module.hpp"
 #include "snd/core/core_module.hpp"
 #include "snd/dsp/dsp_module.hpp"
+#include "snd/dsp/pan.hpp"
 #include "snd/io/io_module.hpp"
 #include "snd/jobs/jobs_module.hpp"
 #include "snd/livelink/livelink_module.hpp"
@@ -137,6 +138,35 @@ void MapChannels(const float* in, std::uint32_t inCh, float* out, std::uint32_t 
   }
 }
 
+// 1.3 (F17, D-232): with Config.output_downmix != 0, a render of 4 / 6 / 8 channels on a device
+// with fewer channels of a known layout (1 / 2 / 4 / 6) is folded with the ITU-R BS.775 matrix
+// core uses between buses (dsp::ComputeDownmixMatrix) instead of dropping the extra channels.
+// Every other pair keeps MapChannels (D-95), so output_downmix 0 (every pre-1.3 layout) is bit for
+// bit the rule before 1.3. Audio thread: the matrix is cached per (core, device) pair in `s`.
+bool BridgeDownmix(snd_system& s, std::uint32_t inCh, std::uint32_t outCh) noexcept {
+  if (s.config.output_downmix == 0u || inCh <= outCh || inCh < 4u) return false;
+  if (s.bridgeIn == inCh && s.bridgeOut == outCh) return true;
+  dsp::SpeakerLayout from = dsp::SpeakerLayout::Stereo, to = dsp::SpeakerLayout::Stereo;
+  if (!dsp::LayoutForChannels(inCh, &from) || !dsp::LayoutForChannels(outCh, &to)) return false;
+  dsp::ComputeDownmixMatrix(from, to, &s.bridgeMatrix);
+  s.bridgeIn = inCh;
+  s.bridgeOut = outCh;
+  return true;
+}
+
+void DownmixChannels(const PanMatrix& m, const float* in, std::uint32_t inCh, float* out, std::uint32_t outCh,
+                     std::uint32_t frames) noexcept {
+  for (std::uint32_t f = 0; f < frames; ++f) {
+    const float* src = in + std::size_t{f} * inCh;
+    float* dst = out + std::size_t{f} * outCh;
+    for (std::uint32_t o = 0; o < outCh; ++o) {
+      float acc = 0.0f;
+      for (std::uint32_t i = 0; i < inCh; ++i) acc += src[i] * m.gain[i][o];
+      dst[o] = acc;
+    }
+  }
+}
+
 void RenderBridge(void* user, float* interleaved, std::uint32_t frames, std::uint32_t channels,
                   const platform::RenderInfo* info) noexcept {
   snd_system& s = *static_cast<snd_system*>(user);
@@ -151,12 +181,18 @@ void RenderBridge(void* user, float* interleaved, std::uint32_t frames, std::uin
   if (channels == s.coreChannels && frames == s.blockFrames) {
     s.core->RenderBlock(interleaved);
   } else {
+    const bool downmix = BridgeDownmix(s, s.coreChannels, channels);
     std::uint32_t done = 0;
     while (done < frames) {
       std::uint32_t n = frames - done;
       if (n > s.blockFrames) n = s.blockFrames;
       s.core->Render(s.mix, n);
-      MapChannels(s.mix, s.coreChannels, interleaved + std::size_t{done} * channels, channels, n);
+      float* dst = interleaved + std::size_t{done} * channels;
+      if (downmix) {
+        DownmixChannels(s.bridgeMatrix, s.mix, s.coreChannels, dst, channels, n);
+      } else {
+        MapChannels(s.mix, s.coreChannels, dst, channels, n);
+      }
       done += n;
     }
   }
@@ -573,10 +609,22 @@ void DeliverDeviceErrors(snd_system& sys) noexcept {
 
 }  // namespace
 
+namespace {
+
+// S4 (device_profile_hook.cpp): a device input whose recording failed (full arena) is recorded
+// again. It lives here, not in device_profile_hook.cpp, so a test that links its own
+// OnDeviceInfoChanged (api_device_hook_test) does not pull that file's definition in as well.
+void RetryDeviceInput(snd_system& sys) noexcept {
+  if (sys.deviceInputPending) sys.deviceInputPending = sys.core->SetOutputDevice(sys.deviceInput) != SND_OK;
+}
+
+}  // namespace
+
 // The order is part of the contract (D-224): resume -> device facts (latency, profile input)
 // -> on_error notices -> the game's device callback.
 void ServiceDevice(snd_system& sys) noexcept {
   if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);
+  RetryDeviceInput(sys);
   if (sys.deviceEvents.infoDirty.exchange(0u, std::memory_order_acq_rel) != 0u) RefreshDeviceInfo(sys, false);
   DeliverDeviceErrors(sys);
   DeliverDeviceChanged(sys);
