@@ -1101,12 +1101,12 @@ double MaxDiffLastBlocks(const Rig& a, const Rig& b, std::size_t blocks) {
 }  // namespace
 
 SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
-  enum Choice { kNone, kKind, kProfile };
+  enum Choice { kNone, kKind, kProfile, kNeutral };
   pf::Candidate row = Row(0xB1u, SND_DEVICE_KIND_HEADPHONES, kQuiet, 0.05f);
   row.fields.stage = SND_OUTPUT_STAGE_COMPACT_SPEAKER;
   row.fields.spatial = SND_SPATIAL_MODE_PAN;
   for (std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_MANUAL, SND_OUTPUT_PROFILE_OFF}) {
-    for (Choice choice : {kNone, kKind, kProfile}) {
+    for (Choice choice : {kNone, kKind, kProfile, kNeutral}) {
       Rig a(Config(SND_OUTPUT_PROFILE_AUTO));
       Rig b(Config(mode == SND_OUTPUT_PROFILE_OFF ? SND_OUTPUT_PROFILE_MANUAL : SND_OUTPUT_PROFILE_OFF));
       SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
@@ -1119,8 +1119,18 @@ SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
       SND_REQUIRE_EQ(a.sys->SetOutputLatencyOffset(0.0625), SND_OK);
       if (choice == kKind) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
       if (choice == kProfile) SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0xB1u), SND_OK);
+      if (choice == kNeutral) {  // a freeze while mode OFF is active: the neutral manual choice
+        SND_REQUIRE_EQ(a.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
+        a.Step();
+        SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0u), SND_OK);
+        a.Step();
+      }
       SND_REQUIRE_EQ(a.sys->SetOutputProfileMode(mode), SND_OK);
       a.Steps(4);
+      if (choice == kNeutral) {
+        SND_CHECK_EQ(a.Inputs().modeWord,
+                     cmd::OutputModeReserved(mode, 0u, cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral));
+      }
       const snd::core::LiveOutputInputs v = a.Inputs();
       if (choice == kNone) SND_CHECK_EQ(v.modeWord, cmd::OutputModeReserved(mode, 0u, 0u));
       RestoreStartState(b, v);
@@ -1145,4 +1155,101 @@ SND_TEST(CoreOutputProfile, StartStateRoundTrip) {
       }
     }
   }
+}
+
+// Review item 2: a freeze keeps what is active (the bank profile by id; a built-in as its kind; else
+// the neutral manual choice) and never changes one output sample at the moment it is applied.
+SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
+  enum Start { kOffSpeaker, kAutoUnknown, kAutoBank, kAutoHdmi, kNeutralOnHeadphones };
+  pf::Candidate row = Row(0xD1u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.05f);
+  row.fields.stage = SND_OUTPUT_STAGE_TELEVISION;
+  row.fields.spatial = SND_SPATIAL_MODE_PAN;  // explicit (an INHERIT field follows the device used)
+  row.fields.latency = SND_LATENCY_POLICY_DEVICE;
+  for (Start start : {kOffSpeaker, kAutoUnknown, kAutoBank, kAutoHdmi, kNeutralOnHeadphones}) {
+    const std::uint32_t mode = start == kOffSpeaker ? SND_OUTPUT_PROFILE_OFF : SND_OUTPUT_PROFILE_AUTO;
+    Rig a(Config(mode)), b(Config(mode));
+    SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
+    for (Rig* r : {&a, &b}) {
+      SND_REQUIRE_EQ(r->sys->GetBankState(r->Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
+      r->sys->SetOutputProfileRowsForTesting(&row, 1u);
+      SND_REQUIRE(r->sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+      const std::uint32_t kind = start == kOffSpeaker   ? SND_DEVICE_KIND_BUILTIN_SPEAKER
+                                 : start == kAutoUnknown ? SND_DEVICE_KIND_UNKNOWN
+                                 : start == kAutoBank    ? SND_DEVICE_KIND_SPEAKERS
+                                 : start == kAutoHdmi    ? SND_DEVICE_KIND_HDMI
+                                                         : SND_DEVICE_KIND_UNKNOWN;
+      SND_REQUIRE_EQ(r->sys->SetOutputDevice(Dev(kind)), SND_OK);
+      if (start == kNeutralOnHeadphones) {  // frozen neutral first, then headphones arrive
+        r->Step();
+        SND_REQUIRE_EQ(r->sys->SelectOutputProfile(0u, 0u), SND_OK);
+        r->Step();
+        SND_REQUIRE_EQ(r->sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES)), SND_OK);
+      }
+      r->Steps(60);
+    }
+    const snd_output_profile_state before = a.State();
+    const std::uint32_t changes = before.change_count;
+    SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0u), SND_OK);  // freeze in A only
+    a.Steps(80);
+    b.Steps(80);
+    SND_REQUIRE_EQ(a.all.size(), b.all.size());
+    SND_CHECK_MSG(std::memcmp(a.all.data(), b.all.data(), a.all.size() * sizeof(float)) == 0,
+                  "start %d: the freeze changed the output", static_cast<int>(start));
+    snd_output_profile_state after = a.State();
+    SND_CHECK_EQ(after.mode, SND_OUTPUT_PROFILE_MANUAL);
+    // Source: unchanged, except a freeze in mode OFF (NONE) becomes the neutral manual choice (BUILTIN).
+    SND_CHECK_EQ(after.source, start == kOffSpeaker ? SND_OUTPUT_PROFILE_SOURCE_BUILTIN : before.source);
+    SND_CHECK_EQ(after.change_count, start == kOffSpeaker ? changes + 1u : changes);
+    SND_CHECK(after.profile == before.profile && after.snapshot == before.snapshot &&
+              after.spatial_effective == before.spatial_effective && after.stage == before.stage &&
+              after.latency_policy == before.latency_policy && after.device_kind == before.device_kind);
+    // Device changes do not move the kept choice.
+    for (std::uint32_t kind : {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI}) {
+      SND_REQUIRE_EQ(a.sys->SetOutputDevice(Dev(kind)), SND_OK);
+      a.Step();
+      after = a.State();
+      SND_CHECK_MSG(after.profile == before.profile && after.snapshot == before.snapshot &&
+                        after.spatial_effective == before.spatial_effective && after.stage == before.stage,
+                    "start %d, device %u: profile %u/%u stage %u/%u spatial %u/%u", static_cast<int>(start), kind,
+                    after.profile, before.profile, after.stage, before.stage, after.spatial_effective,
+                    before.spatial_effective);
+      if (start != kAutoHdmi) SND_CHECK_EQ(after.device_kind, kind);  // the kept kind (HDMI) reports HDMI
+    }
+    // A select by kind replaces it.
+    SND_REQUIRE_EQ(a.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
+    a.Step();
+    SND_CHECK_EQ(a.State().stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    SND_CHECK_EQ(a.Inputs().modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, SND_DEVICE_KIND_BUILTIN_SPEAKER,
+                                                              cmd::kOutputModeFlagSelect));
+    // And a select by id.
+    SND_REQUIRE_EQ(a.sys->SelectOutputProfile(0u, 0xD1u), SND_OK);
+    a.Step();
+    SND_CHECK_EQ(a.State().profile, 0xD1u);
+    for (Rig* r : {&a, &b}) {
+      r->sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+      r->Step();
+    }
+  }
+  // The neutral flag is accepted only with Select and kind = profile = 0 (and not with Freeze).
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.Step();
+  const std::uint32_t N = cmd::kOutputModeFlagNeutral, S = cmd::kOutputModeFlagSelect, Z = cmd::kOutputModeFlagFreeze;
+  for (const cmd::ApplySnapshot& c : {cmd::ApplySnapshot{0u, 0.0f, 0.0f, cmd::OutputModeReserved(1u, 0u, N)},
+                                      cmd::ApplySnapshot{0u, 0.0f, 0.0f, cmd::OutputModeReserved(1u, 4u, S | N)},
+                                      cmd::ApplySnapshot{7u, 0.0f, 0.0f, cmd::OutputModeReserved(1u, 0u, S | N)},
+                                      cmd::ApplySnapshot{0u, 0.0f, 0.0f, cmd::OutputModeReserved(1u, 0u, S | Z | N)}}) {
+    const std::size_t warnings = r.CountErrors(SND_ERR_INVALID_ARGUMENT);
+    r.Inject(c);
+    r.Step();
+    r.sys->Update();
+    SND_CHECK_EQ(r.CountErrors(SND_ERR_INVALID_ARGUMENT), warnings + 1u);
+    SND_CHECK_EQ(r.State().mode, SND_OUTPUT_PROFILE_AUTO);
+  }
+  r.Inject(cmd::ApplySnapshot{0u, 0.0f, 0.0f, cmd::OutputModeReserved(1u, 0u, S | N)});
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES)), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.State().mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(r.State().spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(r.Inputs().modeWord, cmd::OutputModeReserved(1u, 0u, S | N));
 }

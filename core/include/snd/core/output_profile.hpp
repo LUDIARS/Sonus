@@ -10,6 +10,8 @@
 //  1. Device used d: live override -> its device; else mode MANUAL with a manual kind ->
 //     {manual kind, transport 0 (unknown), actual layout, actual channels}; else the actual device.
 //  2. Mode OFF without a live override: source NONE, neutral fields (no snapshot, PAN, DEVICE, OFF).
+//     Mode MANUAL with the neutral choice (Request::neutral) without a live override: source BUILTIN,
+//     the same neutral fields, whatever the device is.
 //  3. Wanted id (live override's profile, else MANUAL's profile) != 0: the best candidate with that
 //     id in Precedes order (without Matches); none -> flag MANUAL_NOT_FOUND and go on with 4.
 //  4. The first candidate in Precedes order with Matches(c, d).
@@ -66,6 +68,8 @@ struct Request {
   std::uint32_t mode = SND_OUTPUT_PROFILE_OFF;  // SND_OUTPUT_PROFILE_*
   std::uint32_t manualKind = 0;                 // MANUAL: device kind to select for (0 = the actual device)
   Id manualProfile = 0;                         // MANUAL: bank profile id (0 = none)
+  bool neutral = false;                         // MANUAL: the neutral profile whatever the device (a freeze of
+                                                // neutral; kOutputModeFlagNeutral), with kind = profile = 0
   bool live = false;                            // live override (device emulation) active
   DeviceInput liveDevice;
   Id liveProfile = 0;

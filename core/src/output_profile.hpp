@@ -52,6 +52,7 @@ struct OutputProfilePriv {
   // Selection state (audio thread).
   profile::Resolved active;
   std::uint32_t changeCount = 0;
+  std::uint32_t activeNeutral = 0;       // active came from the neutral manual choice (Request::neutral)
   std::uint32_t flags = 0;               // active.flags | SNAPSHOT_MISSING | TRANSITIONING
   std::uint32_t snapSlot = 0xFFFFFFFFu;  // snapshot slot the profile layer ramps to 1, or none
   float transitionSeconds = 0.0f;        // of the last switch
