@@ -406,6 +406,24 @@ class System {
   // UpdateLod keeps moving it from the measured block times afterwards.
   void SetLodLevelForTesting(std::uint32_t level) noexcept;
 
+  // --- WP-06: binaural hosting (core/src/binaural_host.cpp) -----------------------------------
+  // capacity / renderChannels / path / quality are fixed at create; the rest is written by the
+  // audio thread at the end of each block's thinning (fields may be one block apart).
+  struct BinauralInfo {
+    std::uint32_t capacity, renderChannels, path, requested;  // path: SND_BINAURAL_PATH_*
+    float modeWeight;                                          // G at the end of the last block
+    std::uint32_t voiceLimit, voicesBinaural, voicesFull, quality;
+    std::uint32_t kernelCap, kernelPeak;  // cap of voicesBinaural (F18); its maximum since create (not public)
+  };
+  BinauralInfo GetBinauralInfo() const noexcept;  // any thread (atomics)
+  // Tests only (no audio thread inside RenderBlock): pins the mode against profile selection
+  // (BinauralRequest is ignored from now on). voiceLimit 0xFFFFFFFF keeps the limit, else it is
+  // clamped to the capacity. fadeSeconds clamped to [0, 10]; non-finite = 0.
+  void SetSpatialModeForTesting(bool binaural, std::uint32_t voiceLimit, float fadeSeconds) noexcept;
+  // Thinning weight t_v of the playback's first real voice (lowest real slot), 0 if none. Tests
+  // only (no audio thread inside RenderBlock).
+  float BinauralWeightForTesting(snd_playback_handle playback) const noexcept;
+
   struct Impl;
   Impl* impl() noexcept { return impl_; }
   const Impl* impl() const noexcept { return impl_; }

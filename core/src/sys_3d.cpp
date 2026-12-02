@@ -85,7 +85,7 @@ SpatialSample Sample(const Impl& im, const EmitterSpatialFrame& e, std::uint32_t
   constexpr float kPi = 3.14159265358979f;
   return {dist, radius > 0 ? radius / (radius + dist) : 0,
           dist > 1e-6f ? Doppler(im.config, SND_R(Listener_velocity)[l], e.velocity, dir) : 1.0f,
-          2.0f * std::acos(std::clamp(coneCos, -1.0f, 1.0f)) * 180.0f / kPi, std::atan2(local.x, local.z)};
+          2.0f * std::acos(std::clamp(coneCos, -1.0f, 1.0f)) * 180.0f / kPi, std::atan2(local.x, local.z), local};
 }
 }  // namespace
 
