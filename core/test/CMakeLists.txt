@@ -137,6 +137,15 @@ set_tests_properties(indep_core_binaural_test PROPERTIES TIMEOUT 600)
 # Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_binaural_mt_test
 snd_add_test(indep_core_binaural_mt_test SOURCES indep_core_binaural_mt_test.cpp LINK ${_core_test_link})
 set_tests_properties(indep_core_binaural_mt_test PROPERTIES TIMEOUT 600)
+# Device-adaptive audio (WP-07), independent tester: output profiles (selection oracle, recorded inputs,
+# switching, latency policy, replay) and the output stage as a black box, from FINAL.md and the brief.
+# Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_output_profile_test
+snd_add_test(indep_core_output_profile_test SOURCES indep_core_output_profile_test.cpp LINK ${_core_test_link} sonus_music)
+set_tests_properties(indep_core_output_profile_test PROPERTIES TIMEOUT 600)
+# The output stage as a black box; "off" against WP-06's baseline goldens (read only, compare mode).
+snd_add_test(indep_core_output_stage_test SOURCES indep_core_output_stage_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(indep_core_output_stage_test PROPERTIES TIMEOUT 600)
 # Device-adaptive audio (WP-07): output profiles. Pure selection model.
 snd_add_test(core_output_profile_select_test SOURCES core_output_profile_select_test.cpp LINK ${_core_test_link})
 # Output profiles in core: inputs, selection, switching, snapshot layer, latency, live override.

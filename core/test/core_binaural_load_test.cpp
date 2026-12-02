@@ -50,7 +50,12 @@ std::vector<float> Noise(std::size_t frames, std::uint32_t seed) {
 }
 
 struct LoadRig {
-  LoadRig(std::uint32_t outChannels, std::uint32_t capacity) : h(MakeConfig(outChannels, capacity)) {
+  // workers: kDefaultWorkers keeps snd_config_init's RT workers (the timed runs); 0 renders every
+  // chunk on the audio thread, so no chunk is ever late and no voice is held (the functional checks,
+  // independent of the machine's speed).
+  static constexpr std::uint32_t kDefaultWorkers = 0xFFFFFFFFu;
+  LoadRig(std::uint32_t outChannels, std::uint32_t capacity, std::uint32_t workers = kDefaultWorkers)
+      : h(MakeConfig(outChannels, capacity, workers)) {
     SND_REQUIRE_EQ(h.created, SND_OK);
     TestBank b;
     b.buses.push_back(TBus{HashId("Sfx"), 1u, 0, 0, -3.0f, {}, {}});
@@ -71,7 +76,7 @@ struct LoadRig {
     }
     h.Steps(20);
   }
-  static snd_config MakeConfig(std::uint32_t outChannels, std::uint32_t capacity) {
+  static snd_config MakeConfig(std::uint32_t outChannels, std::uint32_t capacity, std::uint32_t workers) {
     snd_config cfg;
     snd_config_init(&cfg);
     cfg.max_real_voices = kVoices;
@@ -84,6 +89,7 @@ struct LoadRig {
     cfg.max_binaural_voices = capacity;
     cfg.binaural_quality = SND_BINAURAL_QUALITY_PINNA;
     cfg.tuning.lod_down_blocks = 0;  // measure without the load LOD (2.4)
+    if (workers != kDefaultWorkers) cfg.jobs.realtime_workers = workers;
     return cfg;
   }
   void Place(std::uint32_t i, float r) {
@@ -144,9 +150,26 @@ void CheckBudget(const Timing& t) {
 }  // namespace
 
 SND_TEST(CoreBinauralLoad, Real128VoicesWithBinauralWithinBudget) {
+  const std::uint32_t limits[4] = {16, 32, 64, 128};
+  {  // Functional, any build and machine (0 RT workers: no late chunk, no held voice): in steady
+     // state exactly `limit` voices are full members and exactly `limit` kernels run.
+    LoadRig rig(2, kVoices, 0);
+    for (std::uint32_t limit : limits) {
+      rig.h.sys->SetSpatialModeForTesting(true, limit, 0.0f);
+      rig.h.Steps(8);  // a promotion ramps over 960 frames (4 blocks)
+      for (int k = 0; k < 8; ++k) {
+        rig.h.Step();
+        const auto info = rig.h.sys->GetBinauralInfo();
+        SND_CHECK_EQ(rig.h.sys->LastBlock().heldVoices, 0u);
+        SND_CHECK_EQ(info.voicesFull, limit);
+        SND_CHECK_EQ(info.voicesBinaural, limit);
+      }
+    }
+  }
+  // Timed (default RT workers): late chunks may hold voices on a slow machine, so only bounds that
+  // hold in every block are asserted here; the budget is asserted in Release only (CheckBudget).
   LoadRig rig(2, kVoices);
   double totals[5] = {};
-  const std::uint32_t limits[4] = {16, 32, 64, 128};
   rig.h.sys->SetSpatialModeForTesting(false, kKeep, 0.0f);
   rig.h.Steps(4);
   const Timing pan = rig.Measure([](std::uint32_t) {}, [] {});
@@ -154,25 +177,15 @@ SND_TEST(CoreBinauralLoad, Real128VoicesWithBinauralWithinBudget) {
   totals[0] = pan.cpuAvgUs;
   for (int i = 0; i < 4; ++i) {
     rig.h.sys->SetSpatialModeForTesting(true, limits[i], 0.0f);
-    // Steady state: the nearest `limit` are full members (8 blocks, more if late chunks froze
-    // some of them while they ramped).
     rig.h.Steps(8);
-    for (int k = 0; k < 400 && rig.h.sys->GetBinauralInfo().voicesFull != limits[i]; ++k) rig.h.Step();
-    SND_REQUIRE_EQ(rig.h.sys->GetBinauralInfo().voicesFull, limits[i]);  // a timeout fails loudly
     std::uint32_t worst = 0;
-    bool heldBefore = rig.h.sys->LastBlock().heldVoices != 0u;  // the last unobserved block may have held voices
     const Timing t = rig.Measure([](std::uint32_t) {}, [&] {
-      const auto info = rig.h.sys->GetBinauralInfo();
-      worst = std::max(worst, info.voicesBinaural);
-      // Voices of a late chunk are held (D-43) and not counted until they render again.
-      const bool calm = rig.h.sys->LastBlock().heldVoices == 0u && !heldBefore;
-      heldBefore = rig.h.sys->LastBlock().heldVoices != 0u;
-      if (calm) SND_CHECK_EQ(info.voicesFull, limits[i]);
+      worst = std::max(worst, rig.h.sys->GetBinauralInfo().voicesBinaural);
     });
     char what[64];
     std::snprintf(what, sizeof(what), "128 voices, %u binaural", limits[i]);
     Report(what, t);
-    SND_CHECK_EQ(worst, limits[i]);
+    SND_CHECK(worst <= limits[i]);  // steady state: never more kernels than the limit, held or not
     totals[i + 1] = t.cpuAvgUs;
     if (i == 0) CheckBudget(t);
   }
@@ -182,22 +195,40 @@ SND_TEST(CoreBinauralLoad, Real128VoicesWithBinauralWithinBudget) {
                   (totals[4] - totals[0]) / 128.0);
 }
 
+namespace {
+// Every block a new group of 16 is the nearest (0.5..2 m), the rest 10+ m away; the mode is
+// toggled every 64 blocks (fade 0 = the short fade).
+void PlaceChurn(LoadRig& rig, std::uint32_t k) {
+  if (k % 64 == 63) rig.h.sys->SetSpatialModeForTesting((k / 64) % 2 == 1, kKeep, 0.0f);
+  const std::uint32_t group = k % (kVoices / 16u);
+  for (std::uint32_t i = 0; i < kVoices; ++i) {
+    rig.Place(i, i / 16u == group ? 0.5f + 0.1f * static_cast<float>(i % 16u) : 10.0f + 0.05f * static_cast<float>(i));
+  }
+}
+}  // namespace
+
 SND_TEST(CoreBinauralLoad, ChurnStaysWithinTheKernelCap) {
+  {  // Functional, any build and machine (0 RT workers): the churn reaches the cap and never passes it.
+    LoadRig rig(2, 16, 0);
+    rig.h.sys->SetSpatialModeForTesting(true, 16, 0.0f);
+    rig.h.Steps(4);
+    std::uint32_t peak = 0;
+    for (std::uint32_t k = 0; k < 128; ++k) {
+      PlaceChurn(rig, k);
+      rig.h.Step();
+      const auto info = rig.h.sys->GetBinauralInfo();
+      SND_CHECK(info.voicesBinaural <= 24u);
+      peak = std::max(peak, info.voicesBinaural);
+    }
+    SND_CHECK_EQ(peak, 24u);  // fading + promoted: the churn really fills the cap
+  }
   LoadRig rig(2, 16);
   SND_CHECK_EQ(rig.h.sys->GetBinauralInfo().kernelCap, 24u);  // 16 + max(1, 16 / 2)
   rig.h.sys->SetSpatialModeForTesting(true, 16, 0.0f);
   rig.h.Steps(4);
   std::uint32_t over = 0, peak = 0;
-  // Every block a new group of 16 is the nearest (0.5..2 m), the rest 10+ m away; the mode is
-  // toggled every 64 blocks (fade 0 = the short fade).
   const Timing t = rig.Measure(
-      [&](std::uint32_t k) {
-        if (k % 64 == 63) rig.h.sys->SetSpatialModeForTesting((k / 64) % 2 == 1, kKeep, 0.0f);
-        const std::uint32_t group = k % (kVoices / 16u);
-        for (std::uint32_t i = 0; i < kVoices; ++i) {
-          rig.Place(i, i / 16u == group ? 0.5f + 0.1f * static_cast<float>(i % 16u) : 10.0f + 0.05f * static_cast<float>(i));
-        }
-      },
+      [&](std::uint32_t k) { PlaceChurn(rig, k); },
       [&] {
         const auto info = rig.h.sys->GetBinauralInfo();
         if (info.voicesBinaural > info.kernelCap) ++over;
@@ -206,9 +237,8 @@ SND_TEST(CoreBinauralLoad, ChurnStaysWithinTheKernelCap) {
   Report("128 voices, churn (nearest 16 change every block, mode toggled every 64 blocks)", t);
   const auto info = rig.h.sys->GetBinauralInfo();
   snd::test::Note("kernelPeak %u (cap %u), max voicesBinaural seen %u", info.kernelPeak, info.kernelCap, peak);
-  SND_CHECK_EQ(over, 0u);
+  SND_CHECK_EQ(over, 0u);  // the cap holds in every block on any machine
   SND_CHECK(info.kernelPeak <= 24u);
-  SND_CHECK(peak > 16u);  // the churn really pushed past the limit (fading + promoted)
   SND_CHECK_EQ(rig.real, kVoices);
   CheckBudget(t);
 }
