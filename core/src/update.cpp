@@ -193,10 +193,13 @@ snd_result System::Update() noexcept {
     return h;
   }();
   const double rate = static_cast<double>(im.cfg.sampleRate);
+  // WP-07 (D-231): device latency, profile policy and offset read once for the whole drain, the pair
+  // from one status write. An event rendered before a switch but drained after it gets this pair
+  // (the device latency always behaved so).
+  const double latency = OutputTimingLatency(im);
   base::notify::DrainEvents(*im.eventRing, [&](const notify::EventRecord& r) {
     const snd_callbacks& cb = im.callbacks;
-    snd_timing timing{r.clock, (static_cast<double>(r.clock) - static_cast<double>(fh.clock)) / rate +
-                                   im.outputLatency.load(std::memory_order_relaxed) +
+    snd_timing timing{r.clock, (static_cast<double>(r.clock) - static_cast<double>(fh.clock)) / rate + latency +
                                    double(im.config.render_ahead_blocks) * im.cfg.blockFrames / rate};
     switch (static_cast<notify::EventType>(r.type)) {
       case notify::EventType::Beat:

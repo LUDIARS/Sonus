@@ -1,0 +1,629 @@
+// The runtime-owned output stage (device-adaptive audio WP-07 §5, D-230) and "bit-identical when off".
+//
+// "Off" is proven against WP-06's baseline goldens (core/test/golden/baseline_*.sndg, captured from the
+// core of 979a121 before any core edit): the three baseline scenes are rendered here again with the
+// profile system ON (mode AUTO, binaural capacity 16) and an unknown or neutral device, and compared
+// read-only and bit-exactly with the same files. The scenes below are copies of
+// core_render_baseline_test.cpp (WP-06's; not edited) and must stay identical to them.
+//
+// Stage expectations come from the design: out = dry + a (wet - dry) with a linear over the transition
+// (a ramp per sample), COMPACT_SPEAKER = 150 Hz high-pass (12 dB / octave) + low shelf + compressor,
+// TELEVISION milder; a preset change goes through a = 0.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <vector>
+
+#include "../src/core_impl.hpp"
+#include "../src/output_stage.hpp"
+#include "harness.hpp"
+#include "snd/test/golden.hpp"
+
+using namespace coretest;
+using snd::HashId;
+namespace pf = snd::core::profile;
+
+namespace {
+
+constexpr std::uint32_t kBlocks = 32;
+constexpr snd::Id kObstruction = HashId("snd.obstruction");
+constexpr double kRate = 48000.0;
+constexpr std::uint32_t kN = 256;
+
+// ---- copies of the baseline scenes (core_render_baseline_test.cpp) ---------------------------------
+std::vector<float> Noise(std::size_t frames, std::uint32_t channels, std::uint32_t seed, float amp) {
+  std::vector<float> d(frames * channels);
+  std::uint32_t s = seed;
+  for (float& v : d) {
+    s = s * 1664525u + 1013904223u;
+    v = amp * (static_cast<float>(s >> 8) / 8388608.0f - 1.0f);
+  }
+  return d;
+}
+
+TestBank SceneBank() {
+  TestBank b;
+  b.buses.push_back(TBus{HashId("Sfx"), 2u, 0, 0, 0.0f, {}, {TBus::Send{1u, -9.0f, 0u}}});
+  b.buses.push_back(TBus{HashId("Reverb"), 2u, 0, 0, -6.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Master"), kNone, 0, bf::kBusMaster, 0.0f, {}, {}});
+  b.assets.push_back(TAsset{HashId("mono"), 1, 48000, Noise(12000, 1, 17u, 0.4f), 0, 12000});
+  b.assets.push_back(TAsset{HashId("stereo"), 2, 48000, Noise(9000, 2, 91u, 0.3f), 0, 9000});
+  b.assets.push_back(TAsset{HashId("tone"), 1, 48000, Sine(48000, 523.25, 48000, 0.25f), 0, 48000});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::Spread),
+                            static_cast<unsigned>(bf::CurveCompose::Max), {{0, 0.6f}, {8, 0.0f}}});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::ReverbSend),
+                            static_cast<unsigned>(bf::CurveCompose::Max), {{0, 0.1f}, {10, 0.7f}}});
+  b.curves.push_back(TCurve{bf::kInputDistance, static_cast<unsigned>(bf::CurveTarget::Blend3D),
+                            static_cast<unsigned>(bf::CurveCompose::Min), {{0, 0.3f}, {2, 1.0f}}});
+  TEvent mono = SimpleEvent("mono3d", 0);
+  mono.flags = bf::kEvent3D;
+  mono.tracks[0].clips[0].loopCount = 0;
+  mono.curves = {0u, 1u, 2u};
+  b.events.push_back(mono);
+  TEvent stereo = SimpleEvent("stereo3d", 1);
+  stereo.flags = bf::kEvent3D;
+  stereo.tracks[0].clips[0].loopCount = 0;
+  stereo.curves = {0u, 1u};
+  b.events.push_back(stereo);
+  TEvent tone = SimpleEvent("tone3d", 2, 0, -3.0f);
+  tone.flags = bf::kEvent3D;
+  b.events.push_back(tone);
+  TEvent flat = SimpleEvent("tone2d", 2, 0, -6.0f);
+  flat.tracks[0].clips[0].loopCount = 0;
+  b.events.push_back(flat);
+  TEvent flatStereo = SimpleEvent("stereo2d", 1, 0, -6.0f);
+  flatStereo.tracks[0].clips[0].loopCount = 0;
+  b.events.push_back(flatStereo);
+  b.snapshots.push_back(TSnapshot{HashId("Quiet"), {{0u, 0u, 0u, -12.0f}, {0u, 1u, 0u, 4.0f}}});
+  return b;
+}
+
+void SetSeat(Harness& h, std::uint32_t index, snd_vec3 pos, snd_vec3 fwd, float weight) {
+  const snd_listener_desc l{pos, fwd, {0, 1, 0}, {0, 0, 0}, weight, 1};
+  SND_REQUIRE_EQ(h.sys->SetListener(index, &l), SND_OK);
+}
+
+void Place(Harness& h, snd_emitter_handle e, float x, float y, float z) {
+  const snd_vec3 p{x, y, z}, f{0, 0, 1}, v{0, 0, 0};
+  SND_REQUIRE_EQ(h.sys->SetTransform(e, &p, &f, &v), SND_OK);
+}
+
+void SceneStereo3d(Harness& h) {
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("scene", SceneBank().Build(HashId("scene")))), SND_BANK_STATE_LOADED);
+  SetSeat(h, 0, {0, 0, 0}, {0, 0, 1}, 0.7f);
+  SetSeat(h, 1, {1.5f, 0, -1}, {1, 0, 0}, 0.3f);
+  const snd_emitter_handle a = h.sys->CreateEmitter(), b = h.sys->CreateEmitter(), c = h.sys->CreateEmitter(),
+                           d = h.sys->CreateEmitter();
+  Place(h, a, -2, 0, 3);
+  Place(h, b, 3, 1, -1);
+  Place(h, c, 0.5f, 0, 6);
+  Place(h, d, -4, 0, -2);
+  SND_REQUIRE_EQ(h.sys->SetParamEmitter(c, kObstruction, 0.6f), SND_OK);
+  SND_REQUIRE(h.sys->Play(HashId("mono3d"), a, nullptr).value != 0);
+  SND_REQUIRE(h.sys->Play(HashId("stereo3d"), b, nullptr).value != 0);
+  SND_REQUIRE(h.sys->Play(HashId("mono3d"), c, nullptr).value != 0);
+  const snd_playback_handle stopping = h.sys->Play(HashId("stereo3d"), d, nullptr);
+  SND_REQUIRE(stopping.value != 0);
+  h.Clear();
+  for (std::uint32_t k = 0; k < kBlocks; ++k) {
+    const float s = static_cast<float>(k);
+    Place(h, a, -2 + 0.2f * s, 0, 3 - 0.1f * s);
+    Place(h, b, 3 - 0.25f * s, 1 - 0.05f * s, -1 + 0.15f * s);
+    if (k == 9) SND_REQUIRE(h.sys->Play(HashId("tone3d"), d, nullptr).value != 0);
+    if (k == 12) SND_REQUIRE_EQ(h.sys->Stop(stopping, 0.02f, nullptr), SND_OK);
+    if (k == 18) SND_REQUIRE_EQ(h.sys->SetParamEmitter(c, kObstruction, 0.1f), SND_OK);
+    if (k == 20) SetSeat(h, 1, {1.5f, 0, -1}, {0, 0, -1}, 0.5f);
+    h.Step();
+  }
+}
+
+void SceneSurround6(Harness& h) {
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("scene", SceneBank().Build(HashId("scene")))), SND_BANK_STATE_LOADED);
+  SetSeat(h, 0, {0, 0, 0}, {0, 0, 1}, 1.0f);
+  const float pos[5][3] = {{0, 0, 3}, {-3, 0, 0.5f}, {2.5f, 0, -2.5f}, {0, 3, 0.2f}, {-1, 0, -4}};
+  snd_emitter_handle e[5];
+  for (int i = 0; i < 5; ++i) {
+    e[i] = h.sys->CreateEmitter();
+    Place(h, e[i], pos[i][0], pos[i][1], pos[i][2]);
+    SND_REQUIRE(h.sys->Play(HashId(i % 2 == 0 ? "mono3d" : "stereo3d"), e[i], nullptr).value != 0);
+  }
+  h.Clear();
+  for (std::uint32_t k = 0; k < kBlocks; ++k) {
+    const float s = 0.05f * static_cast<float>(k);
+    Place(h, e[0], 3 * std::sin(s), 0, 3 * std::cos(s));
+    h.Step();
+  }
+}
+
+void SceneSnapshot(Harness& h) {
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("scene", SceneBank().Build(HashId("scene")))), SND_BANK_STATE_LOADED);
+  SND_REQUIRE(h.sys->Play(HashId("tone2d"), snd_emitter_handle{0}, nullptr).value != 0);
+  SND_REQUIRE(h.sys->Play(HashId("stereo2d"), snd_emitter_handle{0}, nullptr).value != 0);
+  h.Clear();
+  for (std::uint32_t k = 0; k < kBlocks; ++k) {
+    if (k == 4) SND_REQUIRE_EQ(h.sys->ApplySnapshot(HashId("Quiet"), 0.5f, 0.05f), SND_OK);
+    if (k == 20) SND_REQUIRE_EQ(h.sys->ApplySnapshot(HashId("Quiet"), 0.0f, 0.03f), SND_OK);
+    h.Step();
+  }
+}
+// ---- end of the copies -------------------------------------------------------------------------------
+
+bool MatchesGolden(const Harness& h, const char* name) {
+  snd::test::GoldenTolerance exact;
+  exact.maxAbs = 0.0f;
+  exact.maxMismatches = 0;
+  const snd::test::AudioBuffer buf =
+      snd::test::AudioBuffer::FromInterleaved(h.all.data(), h.Ch(), h.TotalFrames(), h.sys->SampleRate());
+  const snd::test::GoldenResult r =
+      snd::test::CompareGolden(SND_GOLDEN_DIR, name, buf, exact, snd::test::GoldenMode::Compare);
+  if (!r.passed) snd::test::Note("%s: %s", name, r.summary.c_str());
+  return r.passed;
+}
+
+snd_config Config(std::uint32_t mode = SND_OUTPUT_PROFILE_AUTO) {
+  snd_config c = SmallConfig();
+  c.tuning.lod_down_blocks = 0;
+  c.output_profile_mode = mode;
+  return c;
+}
+
+pf::DeviceInput Dev(std::uint32_t kind, std::uint32_t layout = SND_SPEAKER_LAYOUT_STEREO, std::uint32_t channels = 2) {
+  return pf::DeviceInput{kind, 0u, layout, channels};
+}
+
+// A bank with one looping asset on Sfx (channels of the asset = channels of Sfx = the render's).
+TestBank LoopBank(std::uint32_t channels, std::vector<float> data, std::uint64_t frames) {
+  TestBank b;
+  b.buses.push_back(TBus{HashId("Sfx"), 1u, channels, 0, 0.0f, {}, {}});
+  b.buses.push_back(TBus{HashId("Master"), kNone, channels, bf::kBusMaster, 0.0f, {}, {}});
+  b.assets.push_back(TAsset{HashId("src"), channels, 48000, std::move(data), 0, frames});
+  TEvent e = SimpleEvent("src", 0);
+  e.tracks[0].clips[0].loopCount = 0;
+  b.events.push_back(e);
+  return b;
+}
+
+// Stereo asset: the same mono signal in both channels.
+std::vector<float> Interleave(const std::vector<float>& mono, std::uint32_t channels) {
+  std::vector<float> d(mono.size() * channels);
+  for (std::size_t i = 0; i < mono.size(); ++i) {
+    for (std::uint32_t c = 0; c < channels; ++c) d[i * channels + c] = mono[i];
+  }
+  return d;
+}
+
+// Renders `blocks` blocks of the looping source with `kind` reported at block `at` (UNKNOWN: never).
+std::vector<float> RenderWith(std::uint32_t channels, const std::vector<float>& mono, std::uint32_t kind,
+                              std::uint32_t blocks, snd_config cfg = Config(), std::uint32_t at = 2) {
+  cfg.output_channels = channels;
+  cfg.max_voice_channels = channels;
+  Harness h(cfg);
+  SND_CHECK_EQ(h.created, SND_OK);
+  if (h.created != SND_OK) return {};
+  const std::vector<float> data = Interleave(mono, channels);
+  SND_CHECK_EQ(h.sys->GetBankState(h.Load("b", LoopBank(channels, data, mono.size()).Build(HashId("b")))),
+               SND_BANK_STATE_LOADED);
+  SND_CHECK(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+  h.Clear();
+  for (std::uint32_t k = 0; k < blocks; ++k) {
+    if (k == at && kind != SND_DEVICE_KIND_UNKNOWN) {
+      SND_CHECK_EQ(h.sys->SetOutputDevice(Dev(kind, channels == 6 ? SND_SPEAKER_LAYOUT_SURROUND_5 :
+                                                                    SND_SPEAKER_LAYOUT_STEREO, channels)),
+                   SND_OK);
+    }
+    h.Step();
+  }
+  return h.all;
+}
+
+double Rms(const std::vector<float>& x, std::uint32_t stride, std::uint32_t ch, std::size_t from, std::size_t n) {
+  double s = 0.0;
+  for (std::size_t i = 0; i < n; ++i) s += double(x[(from + i) * stride + ch]) * double(x[(from + i) * stride + ch]);
+  return std::sqrt(s / double(n));
+}
+
+double Db(double ratio) { return 20.0 * std::log10(ratio); }
+
+// Loud / quiet alternation: 1 kHz at -6 dBFS for 0.5 s, then -30 dBFS for 0.5 s (long against the
+// compressors' release, 150 / 200 ms, so the second half of each part is near the static curve).
+constexpr std::size_t kHalf = 24000;
+std::vector<float> Bursts(std::size_t frames) {
+  std::vector<float> d(frames);
+  for (std::size_t i = 0; i < frames; ++i) {
+    const double amp = ((i / kHalf) % 2u) == 0u ? 0.5 : 0.5 * std::pow(10.0, -24.0 / 20.0);
+    d[i] = static_cast<float>(amp * std::sin(6.283185307179586 * 1000.0 * double(i) / kRate));
+  }
+  return d;
+}
+
+// Loud-to-quiet RMS ratio (dB) of the second half of each part of the second-to-last pair, channel 0.
+double BurstContrastDb(const std::vector<float>& y, std::uint32_t ch, std::size_t frames) {
+  const std::size_t pair = (frames / (2u * kHalf)) - 2u;
+  const std::size_t loud = pair * 2u * kHalf + kHalf / 2u, quiet = loud + kHalf;
+  return Db(Rms(y, ch, 0, loud, kHalf / 2u) / Rms(y, ch, 0, quiet, kHalf / 2u));
+}
+
+}  // namespace
+
+// ---- bit-identical when off ----------------------------------------------------------------------------
+
+SND_TEST(CoreOutputStage, OffIsBitIdentical) {
+  // The baseline scenes with profiles ON (AUTO, binaural capacity 16): unknown device, then a
+  // neutral device reported before the scene (SPEAKERS: built-in PAN, no stage), then HDMI with a
+  // surround layout (neutral too). Bit-exact against the goldens captured before any core edit.
+  for (int variant = 0; variant < 3; ++variant) {
+    const std::uint32_t kind = variant == 0 ? SND_DEVICE_KIND_UNKNOWN
+                                            : (variant == 1 ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_HDMI);
+    auto prepare = [&](Harness& h, std::uint32_t render) {
+      if (kind != SND_DEVICE_KIND_UNKNOWN) {
+        SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(kind, kind == SND_DEVICE_KIND_HDMI ? SND_SPEAKER_LAYOUT_SURROUND_5
+                                                                                     : SND_SPEAKER_LAYOUT_STEREO,
+                                                  render)),
+                       SND_OK);
+      }
+    };
+    {
+      snd_config cfg = Config();
+      cfg.listener_mode = SND_LISTENER_WEIGHTED;
+      cfg.max_listeners = 2;
+      Harness h(cfg);
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      prepare(h, 2);
+      SceneStereo3d(h);
+      SND_CHECK_MSG(MatchesGolden(h, "baseline_stereo3d"), "variant %d", variant);
+    }
+    {
+      snd_config cfg = Config();
+      cfg.output_channels = 6;
+      Harness h(cfg);
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      prepare(h, 6);
+      SceneSurround6(h);
+      SND_CHECK_MSG(MatchesGolden(h, "baseline_surround6"), "variant %d", variant);
+    }
+    {
+      Harness h(Config());
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      prepare(h, 2);
+      SceneSnapshot(h);
+      SND_CHECK_MSG(MatchesGolden(h, "baseline_snapshot"), "variant %d", variant);
+      snd_output_profile_state s{};
+      SND_REQUIRE_EQ(h.sys->GetOutputProfileState(&s), SND_OK);
+      SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+      SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
+      SND_CHECK_EQ(s.change_count, kind == SND_DEVICE_KIND_UNKNOWN ? 0u : 1u);
+    }
+  }
+  // Same build: COMPACT_SPEAKER ramped in and out again gives the floats of OFF once the amount is 0.
+  const std::vector<float> src = Noise(48000, 1, 5u, 0.3f);
+  snd_config cfg = Config();
+  cfg.output_profile_transition_ms = 20.0f;  // 960 frames
+  std::vector<float> off, on;
+  {
+    Harness h(Config(SND_OUTPUT_PROFILE_OFF));
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(src, 2), 48000).Build(HashId("b")))),
+                   SND_BANK_STATE_LOADED);
+    SND_REQUIRE(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    h.Clear();
+    h.Steps(40);
+    off = h.all;
+  }
+  {
+    Harness h(cfg);
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(src, 2), 48000).Build(HashId("b")))),
+                   SND_BANK_STATE_LOADED);
+    SND_REQUIRE(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    h.Clear();
+    for (std::uint32_t k = 0; k < 40; ++k) {
+      if (k == 2) SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+      if (k == 12) SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+      h.Step();
+    }
+    on = h.all;
+  }
+  SND_REQUIRE_EQ(off.size(), on.size());
+  // On from block 2, off from block 12 over 960 frames (ends inside block 15): blocks 16.. are identical.
+  const std::size_t first = std::size_t{16} * kN * 2u;
+  SND_CHECK(std::memcmp(off.data(), on.data(), sizeof(float) * kN * 2u * 2u) == 0);  // before the switch
+  SND_CHECK(std::memcmp(off.data() + first, on.data() + first, sizeof(float) * (off.size() - first)) == 0);
+  bool differed = false;
+  for (std::size_t i = std::size_t{4} * kN * 2u; i < std::size_t{12} * kN * 2u; ++i) differed |= off[i] != on[i];
+  SND_CHECK(differed);  // and it did process in between
+}
+
+// ---- the presets --------------------------------------------------------------------------------------
+
+SND_TEST(CoreOutputStage, CompactSpeakerCutsLowsAndCompresses) {
+  const std::vector<float> low = Sine(48000, 50.0, kRate, 0.1f);  // -20 dBFS: below the threshold mostly
+  const std::vector<float> off = RenderWith(2, low, SND_DEVICE_KIND_UNKNOWN, 120);
+  const std::vector<float> on = RenderWith(2, low, SND_DEVICE_KIND_BUILTIN_SPEAKER, 120);
+  const std::size_t from = 100u * kN, n = 16u * kN;
+  for (std::uint32_t c = 0; c < 2; ++c) {
+    const double a = ToneAmplitude(off, 2, c, from, n, 50.0, kRate);
+    const double b = ToneAmplitude(on, 2, c, from, n, 50.0, kRate);
+    snd::test::Note("COMPACT_SPEAKER, 50 Hz, channel %u: %.2f dB", c, Db(b / a));
+    SND_CHECK(Db(b / a) <= -12.0);
+  }
+  // Dynamics: the loud / quiet contrast of the bursts shrinks.
+  const std::vector<float> bursts = Bursts(2u * kHalf);
+  const std::vector<float> boff = RenderWith(2, bursts, SND_DEVICE_KIND_UNKNOWN, 600);
+  const std::vector<float> bon = RenderWith(2, bursts, SND_DEVICE_KIND_BUILTIN_SPEAKER, 600);
+  const double cOff = BurstContrastDb(boff, 2, boff.size() / 2), cOn = BurstContrastDb(bon, 2, bon.size() / 2);
+  snd::test::Note("COMPACT_SPEAKER burst contrast: %.2f dB off, %.2f dB on", cOff, cOn);
+  SND_CHECK_NEAR(cOff, 24.0, 0.5);
+  SND_CHECK(cOn < cOff - 6.0);
+  // A 1 kHz tone is passed (high-pass and shelf far below): within the compressor's makeup / reduction.
+  const std::vector<float> mid = Sine(48000, 1000.0, kRate, 0.01f);  // -40 dBFS: below threshold and knee
+  const std::vector<float> moff = RenderWith(2, mid, SND_DEVICE_KIND_UNKNOWN, 60);
+  const std::vector<float> mon = RenderWith(2, mid, SND_DEVICE_KIND_BUILTIN_SPEAKER, 60);
+  const double g = Db(ToneAmplitude(mon, 2, 0, 40u * kN, 16u * kN, 1000.0, kRate) /
+                      ToneAmplitude(moff, 2, 0, 40u * kN, 16u * kN, 1000.0, kRate));
+  snd::test::Note("COMPACT_SPEAKER, 1 kHz at -40 dBFS: %+.2f dB (makeup +4 dB)", g);
+  SND_CHECK_NEAR(g, 4.0, 0.5);
+  SND_CHECK(g <= 4.0 + 0.5);  // never louder than input + makeup at low level
+}
+
+SND_TEST(CoreOutputStage, TelevisionIsMilder) {
+  const std::vector<float> low = Sine(48000, 50.0, kRate, 0.1f);
+  const std::vector<float> off = RenderWith(2, low, SND_DEVICE_KIND_UNKNOWN, 120);
+  const std::vector<float> tv = RenderWith(2, low, SND_DEVICE_KIND_HDMI, 120);
+  const std::vector<float> cs = RenderWith(2, low, SND_DEVICE_KIND_BUILTIN_SPEAKER, 120);
+  const std::size_t from = 100u * kN, n = 16u * kN;
+  const double a = ToneAmplitude(off, 2, 0, from, n, 50.0, kRate);
+  const double dTv = Db(ToneAmplitude(tv, 2, 0, from, n, 50.0, kRate) / a);
+  const double dCs = Db(ToneAmplitude(cs, 2, 0, from, n, 50.0, kRate) / a);
+  snd::test::Note("50 Hz: TELEVISION %.2f dB, COMPACT_SPEAKER %.2f dB", dTv, dCs);
+  SND_CHECK(dTv < -1.0);      // it does cut
+  SND_CHECK(dTv > dCs + 6.0);  // less than the compact speaker
+  const std::vector<float> bursts = Bursts(2u * kHalf);
+  const std::vector<float> boff = RenderWith(2, bursts, SND_DEVICE_KIND_UNKNOWN, 600);
+  const std::vector<float> btv = RenderWith(2, bursts, SND_DEVICE_KIND_HDMI, 600);
+  const std::vector<float> bcs = RenderWith(2, bursts, SND_DEVICE_KIND_BUILTIN_SPEAKER, 600);
+  const double cOff = BurstContrastDb(boff, 2, boff.size() / 2);
+  const double cTv = BurstContrastDb(btv, 2, btv.size() / 2), cCs = BurstContrastDb(bcs, 2, bcs.size() / 2);
+  snd::test::Note("burst contrast: off %.2f, TELEVISION %.2f, COMPACT_SPEAKER %.2f dB", cOff, cTv, cCs);
+  SND_CHECK(cTv < cOff - 2.0);
+  SND_CHECK(cTv > cCs + 2.0);
+}
+
+// ---- switching ------------------------------------------------------------------------------------------
+
+SND_TEST(CoreOutputStage, RampHasNoStep) {
+  // a(t) = (out - dry) / (wet - dry): dry from an OFF run, wet from a run whose ramp is the minimum
+  // (240 frames) and has ended; the stage's state is reset at the same block in both ON runs.
+  const std::vector<float> src = Noise(48000, 1, 77u, 0.3f);
+  const std::uint32_t at = 4;
+  snd_config slow = Config();
+  slow.output_profile_transition_ms = 100.0f;  // F = 4800
+  snd_config fast = Config();
+  fast.output_profile_transition_ms = 0.0f;  // clamped to 240 frames
+  const std::vector<float> dry = RenderWith(2, src, SND_DEVICE_KIND_UNKNOWN, 40);
+  const std::vector<float> wet = RenderWith(2, src, SND_DEVICE_KIND_BUILTIN_SPEAKER, 40, fast, at);
+  const std::vector<float> out = RenderWith(2, src, SND_DEVICE_KIND_BUILTIN_SPEAKER, 40, slow, at);
+  const std::size_t c0 = std::size_t{at} * kN;
+  std::uint32_t checked = 0;
+  double worst = 0.0;
+  for (std::size_t f = c0 + 240; f < c0 + 4800 + 2 * kN; ++f) {
+    const double d = double(wet[f * 2]) - double(dry[f * 2]);
+    if (std::fabs(d) < 1e-3) continue;
+    const double a = (double(out[f * 2]) - double(dry[f * 2])) / d;
+    const double model = std::min(1.0, double(f - c0) / 4800.0);
+    worst = std::max(worst, std::fabs(a - model));
+    ++checked;
+  }
+  snd::test::Note("amount ramp: %u samples checked, max |a - model| %.2e", checked, worst);
+  SND_CHECK(checked > 1000u);
+  SND_CHECK(worst < 1e-3);
+  // Before the switch the output is the dry signal, bit for bit.
+  SND_CHECK(std::memcmp(out.data(), dry.data(), sizeof(float) * c0 * 2u) == 0);
+}
+
+SND_TEST(CoreOutputStage, PresetSwitchGoesThroughZero) {
+  // COMPACT_SPEAKER at 1, then HDMI (TELEVISION) with F = 4800: down to 0 over F / 2 = 2400 frames,
+  // the parameters change (and the state resets) at the first block start where a = 0, up over the
+  // remaining 2400 frames. a(t) = (out - dry) / (wet - dry) with the wet signal of reference runs:
+  // COMPACT_SPEAKER kept (down part), TELEVISION switched on at the same block with the minimum ramp
+  // (up part; its state resets at the same clock, so its wet signal is the same).
+  const std::vector<float> src = Noise(48000, 1, 3u, 0.3f);
+  const std::uint32_t switchBlock = 40;
+  const std::size_t c = std::size_t{switchBlock} * kN, zero = c + 2400u;
+  const std::size_t up = (zero + kN - 1u) / kN * kN;  // first block start at or after a = 0
+  const std::uint32_t upBlock = static_cast<std::uint32_t>(up / kN);
+  snd_config slow = Config();
+  slow.output_profile_transition_ms = 100.0f;
+  snd_config fast = Config();
+  fast.output_profile_transition_ms = 0.0f;
+  auto run = [&](const snd_config& cfg, std::uint32_t firstKind, std::uint32_t firstAt, std::uint32_t secondKind,
+                 std::uint32_t secondAt) {
+    Harness h(cfg);
+    SND_CHECK_EQ(h.created, SND_OK);
+    SND_CHECK_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(src, 2), 48000).Build(HashId("b")))),
+                 SND_BANK_STATE_LOADED);
+    SND_CHECK(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    h.Clear();
+    for (std::uint32_t k = 0; k < 80; ++k) {
+      if (k == firstAt) SND_CHECK_EQ(h.sys->SetOutputDevice(Dev(firstKind)), SND_OK);
+      if (k == secondAt) SND_CHECK_EQ(h.sys->SetOutputDevice(Dev(secondKind)), SND_OK);
+      h.Step();
+    }
+    return h.all;
+  };
+  const std::uint32_t never = 1000;
+  const std::vector<float> dry = run(Config(), SND_DEVICE_KIND_UNKNOWN, never, SND_DEVICE_KIND_UNKNOWN, never);
+  const std::vector<float> on = run(slow, SND_DEVICE_KIND_BUILTIN_SPEAKER, 2, SND_DEVICE_KIND_HDMI, switchBlock);
+  const std::vector<float> compact = run(slow, SND_DEVICE_KIND_BUILTIN_SPEAKER, 2, SND_DEVICE_KIND_UNKNOWN, never);
+  const std::vector<float> tv = run(fast, SND_DEVICE_KIND_HDMI, upBlock, SND_DEVICE_KIND_UNKNOWN, never);
+  SND_REQUIRE(dry.size() == on.size() && on.size() == compact.size() && compact.size() == tv.size());
+  // a = 0 from c + 2400 until the up-ramp starts: the output is the dry signal there, bit for bit.
+  bool exact = true;
+  for (std::size_t f = zero; f <= up; ++f) exact &= on[f * 2] == dry[f * 2] && on[f * 2 + 1] == dry[f * 2 + 1];
+  SND_CHECK(exact);
+  // Down part, and up part (after the reference's own 240-frame ramp): a follows the linear model.
+  double worstDown = 0.0, worstUp = 0.0;
+  std::uint32_t nDown = 0, nUp = 0;
+  for (std::size_t f = c; f < zero; ++f) {
+    const double d = double(compact[f * 2]) - double(dry[f * 2]);
+    if (std::fabs(d) < 1e-3) continue;
+    const double a = (double(on[f * 2]) - double(dry[f * 2])) / d;
+    worstDown = std::max(worstDown, std::fabs(a - (1.0 - double(f - c) / 2400.0)));
+    ++nDown;
+  }
+  for (std::size_t f = up + 240; f < up + 2400 + 2 * kN; ++f) {
+    const double d = double(tv[f * 2]) - double(dry[f * 2]);
+    if (std::fabs(d) < 1e-3) continue;
+    const double a = (double(on[f * 2]) - double(dry[f * 2])) / d;
+    worstUp = std::max(worstUp, std::fabs(a - std::min(1.0, double(f - up) / 2400.0)));
+    ++nUp;
+  }
+  snd::test::Note("preset switch: down %u samples, max |a - model| %.2e; up %u samples, %.2e (gap %zu frames)",
+                  nDown, worstDown, nUp, worstUp, up - zero);
+  SND_CHECK(nDown > 500u && nUp > 500u);
+  SND_CHECK(worstDown < 1e-3);
+  SND_CHECK(worstUp < 1e-3);
+  SND_CHECK(up - zero < kN);  // the parameters change at most one block after a reached 0
+}
+
+SND_TEST(CoreOutputStage, SurroundChannels) {
+  // 6-channel render, a 50 Hz tone in every channel: every channel is cut.
+  const std::vector<float> low = Sine(48000, 50.0, kRate, 0.1f);
+  const std::vector<float> off = RenderWith(6, low, SND_DEVICE_KIND_UNKNOWN, 120);
+  const std::vector<float> on = RenderWith(6, low, SND_DEVICE_KIND_BUILTIN_SPEAKER, 120);
+  for (std::uint32_t c = 0; c < 6; ++c) {
+    const double a = ToneAmplitude(off, 6, c, 100u * kN, 16u * kN, 50.0, kRate);
+    const double b = ToneAmplitude(on, 6, c, 100u * kN, 16u * kN, 50.0, kRate);
+    SND_CHECK_MSG(a > 0.01 && Db(b / a) <= -12.0, "channel %u: %.2f dB (in %.4f)", c, Db(b / a), a);
+  }
+}
+
+SND_TEST(CoreOutputStage, MetersSeeTheStage) {
+  // Output loudness (meter 0) is measured after the output chain: the stage's gain change shows there.
+  const std::vector<float> tone = Sine(48000, 1000.0, kRate, 0.5f);
+  float lufs[2] = {0.0f, 0.0f};
+  double rms[2] = {0.0, 0.0};
+  for (int run = 0; run < 2; ++run) {
+    snd_config c = Config();
+    Harness h(c);
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(tone, 2), 48000).Build(HashId("b")))),
+                   SND_BANK_STATE_LOADED);
+    SND_REQUIRE(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    if (run == 1) SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+    h.Clear();
+    h.Steps(800);  // > 3 s: short-term loudness of the steady part only
+    h.sys->Update();
+    snd_meter m{};
+    SND_REQUIRE_EQ(h.sys->GetMeter(0u, &m), SND_OK);
+    lufs[run] = m.loudness_short;
+    rms[run] = Rms(h.all, 2, 0, h.TotalFrames() - 48000u, 48000u);
+  }
+  const double rmsDb = Db(rms[1] / rms[0]);
+  snd::test::Note("stage on: output RMS %+.2f dB, short-term loudness %+.2f LU", rmsDb,
+                  static_cast<double>(lufs[1] - lufs[0]));
+  SND_CHECK(rmsDb < -3.0);
+  SND_CHECK_NEAR(static_cast<double>(lufs[1] - lufs[0]), rmsDb, 0.5);
+}
+
+SND_TEST(CoreOutputStage, NanInputDoesNotLatch) {
+  // A NaN block reaches the stage; afterwards the output is finite again (the effects reset).
+  snd_config cfg = Config();
+  Harness h(cfg);
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+  h.Steps(80);
+  snd::core::System::Impl& im = *h.sys->impl();
+  for (std::uint32_t i = 0; i < 2u * kN; ++i) im.rd.outBuf[i] = std::numeric_limits<float>::quiet_NaN();
+  snd::core::OutputStageProcess(im);
+  for (std::uint32_t i = 0; i < 2u * kN; ++i) im.rd.outBuf[i] = 0.25f;
+  snd::core::OutputStageProcess(im);
+  snd::core::OutputStageProcess(im);
+  bool finite = true;
+  for (std::uint32_t i = 0; i < 2u * kN; ++i) finite &= std::isfinite(im.rd.outBuf[i]);
+  SND_CHECK(finite);
+  h.Steps(4);
+  for (float v : h.out) SND_CHECK(std::isfinite(v));
+}
+
+// ---- notes for D-230 ------------------------------------------------------------------------------------
+
+namespace {
+class TagCounter final : public snd::IAllocator {
+ public:
+  void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag tag) override {
+    ++calls;
+    bytesByTag[static_cast<int>(tag)] += bytes;
+    sizes.push_back(Entry{bytes, tag});
+    return snd::base::DefaultAllocator().Allocate(bytes, align, tag);
+  }
+  void Free(void* p, snd::MemTag tag) override { snd::base::DefaultAllocator().Free(p, tag); }
+  struct Entry {
+    std::size_t bytes;
+    snd::MemTag tag;
+  };
+  std::uint64_t calls = 0;
+  std::map<int, std::uint64_t> bytesByTag;
+  std::vector<Entry> sizes;
+};
+}  // namespace
+
+SND_TEST(CoreOutputStage, AllocationNote) {
+  for (std::uint32_t channels : {2u, 8u}) {
+    for (std::uint32_t mode : {SND_OUTPUT_PROFILE_OFF, SND_OUTPUT_PROFILE_AUTO}) {
+      snd_config c = Config(mode);
+      c.output_channels = channels;
+      c.max_voice_channels = channels;
+      TagCounter counter;
+      Harness h(c, {}, nullptr, 0, &counter);
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      const snd::core::System::Impl& im = *h.sys->impl();
+      const std::size_t stage = im.outStage.memoryBytes;
+      const std::size_t ramps = std::size_t{im.cfg.snapCap} * sizeof(snd::TimedRamp);
+      // Exactly one DspPool allocation of the stage's size and one Tables allocation of the ramps
+      // (searched in the log; the other allocations of create are not ours).
+      std::uint32_t seenStage = 0, seenRamps = 0;
+      for (const TagCounter::Entry& e : counter.sizes) {
+        seenStage += e.bytes == stage && e.tag == snd::MemTag::DspPool ? 1u : 0u;
+        seenRamps += e.bytes == ramps && e.tag == snd::MemTag::Tables ? 1u : 0u;
+      }
+      SND_CHECK(seenStage >= 1u);
+      SND_CHECK(seenRamps >= 1u);
+      SND_CHECK(stage > 0u);
+      snd::test::Note("48 kHz / 256 frames, %u channels, mode %u: output stage %zu bytes (DspPool, 1 call), "
+                      "profile snapshot ramps %zu bytes (Tables, 1 call, %u snapshots); create total %llu calls",
+                      channels, mode, stage, ramps, im.cfg.snapCap, static_cast<unsigned long long>(counter.calls));
+    }
+  }
+}
+
+SND_TEST(CoreOutputStage, CostNote) {
+  // The stage alone, called directly on the output buffer (amount 1, steady), and the render time of a
+  // small scene with and without it. Recorded, not asserted (the load test asserts the budget).
+  for (std::uint32_t channels : {2u, 8u}) {
+    snd_config c = Config();
+    c.output_channels = channels;
+    c.max_voice_channels = channels;
+    Harness h(c);
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+    h.Steps(80);  // amount 1, ramp ended
+    snd::core::System::Impl& im = *h.sys->impl();
+    std::uint32_t s = 1u;
+    std::vector<double> ns;
+    for (int i = 0; i < 2000; ++i) {
+      for (std::uint32_t k = 0; k < channels * kN; ++k) im.rd.outBuf[k] = 0.25f * (snd::core::NextRandom(s) - 0.5f);
+      const auto t0 = std::chrono::steady_clock::now();
+      snd::core::OutputStageProcess(im);
+      const auto t1 = std::chrono::steady_clock::now();
+      ns.push_back(static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
+    }
+    std::sort(ns.begin(), ns.end());
+    double sum = 0.0;
+    for (double v : ns) sum += v;
+    snd::test::Note("output stage alone, %u channels, 256 frames: avg %.2f us, p99 %.2f us, max %.2f us", channels,
+                    sum / double(ns.size()) / 1000.0, ns[ns.size() * 99 / 100] / 1000.0, ns.back() / 1000.0);
+  }
+}

@@ -137,3 +137,16 @@ set_tests_properties(indep_core_binaural_test PROPERTIES TIMEOUT 600)
 # Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_binaural_mt_test
 snd_add_test(indep_core_binaural_mt_test SOURCES indep_core_binaural_mt_test.cpp LINK ${_core_test_link})
 set_tests_properties(indep_core_binaural_mt_test PROPERTIES TIMEOUT 600)
+# Device-adaptive audio (WP-07): output profiles. Pure selection model.
+snd_add_test(core_output_profile_select_test SOURCES core_output_profile_select_test.cpp LINK ${_core_test_link})
+# Output profiles in core: inputs, selection, switching, snapshot layer, latency, live override.
+# Repeat under TSan: ctest --repeat until-fail:20 -R core_output_profile_test
+snd_add_test(core_output_profile_test SOURCES core_output_profile_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_output_profile_test PROPERTIES TIMEOUT 300)
+# The runtime-owned output stage; "off" is checked against WP-06's baseline goldens (read only).
+snd_add_test(core_output_stage_test SOURCES core_output_stage_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(core_output_stage_test PROPERTIES TIMEOUT 600)
+# Output stage load: 128 real voices with the COMPACT_SPEAKER stage < 30 % of the block (enforced in Release).
+snd_add_test(core_output_stage_load_test SOURCES core_output_stage_load_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_output_stage_load_test PROPERTIES TIMEOUT 300)
