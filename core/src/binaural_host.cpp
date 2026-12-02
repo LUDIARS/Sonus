@@ -6,7 +6,9 @@
 // bonus (hysteresis); t_v moves linearly by frames / swapFrames per block. F18: slots with
 // t_v > 0 (= kernels a block may run) never exceed min(kernelCap, N + max(1, N / 2)); a promotion
 // waits while that count is reached. A new voice (new assignSeq) and every slot in the first
-// block after enabling (G0 = 0) jump to their target instead of sliding.
+// block after enabling (G0 = 0) jump to their target instead of sliding. A slot held by a late
+// chunk (D-43), and one released from the hold this block, is frozen: weight and membership stay,
+// and a frozen member keeps its place in the set (N less the frozen members are chosen).
 //
 // Per voice (BinauralPrepareItem): g_b = G * t_v * w_d * b_d * (1 - s_d) is the binaural share of
 // the dominant seat's point source; the pan matrix loses g_b * P3_d (the seat's 3D matrix) and the
@@ -35,6 +37,7 @@ constexpr float kVirtualDistanceM = 2.0f;  // virtual speakers of the output vir
 constexpr float kLfeFold = 0.70710678f;    // LFE into L and R (ComputeDownmixMatrix includeLfe)
 constexpr std::uint8_t kFresh = 1u;
 constexpr std::uint8_t kWanted = 2u;
+constexpr std::uint8_t kFrozen = 4u;  // held (D-43) or released this block: not advanced
 
 // Logged allocation of `count` value-initialised T (the pattern of create.cpp).
 template <class T>
@@ -261,13 +264,28 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
       b.fresh[r] = kFresh;
     }
   }
-  // 2. Eligible items, keyed by the dominant seat's distance (members x 0.85).
+  // 2. Slots not rendered this block that keep their state: held by a late chunk (D-43), or
+  // released from the hold this block (rendered again from the next one). A frozen member keeps
+  // its place in the set. Other unrendered slots (paused, not started) are not members.
+  for (std::uint32_t i = 0; i < set.itemCount; ++i) {
+    if (set.items[i].realSlot < total) b.itemOf[set.items[i].realSlot] = i;
+  }
+  const VoiceRenderHold* hold = SND_W(Voice_renderHold);
+  std::uint32_t frozenMembers = 0;
+  for (std::uint32_t r = 0; r < total; ++r) {
+    if (b.itemOf[r] != kNoSlot || !base::rows::IsLive(rr, r)) continue;
+    const std::uint32_t d = base::rows::DenseOf(vr, SND_R(RealVoice_voiceSlot)[r]);
+    if ((d != kNoSlot && hold[d].held != 0u) || b.forceReset[r] != 0u) {
+      b.fresh[r] |= kFrozen;
+      frozenMembers += b.member[r] != 0u ? 1u : 0u;
+    }
+  }
+  // 3. Eligible items, keyed by the dominant seat's distance (members x 0.85).
   std::uint32_t eligible = 0;
   for (std::uint32_t i = 0; i < set.itemCount; ++i) {
     const source::RenderItem& it = set.items[i];
     const SlotIndex r = it.realSlot;
     if (r >= total) continue;
-    b.itemOf[r] = i;
     const std::uint32_t d = base::rows::DenseOf(vr, it.voiceSlot);
     if (d == kNoSlot) continue;
     const VoiceStatic& vs = im.ev.vs[it.voiceSlot];
@@ -276,8 +294,8 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
     if (seat == nullptr) continue;
     b.keys[eligible++] = BinauralPriv::Key{seat->distance * (b.member[r] != 0u ? kMemberBonus : 1.0f), r};
   }
-  // 3-4. The wanted set: the first N in the total order (key, real slot).
-  const std::uint32_t wanted = std::min(limit, eligible);
+  // 4. The wanted set: the first N (less the frozen members) in the total order (key, real slot).
+  const std::uint32_t wanted = std::min(limit > frozenMembers ? limit - frozenMembers : 0u, eligible);
   auto less = [](const BinauralPriv::Key& x, const BinauralPriv::Key& y) noexcept {
     return x.key < y.key || (x.key == y.key && x.slot < y.slot);
   };
@@ -288,7 +306,7 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
   // promote wanted slots nearest first while the count is below the cap.
   std::uint32_t active = 0;
   for (std::uint32_t r = 0; r < total; ++r) {
-    if ((b.fresh[r] & kWanted) == 0u) b.member[r] = 0u;
+    if ((b.fresh[r] & (kWanted | kFrozen)) == 0u) b.member[r] = 0u;
     if (b.swap[r] > 0.0f) ++active;
   }
   const std::uint32_t capNow = std::min(b.kernelCap, limit + std::max(1u, limit / 2u));
@@ -305,20 +323,15 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
   // 6. Weights. Fresh slots and every slot while G0 = 0 jump to their target.
   const float step = static_cast<float>(frames) / static_cast<float>(b.swapFrames);
   const bool jump = b.g0 == 0.0f;
-  const VoiceRenderHold* hold = SND_W(Voice_renderHold);
   std::uint32_t binaural = 0, full = 0;
   for (std::uint32_t r = 0; r < total; ++r) {
     if (!base::rows::IsLive(rr, r)) continue;
     const float target = b.member[r] != 0u ? 1.0f : 0.0f;
     if (b.itemOf[r] == kNoSlot) {
-      // Not rendered this block. Held (D-43): frozen until released. Otherwise (paused, not
-      // started yet): not a member, the weight runs down unheard.
-      const std::uint32_t d = base::rows::DenseOf(vr, SND_R(RealVoice_voiceSlot)[r]);
-      if (d != kNoSlot && hold[d].held != 0u) {
-        b.swap0[r] = b.swap[r];
-        continue;
-      }
+      // Not rendered this block. Frozen: unchanged. Otherwise (paused, not started yet): not a
+      // member, the weight runs down unheard.
       b.swap0[r] = b.swap[r];
+      if ((b.fresh[r] & kFrozen) != 0u) continue;
       b.swap[r] = Toward(b.swap[r], 0.0f, step);
       if (b.swap[r] == 0.0f) b.gainPrev[r] = 0.0f;
       continue;

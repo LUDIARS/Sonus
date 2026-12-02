@@ -124,3 +124,10 @@ target_sources(indep_g1_routing_test PRIVATE indep_g1_wire_test.cpp)
 # before any binaural / output-profile change; bit-exact in every configuration.
 snd_add_test(core_render_baseline_test SOURCES core_render_baseline_test.cpp LINK ${_core_test_link}
   GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+# Device-adaptive audio (WP-06): binaural hosting, thinning, kernel cap, virtualiser.
+# Repeat under TSan: ctest --repeat until-fail:20 -R core_binaural_test
+snd_add_test(core_binaural_test SOURCES core_binaural_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_binaural_test PROPERTIES TIMEOUT 600)
+# Binaural load: 128 real 3D voices < 30 % of the block (enforced in Release); kernel cap in every build.
+snd_add_test(core_binaural_load_test SOURCES core_binaural_load_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_binaural_load_test PROPERTIES TIMEOUT 300)
