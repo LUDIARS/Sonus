@@ -142,15 +142,18 @@ SND_API snd_result SND_CALL snd_get_output_device_info(const snd_system* sys, sn
  * change_count changed; several changes between two updates = one call with the latest state; the state at
  * snd_create() is not delivered; a change made while no fn was installed is delivered once at the first
  * update after installation; independent of snd_callbacks; runs after the automatic profile input of that
- * update was recorded and after that update's on_error device notices. NULL clears. */
+ * update was recorded and after that update's on_error device notices. NULL clears. fn must not call
+ * snd_update() or snd_destroy(); info points to a copy that is valid only during the call. */
 SND_API snd_result SND_CALL snd_set_device_callback(snd_system* sys, snd_device_changed_fn fn, void* user);
 /* Any thread except the audio thread and an output device's render callback (reporters may spin, see below);
  * calling it from inside snd_device_changed_fn is allowed. Takes no OS lock, allocates nothing and never waits for the
- * owner thread (nor the owner for a reporter); two threads reporting at the same instant spin against each other
- * for one 160-byte copy, so report from one thread where possible. Replaces the previous report; applies at the
- * next snd_update(). UNSUPPORTED: Sonus's own OS backend is the device. INVALID_ARGUMENT: NULL, struct_size <
- * 168, kind > VIRTUAL, transport > VIRTUAL, raw_source > ANDROID, speaker_mask outside MASK_DEFINED,
- * reserved != 0, latency NaN / infinite / >= 60. Nothing changes on error. */
+ * owner thread, and the owner thread never waits for a reporter (a report made on the owner thread, for example
+ * from inside snd_device_changed_fn, is queued when another thread is reporting at that instant); two threads
+ * reporting at the same instant spin against each other for one 160-byte copy, so report from one thread where
+ * possible. Replaces the previous report; applies at the next snd_update(). A report does not clear
+ * SND_DEVICE_INFO_LOST; the device's SND_DEVICE_EVENT_CHANGED does. UNSUPPORTED: Sonus's own OS backend is the
+ * device. INVALID_ARGUMENT: NULL, struct_size < 168, kind > VIRTUAL, transport > VIRTUAL, raw_source > ANDROID,
+ * speaker_mask outside MASK_DEFINED, reserved != 0, latency NaN / infinite / >= 60. Nothing changes on error. */
 SND_API snd_result SND_CALL snd_report_output_device(snd_system* sys, const snd_output_device_report* report);
 /* Any registered thread; recorded, applied at the next block. INVALID_ARGUMENT: NULL, mode > OFF.
  * Also THREAD_NOT_REGISTERED, COMMAND_BUFFER_FULL. */
