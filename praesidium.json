@@ -1818,6 +1818,140 @@
       ]
     },
     {
+      "file": "core/src/binaural_host.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/src",
+        "core/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "bank/include",
+        "io/include",
+        "codec/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/src/output_chain.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/src",
+        "core/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "bank/include",
+        "io/include",
+        "codec/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/test/core_binaural_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "buildtool/include",
+        "bank/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/test/core_binaural_load_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "buildtool/include",
+        "bank/include",
+        "dsp/include",
+        "platform/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "ios",
+        "android"
+      ]
+    },
+    {
+      "file": "api/compose/compose.cpp",
+      "standard": "c++20",
+      "includes": [
+        "api/compose",
+        "contract/public/include",
+        "api/include",
+        "contract/internal/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "platform/test/indep_device_kind_test.cpp",
       "standard": "c++20",
       "includes": [
