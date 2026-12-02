@@ -160,7 +160,9 @@ SND_API snd_result SND_CALL snd_report_output_device(snd_system* sys, const snd_
 SND_API snd_result SND_CALL snd_set_output_profile_mode(snd_system* sys, snd_output_profile_mode mode);
 /* Sets the mode to MANUAL. profile != 0: the bank profile with that id (not loaded: the automatic choice,
  * flag MANUAL_NOT_FOUND). profile == 0, kind != UNKNOWN: what automatic selection would choose for that
- * kind. Both 0: keep the profile active now. INVALID_ARGUMENT: NULL, kind > VIRTUAL. */
+ * kind. Both 0: keep what is active now: the active bank profile by its id; a built-in profile as the built-in
+ * of its device kind (as if that kind had been selected); with no device kind known, or in mode OFF, the neutral
+ * profile. INVALID_ARGUMENT: NULL, kind > VIRTUAL. */
 SND_API snd_result SND_CALL snd_select_output_profile(snd_system* sys, snd_device_kind kind, snd_id profile);
 /* Player calibration added to every profile's latency; [-1, 1] s, else INVALID_ARGUMENT. Recorded with the full
  * double (the state query returns exactly the value set). */
