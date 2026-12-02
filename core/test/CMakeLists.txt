@@ -131,3 +131,9 @@ set_tests_properties(core_binaural_test PROPERTIES TIMEOUT 600)
 # Binaural load: 128 real 3D voices < 30 % of the block (enforced in Release); kernel cap in every build.
 snd_add_test(core_binaural_load_test SOURCES core_binaural_load_test.cpp LINK ${_core_test_link})
 set_tests_properties(core_binaural_load_test PROPERTIES TIMEOUT 300)
+# Device-adaptive audio (WP-06), independent tester: binaural hosting from FINAL.md and the brief.
+snd_add_test(indep_core_binaural_test SOURCES indep_core_binaural_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_binaural_test PROPERTIES TIMEOUT 600)
+# Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_binaural_mt_test
+snd_add_test(indep_core_binaural_mt_test SOURCES indep_core_binaural_mt_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_binaural_mt_test PROPERTIES TIMEOUT 600)
