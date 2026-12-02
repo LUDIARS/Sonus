@@ -9,6 +9,19 @@
 // The global mode weight G crosses between pan (0) and binaural (1) linearly; with G = 0 at both
 // ends of a block nothing is touched (the render is bit-identical to a system without binaural).
 //
+// Known limits (kept by design, recorded in the review of 1bad6e2):
+//  - Crossfade notch: during a pan <-> binaural ramp (and a thinning swap) the far ear sums the
+//    undelayed pan share and the ITD-delayed binaural share, so tonal content between roughly 500 and
+//    1500 Hz at lateral angles dips for the length of the ramp (1 kHz at 45 deg: about 18 dB below
+//    the quieter end point; worst where the ITD is half a period). No click (core_binaural_test
+//    CrossfadeNotchIsClickFree).
+//  - Virtualiser level: every bed speaker is fed at unity, so the fold is hotter than the plain
+//    stereo downmix (broadband, measured: fronts +3.4 dB, centre +1.4, 5.1 surrounds +8.2, 7.1 backs
+//    +6.5, 7.1 sides +12.7). The fold can exceed full scale; headroom is the output stage's and the
+//    game's concern.
+//  - On the virtualiser path the voice counters of GetBinauralInfo (voiceLimit, voicesBinaural,
+//    voicesFull, kernelCap) are 0: no voice runs a kernel there.
+//
 // Threads: BinauralRequest on the audio thread (ApplyCommands) or on a thread that owns the system
 // while no audio thread runs; everything else in this header on the audio thread / RT chunks inside
 // Render (principle 1: no allocation, lock, log or IO). Memory is taken at create (InitBinaural).

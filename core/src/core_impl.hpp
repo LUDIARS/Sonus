@@ -853,6 +853,7 @@ struct BinauralPriv {
   std::uint32_t virtLfe = 0xFFFFFFFFu;  // LFE output channel, or none
   std::uint32_t virtActive = 0;
   std::uint32_t kernelPeak = 0;
+  std::uint32_t forcedResets = 0;  // tests: kernel resets decided because of forceReset (hold release, reroute)
   // info (Render serial writes at the end of BinauralSelect, relaxed; any thread reads)
   std::atomic<std::uint32_t> infoRequested{0}, infoModeWeight{0}, infoVoiceLimit{0}, infoVoicesBinaural{0},
       infoVoicesFull{0}, infoKernelPeak{0};

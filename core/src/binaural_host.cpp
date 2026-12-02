@@ -376,11 +376,13 @@ void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, 
   const bool init = (in.flags & kItemInitPan) != 0u;
   // The share applied at the end of the slot's last render; a new assignment jumps (as its pan).
   float g0 = init ? g1 : b.gainPrev[r];
-  bool reset = init || (b.gainPrev[r] == 0.0f && g1 > 0.0f) || (b.forceReset[r] & kResetState) != 0u;
+  const bool forced = (b.forceReset[r] & kResetState) != 0u;
+  bool reset = init || (b.gainPrev[r] == 0.0f && g1 > 0.0f) || forced;
   b.forceReset[r] = 0u;
   if (seat == nullptr && reset) g0 = 0.0f;  // no target to reset to: stop here (the state is reset on re-entry)
   b.gainPrev[r] = g1;
   if (g0 == 0.0f && g1 == 0.0f) return;  // today's path, untouched
+  if (forced && reset) ++b.forcedResets;
   if (g1 > 0.0f) {
     PanMatrix p3{};
     dsp::ComputePanMatrix(vs.channels, dsp::SpeakerLayout::Stereo, seat->azimuth, seat->spread, &p3);
