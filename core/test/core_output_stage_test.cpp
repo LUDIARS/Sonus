@@ -556,49 +556,159 @@ namespace {
 class TagCounter final : public snd::IAllocator {
  public:
   void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag tag) override {
-    ++calls;
-    bytesByTag[static_cast<int>(tag)] += bytes;
-    sizes.push_back(Entry{bytes, tag});
-    return snd::base::DefaultAllocator().Allocate(bytes, align, tag);
+    void* p = snd::base::DefaultAllocator().Allocate(bytes, align, tag);
+    log.push_back(Entry{p, bytes, tag});
+    return p;
   }
   void Free(void* p, snd::MemTag tag) override { snd::base::DefaultAllocator().Free(p, tag); }
   struct Entry {
+    void* p;
     std::size_t bytes;
     snd::MemTag tag;
   };
-  std::uint64_t calls = 0;
-  std::map<int, std::uint64_t> bytesByTag;
-  std::vector<Entry> sizes;
+  std::vector<Entry> log;  // every allocator call, in order
 };
 }  // namespace
 
+// Review test 12: the allocator calls and bytes this package adds at create, measured in the
+// allocator's own log: the profile ramps and the output stage are two consecutive calls (nothing else
+// of the package is allocated), for 2 and 8 channels, modes OFF / AUTO, and max_snapshots 1 (core
+// refuses 0 in InitTables, before any code of this package runs: checked below).
 SND_TEST(CoreOutputStage, AllocationNote) {
-  for (std::uint32_t channels : {2u, 8u}) {
-    for (std::uint32_t mode : {SND_OUTPUT_PROFILE_OFF, SND_OUTPUT_PROFILE_AUTO}) {
-      snd_config c = Config(mode);
-      c.output_channels = channels;
-      c.max_voice_channels = channels;
-      TagCounter counter;
-      Harness h(c, {}, nullptr, 0, &counter);
-      SND_REQUIRE_EQ(h.created, SND_OK);
-      const snd::core::System::Impl& im = *h.sys->impl();
-      const std::size_t stage = im.outStage.memoryBytes;
-      const std::size_t ramps = std::size_t{im.cfg.snapCap} * sizeof(snd::TimedRamp);
-      // Exactly one DspPool allocation of the stage's size and one Tables allocation of the ramps
-      // (searched in the log; the other allocations of create are not ours).
-      std::uint32_t seenStage = 0, seenRamps = 0;
-      for (const TagCounter::Entry& e : counter.sizes) {
-        seenStage += e.bytes == stage && e.tag == snd::MemTag::DspPool ? 1u : 0u;
-        seenRamps += e.bytes == ramps && e.tag == snd::MemTag::Tables ? 1u : 0u;
-      }
-      SND_CHECK(seenStage >= 1u);
-      SND_CHECK(seenRamps >= 1u);
-      SND_CHECK(stage > 0u);
-      snd::test::Note("48 kHz / 256 frames, %u channels, mode %u: output stage %zu bytes (DspPool, 1 call), "
-                      "profile snapshot ramps %zu bytes (Tables, 1 call, %u snapshots); create total %llu calls",
-                      channels, mode, stage, ramps, im.cfg.snapCap, static_cast<unsigned long long>(counter.calls));
+  struct Case {
+    std::uint32_t channels, mode, snapshots;
+  };
+  const Case cases[] = {{2u, SND_OUTPUT_PROFILE_OFF, 64u}, {2u, SND_OUTPUT_PROFILE_AUTO, 64u},
+                        {8u, SND_OUTPUT_PROFILE_OFF, 64u}, {8u, SND_OUTPUT_PROFILE_AUTO, 64u},
+                        {2u, SND_OUTPUT_PROFILE_AUTO, 1u}};
+  {
+    snd::core::CoreLimits none;
+    none.maxSnapshots = 0u;
+    Harness h(Config(), none);
+    SND_CHECK_EQ(h.created, SND_ERR_OUT_OF_BUDGET);  // the snapshot table needs a capacity (create.cpp)
+  }
+  for (const Case& k : cases) {
+    snd_config c = Config(k.mode);
+    c.output_channels = k.channels;
+    c.max_voice_channels = k.channels;
+    snd::core::CoreLimits limits;
+    limits.maxSnapshots = k.snapshots;
+    TagCounter counter;
+    Harness h(c, limits, nullptr, 0, &counter);
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    const snd::core::System::Impl& im = *h.sys->impl();
+    std::size_t ramps = counter.log.size(), stage = counter.log.size();
+    for (std::size_t i = 0; i < counter.log.size(); ++i) {
+      if (counter.log[i].p == im.prof.snapWeight) ramps = i;
+      if (counter.log[i].p == im.outStage.memory) stage = i;
+    }
+    SND_REQUIRE(ramps < counter.log.size() && stage < counter.log.size());
+    SND_CHECK_EQ(stage, ramps + 1u);  // two consecutive calls: the package's whole delta
+    const TagCounter::Entry& er = counter.log[ramps];
+    const TagCounter::Entry& es = counter.log[stage];
+    SND_CHECK(er.tag == snd::MemTag::Tables);
+    SND_CHECK(es.tag == snd::MemTag::DspPool);
+    SND_CHECK_EQ(er.bytes, std::size_t{k.snapshots} * sizeof(snd::TimedRamp));
+    SND_CHECK_EQ(es.bytes, im.outStage.memoryBytes);
+    SND_CHECK(es.bytes > 0u);
+    snd::test::Note("48 kHz / 256 frames, %u ch, mode %u, max_snapshots %u: +2 allocator calls, +%zu bytes "
+                    "(ramps %zu Tables + output stage %zu DspPool); create total %zu calls",
+                    k.channels, k.mode, k.snapshots, er.bytes + es.bytes, er.bytes, es.bytes, counter.log.size());
+    // One snapshot slot: renders and switches.
+    if (k.snapshots == 1u) {
+      SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+      h.Steps(4);
+      snd_output_profile_state st{};
+      SND_REQUIRE_EQ(h.sys->GetOutputProfileState(&st), SND_OK);
+      SND_CHECK_EQ(st.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
     }
   }
+}
+
+// Review test 7a: an authored stage amount of 0.5: out = dry + 0.5 (wet - dry) per sample, against
+// the OFF render (dry) and the amount-1 render (wet), the stage state reset at the same block in both.
+SND_TEST(CoreOutputStage, AuthoredAmountMixes) {
+  const std::vector<float> src = Noise(48000, 1, 41u, 0.3f);
+  auto run = [&](float amount, bool on) {
+    snd_config cfg = Config();
+    cfg.output_profile_transition_ms = 0.0f;  // 240 frames
+    Harness h(cfg);
+    SND_CHECK_EQ(h.created, SND_OK);
+    pf::Candidate row;
+    row.id = 0xC7u;
+    row.kindMask = 1u << SND_DEVICE_KIND_SPEAKERS;
+    row.fields.spatial = SND_SPATIAL_MODE_PAN;
+    row.fields.latency = SND_LATENCY_POLICY_DEVICE;
+    row.fields.stage = SND_OUTPUT_STAGE_COMPACT_SPEAKER;
+    row.fields.stageAmount = amount;
+    h.sys->SetOutputProfileRowsForTesting(&row, 1u);
+    SND_CHECK_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(src, 2), 48000).Build(HashId("b")))),
+                 SND_BANK_STATE_LOADED);
+    SND_CHECK(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    h.Clear();
+    for (std::uint32_t k = 0; k < 40; ++k) {
+      if (k == 4 && on) SND_CHECK_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+      h.Step();
+    }
+    snd_output_profile_state st{};
+    h.sys->GetOutputProfileState(&st);
+    if (on) SND_CHECK_EQ(st.stage_amount, amount);
+    h.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+    return h.all;
+  };
+  const std::vector<float> dry = run(1.0f, false), wet = run(1.0f, true), half = run(0.5f, true);
+  SND_REQUIRE(dry.size() == wet.size() && wet.size() == half.size());
+  double worst = 0.0;
+  for (std::size_t i = (4u * kN + 240u) * 2u; i < half.size(); ++i) {
+    const double model = double(dry[i]) + 0.5 * (double(wet[i]) - double(dry[i]));
+    worst = std::max(worst, std::fabs(double(half[i]) - model));
+  }
+  snd::test::Note("amount 0.5: max |out - (dry + 0.5 (wet - dry))| = %.2e", worst);
+  SND_CHECK(worst < 1e-6);
+  double spread = 0.0;
+  for (std::size_t i = (4u * kN + 240u) * 2u; i < half.size(); ++i) spread = std::max(spread, std::fabs(double(wet[i]) - double(dry[i])));
+  SND_CHECK(spread > 0.01);  // the stage does change the signal (the check above is not trivial)
+}
+
+// Review test 7b: at amount 0 the stage touches no buffer: the wet buffer keeps a guard pattern, the
+// output keeps its bits, and the processed-range counter does not move (AUTO, unknown device; and
+// after a ramp out).
+SND_TEST(CoreOutputStage, OffTouchesNothing) {
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  snd::core::System::Impl& im = *h.sys->impl();
+  snd::core::OutputStagePriv& st = im.outStage;
+  h.Steps(10);
+  SND_CHECK_EQ(st.processedRanges, 0u);
+  const std::size_t wetFloats = std::size_t{st.channels} * st.frames;
+  const std::uint32_t guard = 0x7FC0DEADu;  // a NaN payload no computation produces
+  for (std::size_t i = 0; i < wetFloats; ++i) std::memcpy(&st.wet[i], &guard, sizeof(guard));
+  std::vector<std::uint32_t> before(wetFloats);
+  for (std::size_t i = 0; i < wetFloats; ++i) {
+    im.rd.outBuf[i] = static_cast<float>(i) * 1e-3f;
+    std::memcpy(&before[i], &im.rd.outBuf[i], sizeof(float));
+  }
+  snd::core::OutputStageProcess(im);
+  bool wetKept = true, outKept = true;
+  for (std::size_t i = 0; i < wetFloats; ++i) {
+    std::uint32_t w = 0, o = 0;
+    std::memcpy(&w, &st.wet[i], sizeof(w));
+    std::memcpy(&o, &im.rd.outBuf[i], sizeof(o));
+    wetKept &= w == guard;
+    outKept &= o == before[i];
+  }
+  SND_CHECK(wetKept);
+  SND_CHECK(outKept);
+  SND_CHECK_EQ(st.processedRanges, 0u);
+  // On, then off again: the counter stops once the amount is 0.
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+  h.Steps(80);
+  SND_CHECK(st.processedRanges > 0u);
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  h.Steps(80);  // 250 ms = 47 blocks: off
+  const std::uint64_t after = st.processedRanges;
+  h.Steps(40);
+  SND_CHECK_EQ(st.processedRanges, after);
 }
 
 SND_TEST(CoreOutputStage, CostNote) {
