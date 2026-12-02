@@ -1922,6 +1922,34 @@
         "ios",
         "android"
       ]
+    },
+    {
+      "file": "api/compose/compose.cpp",
+      "standard": "c++20",
+      "includes": [
+        "api/compose",
+        "contract/public/include",
+        "api/include",
+        "contract/internal/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []
