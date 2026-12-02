@@ -30,4 +30,5 @@ snd_add_module(core
     src/voice_fx.cpp
     src/analysis.cpp
     src/binaural_host.cpp
-    src/output_chain.cpp)
+    src/output_chain.cpp
+    src/output_profile_select.cpp)
