@@ -144,7 +144,8 @@ SND_API snd_result SND_CALL snd_get_output_device_info(const snd_system* sys, sn
  * update after installation; independent of snd_callbacks; runs after the automatic profile input of that
  * update was recorded and after that update's on_error device notices. NULL clears. */
 SND_API snd_result SND_CALL snd_set_device_callback(snd_system* sys, snd_device_changed_fn fn, void* user);
-/* Any thread, never from inside the device callback. Takes no OS lock, allocates nothing and never waits for the
+/* Any thread except the audio thread and an output device's render callback (reporters may spin, see below);
+ * calling it from inside snd_device_changed_fn is allowed. Takes no OS lock, allocates nothing and never waits for the
  * owner thread (nor the owner for a reporter); two threads reporting at the same instant spin against each other
  * for one 160-byte copy, so report from one thread where possible. Replaces the previous report; applies at the
  * next snd_update(). UNSUPPORTED: Sonus's own OS backend is the device. INVALID_ARGUMENT: NULL, struct_size <
