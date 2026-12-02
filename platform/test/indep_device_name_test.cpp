@@ -239,7 +239,11 @@ bool CheckOne(const char* in, std::size_t inBytes, Failures* fails, const char* 
 struct Exact {
   char* p;
   explicit Exact(const std::string& bytes) : p(static_cast<char*>(std::malloc(bytes.empty() ? 1 : bytes.size()))) {
-    if (!bytes.empty()) std::memcpy(p, bytes.data(), bytes.size());
+    if (bytes.empty()) {
+      p[0] = '\0';  // never read (inBytes 0); initialised for the static analyzer
+    } else {
+      std::memcpy(p, bytes.data(), bytes.size());
+    }
   }
   ~Exact() { std::free(p); }
   Exact(const Exact&) = delete;
