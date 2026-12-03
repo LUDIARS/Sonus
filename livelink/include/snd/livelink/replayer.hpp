@@ -38,6 +38,18 @@
 // the recorded run rendered only when the replaying System starts from the same core
 // state. Info().origin and warnings say so.
 //
+// Output profiles (1.2, seam S13, D-239): the selection depends on four create-time config values
+// (output_profile_mode, max_binaural_voices, binaural_quality, output_profile_transition_ms) and on
+// inputs set before the recording; a 1.2 recording carries them in its RecordOutput (Info().output).
+// The replaying System must be created with the recorded four values (ApplyRecordedOutputConfig);
+// otherwise Info().conditions has kReplayOutputConfig and ReproducesRecordedRun() is false. When the
+// recorded inputs are not what a fresh System has (a mid-run recording after a device report, a mode
+// or manual choice, a latency offset, or a device override at the start), the lead block applies
+// them as three ApplySnapshot commands (variant 3 with kOutputModeFlagSnap, variant 2, variant 4)
+// ahead of the start overrides, and leadBlocks becomes at least 1 + ceil(shortFadeFrames /
+// block_size) so the snapped switch has ended before the first recorded block. What sounded before
+// a mid-run recording is not restored (C-04): only the profile inputs are.
+//
 // LOD and stalls (2.5 conditions): the replay does not reproduce recorded LOD changes or
 // stalls (core has no way to force them, request C-05); it reports them
 // (Info().conditions: kReplayLodRecorded / kReplayStallRecorded) and counts LOD changes
@@ -113,6 +125,10 @@ enum ReplayCondition : std::uint32_t {
   kReplayLodInReplay = 1u << 8,      // the replaying System changed its LOD (enable LOD off)
   kReplayStallInReplay = 1u << 9,    // the replaying System stalled
   kReplayStartStateFailed = 1u << 10,  // a RecordCell could not be written in the replay
+  // 1.2: the recording has an Output record and the replaying config differs from it in one of
+  // the four create-time values (use ApplyRecordedOutputConfig). Two replays still agree bit for
+  // bit; the recorded run is not reproduced.
+  kReplayOutputConfig = 1u << 11,
 };
 // Conditions under which 2.5 promises no bit identity (and, for the first ones, no
 // identical decisions either).
@@ -120,7 +136,14 @@ inline constexpr std::uint32_t kReplayBreaksBitExact = kReplayLodRecorded | kRep
                                                        kReplayStructEdits | kReplayBankChanges | kReplayLodInReplay |
                                                        kReplayStallInReplay | kReplayStartStateFailed;
 // D-175: conditions under which a replay does not reproduce the recorded run.
-inline constexpr std::uint32_t kReplayBreaksRecordedRun = kReplayBreaksBitExact | kReplayStateLost | kReplayNoBegin;
+inline constexpr std::uint32_t kReplayBreaksRecordedRun =
+    kReplayBreaksBitExact | kReplayStateLost | kReplayNoBegin | kReplayOutputConfig;
+
+// 1.2 (S13): the replaying System's config for a recording. `recorded` non-null (Info().output
+// when Info().haveOutput): copies its four create-time values into *cfg. Null (a recording made
+// before 1.3, when no profile behaviour existed): output_profile_mode = OFF, max_binaural_voices = 0.
+// The other fields of *cfg are left as they are.
+void ApplyRecordedOutputConfig(const RecordOutput* recorded, snd_config* cfg) noexcept;
 
 // 1.1: one entry of the decision log (block = replay-relative block number).
 struct ReplayDecision {
@@ -159,7 +182,8 @@ struct ReplayInfo {
   std::uint32_t startCells = 0;       // RecordCell records
   std::uint32_t startOverrides = 0;   // RecordOverride records
   // Blocks before the first recorded one that apply the starting state (1 when there is a
-  // starting state to apply, else 0). The recorded block firstBlock is rendered leadBlocks
+  // starting state to apply, else 0; 1.2: at least 1 + ceil(shortFadeFrames / block_size) when
+  // non-default output-profile inputs are applied). The recorded block firstBlock is rendered leadBlocks
   // blocks after Start: start lead blocks early to keep the block numbering (the value
   // changes of the state ramp in during the lead block, like they did before the recording).
   std::uint32_t leadBlocks = 0;
@@ -175,6 +199,9 @@ struct ReplayInfo {
   std::uint32_t decisions = 0;        // decision log entries
   std::uint32_t decisionsLost = 0;    // beyond maxDecisions
   std::uint32_t conditions = 0;       // ReplayCondition bits
+  // 1.2
+  bool haveOutput = false;            // the recording has a RecordOutput
+  RecordOutput output{};              // its content (valid when haveOutput)
 };
 
 class Replayer {

@@ -12,9 +12,9 @@
 
 | # | 性質 | 根拠 | 確かめ方 |
 | --- | --- | --- | --- |
-| A1 | `kProtocolMajor == 1`、`kProtocolMinor == 1`。`MinorOf` は 1.1 の 9 種別で 1、1.0 の全種別で 0 | H、P §8.1 | 全種別を列挙して比べる |
+| A1 | `kProtocolMajor == 1`、`kProtocolMinor == 2`（1.2 で 1 から 2 に上がった。WP-10）。`MinorOf` は 1.1 の 9 種別で 1、1.0 の全種別で 0 | H、P §8.1 | 全種別を列挙して比べる |
 | A2 | `ProfilerMaskOf(0) == 0x7F`、`ProfilerMaskOf(1) == 0x1FF`、`ProfilerMaskOf(2) == 0x1FF`（後の minor でも 1.1 のビットまで） | H | 定数比較 |
-| A3 | `FixedPayloadBytes` は 1.1 の種別で構造体の大きさ（QueryBanks 0、BankList / StreamList は ListHeader 8）。`IsKnown` は 0x0019〜0x001C、0x0108〜0x010C で true、0x001D・0x010D・0xFFFF で false | H | 定数比較 |
+| A3 | `FixedPayloadBytes` は 1.1 の種別で構造体の大きさ（QueryBanks 0、BankList / StreamList は ListHeader 8）。`IsKnown` は 0x0019〜0x001C、0x0108〜0x010C で true、0x001F・0x010E・0xFFFF で false（1.2 で 0x001D・0x010D が使われたので、未知の種別の例をその次の 0x001F・0x010E に移した。性質は同じ） | H | 定数比較 |
 | A4 | `CheckSetProfilerMask(m)` は 1.0 の規則（bit7/8 は INVALID）、`CheckSetProfilerMask(m, 1)` は bit0〜8 を受け bit9 以上を INVALID | W、P §3 | 端のビット |
 | A5 | `CheckStructArgs`: op ごとの引数の数（AddBus 2〜3、RemoveBus 0、AddEffect 2〜34、RemoveEffect 1、AddSend 2〜3）、ID 0 は INVALID、チャンネル 1..8、f32 は有限で上位 32 ビットが 0、RemoveEffect の番号 < 65536、未知の op は INVALID | W、P §8.4 | 境界の内外（0、1、8、9、65535、65536、NaN、Inf、上位ビット） |
 | A6 | `StructCostOf`: AddBus = {1,0,64+8n}、AddEffect = {0,1,64+8n}、AddSend = {0,0,64+8n}、Remove* = {0,0,0} | SE、P §8.4 | n = 0..34 |
@@ -113,7 +113,7 @@
 
 | # | 性質 | 根拠 | 確かめ方 |
 | --- | --- | --- | --- |
-| I1 | 並び: 最初は Lod、次に開始時の BankMap、次に Begin、続けて Cell / Override、その後に Arena | P §7 | RecordReader で並びを検査 |
+| I1 | 並び: 最初は Lod、次に開始時の BankMap、次に Begin、（1.2 から）Output、続けて Cell / Override、その後に Arena | P §7 | RecordReader で並びを検査 |
 | I2 | 作成時から（コマンドの適用前に開始）→ origin FromCreation。途中から（何か適用後）→ MidRun、Cell の数 = 上書きされたセルの数、Override の数 = 生きているオーバーライドの数 | P §7 | |
 | I3 | 同じ記録を 2 回再生: 決定のログが全く同じ、`OutputDigest` が同じ、`BitExactExpected()` true | D 2.5、RP | |
 | I4 | 記録した実行と再生の一致: 作成時からの記録で、記録中に描いたブロックの出力のハッシュ = 再生の出力のハッシュ | RP 冒頭「the replay renders what the recorded run rendered」 | |
@@ -130,7 +130,7 @@
 | --- | --- | --- | --- |
 | J1 | 短いペイロード（固定部より短い）は 0 埋めで読む: 1.1 の要求の短い形でも落ちない | P §3 | |
 | J2 | 長いペイロード（末尾に追加）: 固定部の後ろの余りは無視。ReloadBank のパスは「最後の pathBytes バイト」 | P §3、W | |
-| J3 | 未知の種別（0x001D、0x7FFF）に bit0 があっても答えない、接続は続く | P §3 | |
+| J3 | 未知の種別（0x001F、0x7FFF。1.2 で 0x001D が使われたので 0x001F に移した）に bit0 があっても答えない、接続は続く | P §3 | |
 | J4 | 長さの嘘: StructEdit の argCount = 0xFFFFFFFF（× 8 の桁あふれ）、ReloadBank の pathBytes > 残り、BankList の count × elemBytes の桁あふれ → 落ちない、適用しない | P §2 | ASan/UBSan |
 | J5 | RecordReader: 1.1 のレコードの途中切れ、LiveData の bytes の嘘、Begin の origin が範囲外 → エラー、落ちない | RF | |
 | J6 | 乱数のファズ: 新しい要求と返事のフレームを壊してサーバ・クライアントに送り続けても落ちない | 14 章 | |
