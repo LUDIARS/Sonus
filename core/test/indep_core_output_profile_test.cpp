@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -192,6 +193,12 @@ bool SameDevice(const P::DeviceInput& a, const P::DeviceInput& b) {
 bool SameResolved(const P::Resolved& a, const P::Resolved& b) {
   return a.source == b.source && a.profile == b.profile && SameDevice(a.used, b.used) && SameFields(a.fields, b.fields) &&
          a.spatialEffective == b.spatialEffective && a.flags == b.flags;
+}
+// STATUS 5 / types.h change_count: what is applied = bank or not, bank id, resolved fields, effective spatial mode.
+// Two results with the same applied profile are not a switch (at most a restatement).
+bool SameApplied(const P::Resolved& a, const P::Resolved& b) {
+  return (a.source == SND_OUTPUT_PROFILE_SOURCE_BANK) == (b.source == SND_OUTPUT_PROFILE_SOURCE_BANK) &&
+         a.profile == b.profile && SameFields(a.fields, b.fields) && a.spatialEffective == b.spatialEffective;
 }
 
 void Describe(const char* what, const P::Resolved& x) {
@@ -533,6 +540,7 @@ struct Capture {
   bool fallbackSeen = false;
   const Capture* replayFrom = nullptr;
   std::uint32_t replayNext = 0;
+  snd::BlockIndex lastBlock = 0;  // the block index of the latest replay call (systems with a replay hook)
   // One hand-built arena served once at the next block start (raw commands the recorders refuse to write).
   alignas(8) std::uint8_t inject[256];
   std::uint32_t injectBytes = 0;
@@ -630,6 +638,7 @@ struct Rig {
     d.liveTap = MakeTap(cap.get());
     if (withReplay) d.liveTap.replay = [](void* u, snd::BlockIndex block, snd::core::LiveArenaView* next) noexcept {
       Capture* c = static_cast<Capture*>(u);
+      c->lastBlock = block;
       if (c->injectBytes != 0u) {
         if (c->injectServed) {
           c->injectBytes = 0;
@@ -949,6 +958,10 @@ SND_TEST(IndepOutputProfile, BuiltinTableThroughCore) {
     P::Request q0;  // HANDOFF 07-4: the applied profile at create (no device known) is the oracle's for {0,0,0,0}
     q0.mode = SND_OUTPUT_PROFILE_AUTO;
     P::Resolved prevW = OResolve(q0, P::DeviceInput{}, nullptr, 0, P::Caps{sy.ch, sy.path});
+    std::uint32_t predicted = 0;  // switches the oracle predicts since create
+    std::uint32_t prevEvents = r.Events();
+    float prevT = r.S().transition_seconds;
+    const float configT = c.output_profile_transition_ms / 1000.0f;
     for (std::uint32_t kind = 0; kind <= SND_DEVICE_KIND_VIRTUAL; ++kind) {
       for (std::uint32_t layout = 0; layout <= SND_SPEAKER_LAYOUT_OTHER; ++layout) {
         for (std::uint32_t chn : {1u, 2u, 6u}) {
@@ -969,6 +982,20 @@ SND_TEST(IndepOutputProfile, BuiltinTableThroughCore) {
                                w.profile != prevW.profile || !SameFields(w.fields, prevW.fields) ||
                                w.spatialEffective != prevW.spatialEffective;
           SND_CHECK_EQ(s.change_count, prevCount + (applied ? 1u : 0u));
+          predicted += applied ? 1u : 0u;
+          SND_CHECK_EQ(s.change_count, predicted);
+          // Switch: TRANSITIONING set (T = config 250 ms spans many blocks) and transition_seconds = the built-in T
+          // (the config value); otherwise transition_seconds is still that of the last switch.
+          if (applied) {
+            SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
+            SND_CHECK(std::fabs(s.transition_seconds - configT) <= 1e-6f);
+          } else {
+            SND_CHECK_EQ(s.transition_seconds, prevT);
+          }
+          prevT = s.transition_seconds;
+          // Every input differs from the previous one in the used device: exactly one event per input.
+          SND_CHECK_EQ(r.Events(), prevEvents + 1u);
+          prevEvents = r.Events();
           prevCount = s.change_count;
           prevW = w;
         }
@@ -1010,9 +1037,14 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutral) {
   r.Step();
   SND_CHECK_EQ(r.S().spatial_effective, SND_SPATIAL_MODE_BINAURAL);
   SND_CHECK_EQ(r.sys->GetBinauralInfo().requested, 1u);
+  const std::uint32_t countBinaural = r.S().change_count;
+  SND_CHECK_EQ(countBinaural, 1u);  // create (neutral) -> built-in binaural: one switch
   SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
   r.Step();
   snd_output_profile_state s = r.S();
+  // Binaural -> neutral changes what is applied: one more switch, and its transition starts.
+  SND_CHECK_EQ(s.change_count, countBinaural + 1u);
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_OFF);
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
   SND_CHECK_EQ(s.spatial_requested, SND_SPATIAL_MODE_PAN);
@@ -1022,8 +1054,16 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutral) {
   SND_CHECK_EQ(s.snapshot, 0u);
   SND_CHECK_EQ(r.sys->GetBinauralInfo().requested, 0u);
   const std::uint32_t count = s.change_count;
-  // The OFF switch's own TRANSITIONING (if still running) is kept; the report must not start one.
-  const std::uint32_t transitioning = s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING;
+  // Let the OFF switch's own transition end (bounded; it lasts the config T = 250 ms, about 47 blocks), so that a
+  // TRANSITIONING after the report can only come from the report.
+  for (std::uint32_t k = 0; k < 400u && (r.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u; ++k) r.Step();
+  if ((r.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) {
+    SND_CHECK_MSG(false, "the OFF switch's transition did not end within 400 blocks");
+    return;
+  }
+  SND_CHECK_EQ(r.S().change_count, count);
+  const std::uint32_t events = r.Events();
+  const float lastT = r.S().transition_seconds;
   SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_SURROUND_5, 6), SND_OK);
   r.Step();
   s = r.S();
@@ -1032,7 +1072,14 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutral) {
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
   SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE, SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE);
   SND_CHECK_EQ(s.change_count, count);  // HANDOFF 07-4: a report in OFF changes the device fields only
-  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, transitioning);
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+  SND_CHECK_EQ(s.transition_seconds, lastT);
+  SND_CHECK_EQ(r.Events(), events + 1u);  // a restatement: the device fields changed, one event
+  for (std::uint32_t k = 0; k < 3; ++k) {  // and nothing starts later either
+    r.Step();
+    SND_CHECK_EQ(r.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+    SND_CHECK_EQ(r.S().change_count, count);
+  }
   // Rows never apply in OFF (without a live override).
   const P::Candidate rows[] = {Row(7, 0xFFFFFFFFu, 0, SND_SPATIAL_MODE_BINAURAL, SND_LATENCY_POLICY_OFFSET_ONLY,
                                    SND_OUTPUT_STAGE_TELEVISION, 0.5f)};
@@ -1428,6 +1475,9 @@ SND_TEST(IndepOutputProfile, LatencyPolicyMovesBeatTimingOnly) {
 
 // Attack surface / D-231: four reader threads while the policy and offset switch every block; every struct read
 // satisfies the timing equation and carries one of the two legal (policy, offset) pairs, never a mixture.
+// The writer waits after every block until each reader has completed a read that it started after that block was
+// published (bounded number of yields, named failure), so every reader reads at least once per switch and both
+// pairs are seen.
 SND_TEST(IndepOutputProfile, StateIsConsistentUnderConcurrentReads) {
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
@@ -1439,16 +1489,27 @@ SND_TEST(IndepOutputProfile, StateIsConsistentUnderConcurrentReads) {
   SND_CHECK_EQ(r.sys->SetOutputLatencyOffset(0.5), SND_OK);
   SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_SPEAKERS, 0, 2, 2), SND_OK);
   r.Step();
+  constexpr std::uint32_t kReaders = 4;
+  constexpr std::uint32_t kBlocks = 400;
+  constexpr std::uint64_t kMaxYieldsPerBlock = 20000000;  // a stuck reader fails by name, it does not hang
   std::atomic<bool> stop{false};
-  std::atomic<std::uint32_t> badEq{0}, badPair{0}, badCall{0}, reads{0};
-  auto reader = [&] {
+  std::atomic<std::uint64_t> published{0};  // blocks published so far (written by the writer after each Step)
+  std::atomic<std::uint32_t> badEq{0}, badPair{0}, badCall{0}, readsA{0}, readsB{0};
+  // seen[i]: the value of `published` that reader i read before its latest completed read started.
+  std::atomic<std::uint64_t> seen[kReaders];
+  std::atomic<std::uint64_t> reads[kReaders];
+  for (std::uint32_t i = 0; i < kReaders; ++i) {
+    seen[i].store(0);
+    reads[i].store(0);
+  }
+  auto reader = [&](std::uint32_t id) {
     while (!stop.load(std::memory_order_acquire)) {
+      const std::uint64_t at = published.load(std::memory_order_acquire);
       snd_output_profile_state s;
       if (r.sys->GetOutputProfileState(&s) != SND_OK) {
         badCall.fetch_add(1);
         continue;
       }
-      reads.fetch_add(1, std::memory_order_relaxed);
       const double t = (s.latency_policy != SND_LATENCY_POLICY_OFFSET_ONLY ? s.device_latency_seconds : 0.0) +
                        s.latency_offset_seconds;
       if (!(t == s.timing_latency_seconds)) badEq.fetch_add(1);
@@ -1457,20 +1518,51 @@ SND_TEST(IndepOutputProfile, StateIsConsistentUnderConcurrentReads) {
       const bool b = s.latency_policy == SND_LATENCY_POLICY_OFFSET_ONLY && s.latency_offset_seconds == 0.375 &&
                      s.profile == 2u && s.device_kind == SND_DEVICE_KIND_LINE_OUT;
       if (!a && !b) badPair.fetch_add(1);
+      if (a) readsA.fetch_add(1, std::memory_order_relaxed);
+      if (b) readsB.fetch_add(1, std::memory_order_relaxed);
+      reads[id].fetch_add(1, std::memory_order_relaxed);
+      seen[id].store(at, std::memory_order_release);
     }
   };
-  std::thread th[4] = {std::thread(reader), std::thread(reader), std::thread(reader), std::thread(reader)};
-  for (std::uint32_t i = 0; i < 400; ++i) {
+  std::thread th[kReaders] = {std::thread(reader, 0u), std::thread(reader, 1u), std::thread(reader, 2u),
+                              std::thread(reader, 3u)};
+  std::uint32_t stuck = 0;
+  for (std::uint32_t i = 0; i < kBlocks && stuck == 0u; ++i) {
     SND_CHECK_EQ(r.Dev(i % 2 == 0 ? SND_DEVICE_KIND_LINE_OUT : SND_DEVICE_KIND_SPEAKERS, 0, 2, 2), SND_OK);
     r.sys->SetOutputLatency(i % 3 == 0 ? 0.01 : 0.03);  // the device value moves too (sampled at read)
     r.Step();
+    const std::uint64_t now = published.fetch_add(1, std::memory_order_acq_rel) + 1u;
+    for (std::uint32_t k = 0; k < kReaders; ++k) {
+      std::uint64_t y = 0;
+      while (seen[k].load(std::memory_order_acquire) < now && y < kMaxYieldsPerBlock) {
+        std::this_thread::yield();
+        ++y;
+      }
+      if (seen[k].load(std::memory_order_acquire) < now) {
+        SND_CHECK_MSG(false, "reader %u completed no read after block %u within %llu yields", k, i,
+                      static_cast<unsigned long long>(kMaxYieldsPerBlock));
+        ++stuck;
+      }
+    }
   }
   stop.store(true, std::memory_order_release);
   for (std::thread& t : th) t.join();
+  SND_CHECK_EQ(stuck, 0u);
   SND_CHECK_EQ(badCall.load(), 0u);
   SND_CHECK_EQ(badEq.load(), 0u);
   SND_CHECK_EQ(badPair.load(), 0u);
-  SND_CHECK(reads.load() > 0u);
+  std::uint64_t total = 0;
+  for (std::uint32_t k = 0; k < kReaders; ++k) {
+    // At least one completed read per block per reader.
+    SND_CHECK_MSG(reads[k].load() >= kBlocks, "reader %u made %llu reads over %u blocks", k,
+                  static_cast<unsigned long long>(reads[k].load()), kBlocks);
+    total += reads[k].load();
+  }
+  // Both legal pairs were read (the switches were observed, not only one side of them).
+  SND_CHECK(readsA.load() > 0u);
+  SND_CHECK(readsB.load() > 0u);
+  snd::test::Note("concurrent reads: %llu total (%u pair A, %u pair B)", static_cast<unsigned long long>(total),
+                  readsA.load(), readsB.load());
   SND_CHECK_EQ(r.S().change_count, 401u);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
 }
@@ -2061,14 +2153,20 @@ SND_TEST(IndepOutputProfile, FreezeChangesNoSampleAndSurvivesDeviceChanges) {
   struct Start {
     const char* what;
     std::uint32_t mode, kind, transport;
+    std::uint32_t stage;  // the stage the state shows before the freeze (rows 51 / 52, built-in table, OFF)
   };
   const Start starts[] = {
-      {"bank row 51 (speakers)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_SPEAKERS, 3},
-      {"bank row 52 (binaural line out)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_LINE_OUT, 2},
-      {"built-in headphones (binaural)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_HEADPHONES, 2},
-      {"unknown device", SND_OUTPUT_PROFILE_AUTO, 0, 0},
-      {"mode OFF with headphones", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_HEADPHONES, 2},
-      {"mode OFF with a built-in speaker", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_BUILTIN_SPEAKER, 1},
+      {"bank row 51 (speakers)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_SPEAKERS, 3, SND_OUTPUT_STAGE_TELEVISION},
+      {"bank row 52 (binaural line out)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_LINE_OUT, 2,
+       SND_OUTPUT_STAGE_COMPACT_SPEAKER},
+      {"built-in speaker (COMPACT stage)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_BUILTIN_SPEAKER, 1,
+       SND_OUTPUT_STAGE_COMPACT_SPEAKER},
+      {"built-in TV", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_HDMI, 6, SND_OUTPUT_STAGE_TELEVISION},
+      {"built-in headphones (binaural)", SND_OUTPUT_PROFILE_AUTO, SND_DEVICE_KIND_HEADPHONES, 2, SND_OUTPUT_STAGE_OFF},
+      {"unknown device", SND_OUTPUT_PROFILE_AUTO, 0, 0, SND_OUTPUT_STAGE_OFF},
+      {"mode OFF with headphones", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_HEADPHONES, 2, SND_OUTPUT_STAGE_OFF},
+      {"mode OFF with a built-in speaker", SND_OUTPUT_PROFILE_OFF, SND_DEVICE_KIND_BUILTIN_SPEAKER, 1,
+       SND_OUTPUT_STAGE_OFF},
   };
   for (const Start& st : starts) {
     Scene a, b;  // b gets the freeze, a does not
@@ -2080,11 +2178,32 @@ SND_TEST(IndepOutputProfile, FreezeChangesNoSampleAndSurvivesDeviceChanges) {
       s->r.all.clear();
     }
     const snd_output_profile_state before = b.r.S();
+    SND_CHECK_MSG(before.stage == st.stage, "%s: stage %u before the freeze, want %u", st.what, before.stage, st.stage);
+    SND_CHECK_EQ(before.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+    const std::uint32_t eventsBefore = b.r.Events();
     SND_CHECK_EQ(b.r.sys->SelectOutputProfile(0, 0), SND_OK);
     a.r.Steps(60);
-    b.r.Steps(60);
+    for (std::uint32_t k = 0; k < 60; ++k) {
+      b.r.Step();
+      // STATUS 5 (the three classes): a freeze is never a switch. No transition, no count, whatever it restates.
+      const snd_output_profile_state s = b.r.S();
+      if ((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u || s.change_count != before.change_count) {
+        SND_CHECK_MSG(false, "%s: block %u after the freeze: flags 0x%x, change_count %u (was %u)", st.what, k, s.flags,
+                      s.change_count, before.change_count);
+      }
+    }
     if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "%s: the freeze changed the output", st.what);
     const snd_output_profile_state frozen = b.r.S();
+    // The freeze changes the published state (mode AUTO / OFF -> MANUAL): exactly one event (a restatement).
+    SND_CHECK_MSG(b.r.Events() == eventsBefore + 1u, "%s: %u events for the freeze, want 1", st.what,
+                  b.r.Events() - eventsBefore);
+    SND_CHECK_EQ(frozen.transition_seconds, before.transition_seconds);
+    // Freezing again while the same choice is held: nothing changes, no event.
+    SND_CHECK_EQ(b.r.sys->SelectOutputProfile(0, 0), SND_OK);
+    b.r.Steps(2);
+    if (!SameState(b.r.S(), frozen)) SND_CHECK_MSG(false, "%s: a second freeze changed the state", st.what);
+    SND_CHECK_MSG(b.r.Events() == eventsBefore + 1u, "%s: a second freeze posted %u events", st.what,
+                  b.r.Events() - eventsBefore - 1u);
     SND_CHECK_EQ(frozen.mode, SND_OUTPUT_PROFILE_MANUAL);
     SND_CHECK_EQ(frozen.stage, before.stage);
     SND_CHECK_EQ(frozen.spatial_effective, before.spatial_effective);
@@ -2209,6 +2328,23 @@ snd_output_profile_state Comparable(snd_output_profile_state s) {
   return s;
 }
 
+// The oracle's request and device for what a replay's start state carries (FINAL §1.5, commands.hpp variant 3: bits
+// 8-15 mode, 16-23 manual kind, 24-31 flags; the manual choice only with Select; Neutral only with Select).
+P::Request RequestFromStartState(const snd::core::LiveOutputInputs& in) {
+  P::Request q;
+  q.mode = (in.modeWord >> 8) & 0xFFu;
+  const std::uint32_t flags = in.modeWord >> 24;
+  if ((flags & cmd::kOutputModeFlagSelect) != 0u) {
+    q.manualKind = (in.modeWord >> 16) & 0xFFu;
+    q.manualProfile = in.manualProfile;
+    q.neutral = (flags & cmd::kOutputModeFlagNeutral) != 0u;
+  }
+  return q;
+}
+P::DeviceInput DeviceFromStartState(const snd::core::LiveOutputInputs& in) {
+  return P::DeviceInput{in.device & 0xFFu, (in.device >> 8) & 0xFFu, (in.device >> 16) & 0xFFu, in.device >> 24};
+}
+
 }  // namespace
 
 // Decision 2: modeWord carries Select whenever a manual choice exists (kind, profile or neutral), in any mode; with
@@ -2322,6 +2458,8 @@ SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
     cb.binaural_quality = in.binauralQuality;
     cb.output_profile_transition_ms = in.transitionMs;
     Scene b(cb, true);
+    const snd_output_profile_state bCreate = b.r.S();
+    const std::uint32_t bEvents0 = b.r.Events();
     FeedStartState(b.r, in);
     b.r.Step();
     snd_output_profile_state sa = Comparable(a.r.S()), sb = Comparable(b.r.S());
@@ -2330,17 +2468,32 @@ SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
                     sa.mode, sb.mode, sa.source, sb.source, sa.profile, sb.profile, sa.device_kind, sb.device_kind,
                     sa.stage, sb.stage, sa.spatial_effective, sb.spatial_effective);
     }
-    // HANDOFF 07-4: the start state is a switch (short fade) only when its applied profile differs from the neutral
-    // one create has (a non-bank source with neutral fields: stage OFF, PAN, no snapshot, DEVICE); else none (0).
-    const snd_output_profile_state sr = a.r.S();
-    const bool startSwitches =
-        !(sr.source != SND_OUTPUT_PROFILE_SOURCE_BANK && sr.stage == SND_OUTPUT_STAGE_OFF &&
-          sr.spatial_requested == SND_SPATIAL_MODE_PAN && sr.spatial_effective == SND_SPATIAL_MODE_PAN &&
-          sr.snapshot == 0u && sr.latency_policy == SND_LATENCY_POLICY_DEVICE);
-    if (startSwitches) {
-      SND_CHECK(std::fabs(b.r.S().transition_seconds - c.tuning.short_fade_ms / 1000.0f) <= 1e-6f);
-    } else {
-      SND_CHECK_EQ(b.r.S().transition_seconds, 0.0f);
+    // STATUS 5 (the three classes): the start state is a switch (short fade, one count) only when the profile it
+    // applies differs from the one b applies at create; else at most a restatement (one event when the published
+    // state changes, no count, transition_seconds unchanged). Both sides come from the oracle, fed with what b gets:
+    // the create-time config and the start-state words.
+    {
+      const P::Caps caps{b.r.Ch(), b.r.sys->GetBinauralInfo().path};
+      P::Request q0;
+      q0.mode = in.configMode;
+      const P::Resolved w0 = OResolve(q0, P::DeviceInput{}, kFreezeRows, 2, caps);
+      const P::Request q1 = RequestFromStartState(in);
+      const P::DeviceInput d1 = DeviceFromStartState(in);
+      const P::Resolved w1 = OResolve(q1, d1, kFreezeRows, 2, caps);
+      const bool startSwitches = !SameApplied(w0, w1);
+      const bool startEvent = startSwitches || q1.mode != q0.mode || !SameResolved(w0, w1);
+      const snd_output_profile_state s1 = b.r.S();
+      CheckStateAgainst(s1, w1, q1.mode, su.what);
+      SND_CHECK_MSG(s1.change_count == (startSwitches ? 1u : 0u), "%s: change_count %u after the start state, want %u",
+                    su.what, s1.change_count, startSwitches ? 1u : 0u);
+      SND_CHECK_MSG(b.r.Events() - bEvents0 == (startEvent ? 1u : 0u), "%s: %u events for the start state, want %u",
+                    su.what, b.r.Events() - bEvents0, startEvent ? 1u : 0u);
+      if (startSwitches) {
+        SND_CHECK(std::fabs(s1.transition_seconds - c.tuning.short_fade_ms / 1000.0f) <= 1e-6f);
+      } else {
+        SND_CHECK_EQ(s1.transition_seconds, bCreate.transition_seconds);
+        SND_CHECK_EQ(s1.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+      }
     }
     // Settle b, then both start the same voices and render the same blocks: identical audio.
     b.r.Steps(39);
@@ -2352,14 +2505,32 @@ SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
     b.r.Steps(30);
     if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "%s: audio after the start state differs", su.what);
     // What the stored choice does later is the same too.
+    // The later changes switch in a exactly when they switch in b, and a switch takes the same time in both (a Snap
+    // left armed in b would give b's first switch the short fade).
     auto both = [&](auto f) {
+      const snd_output_profile_state a0 = a.r.S(), b0 = b.r.S();
+      const std::uint32_t ea = a.r.Events(), eb = b.r.Events();
       f(a.r);
       f(b.r);
       a.r.Steps(2);
       b.r.Steps(2);
-      sa = Comparable(a.r.S());
-      sb = Comparable(b.r.S());
+      const snd_output_profile_state a1 = a.r.S(), b1 = b.r.S();
+      sa = Comparable(a1);
+      sb = Comparable(b1);
       if (!SameState(sa, sb)) SND_CHECK_MSG(false, "%s: states differ after a later change", su.what);
+      if (a1.change_count - a0.change_count != b1.change_count - b0.change_count ||
+          a.r.Events() - ea != b.r.Events() - eb) {
+        SND_CHECK_MSG(false, "%s: a later change: switches %u / %u, events %u / %u", su.what,
+                      a1.change_count - a0.change_count, b1.change_count - b0.change_count, a.r.Events() - ea,
+                      b.r.Events() - eb);
+      }
+      if (a1.change_count != a0.change_count && a1.transition_seconds != b1.transition_seconds) {
+        SND_CHECK_MSG(false, "%s: a later switch took %g s here and %g s in the replay", su.what,
+                      double(a1.transition_seconds), double(b1.transition_seconds));
+      }
+      if ((a1.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != (b1.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING)) {
+        SND_CHECK_MSG(false, "%s: TRANSITIONING 0x%x here, 0x%x in the replay", su.what, a1.flags, b1.flags);
+      }
     };
     both([](Rig& r) { (void)r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_MANUAL); });
     both([](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, 2, 2); });
@@ -2440,4 +2611,645 @@ SND_TEST(IndepOutputProfile, LateSnapshotRampInSetsTransitioning) {
   const float slope = (l0 - lf) / 9600.0f;
   SND_CHECK_MSG(MaxStep(r, 0) <= 4.0f * slope, "max step %g, slope %g", double(MaxStep(r, 0)), double(slope));
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+}
+
+// ============================================================================================
+// The counting rule (STATUS.md 5, "設計書の訂正", 07: switch / restatement / update only; types.h change_count,
+// transition_seconds "of the last switch", TRANSITIONING "during that switch"). Expectations from the oracle:
+//   switch      = the applied profile differs (bank or not, bank id, resolved fields, effective spatial mode):
+//                 a transition, TRANSITIONING, change_count + 1, one event, transition_seconds = its T;
+//   restatement = same applied profile, but the source, the used device, the selection's flags or the mode differ:
+//                 one event, nothing else (no transition, no count, transition_seconds unchanged);
+//   nothing     = the published state stays (no event).
+// ============================================================================================
+
+namespace {
+
+struct Track {
+  // The oracle's view of one system: what it was asked and what it applies.
+  P::Request q;
+  P::DeviceInput dev;
+  const P::Candidate* rows = nullptr;
+  std::uint32_t nRows = 0;
+  P::Caps caps;
+  P::Resolved w;
+  std::uint32_t switches = 0, events = 0;
+  Track(const Rig& r, std::uint32_t configMode, const P::Candidate* c = nullptr, std::uint32_t n = 0)
+      : rows(c), nRows(n), caps{r.Ch(), r.sys->GetBinauralInfo().path} {
+    q.mode = configMode;
+    w = OResolve(q, dev, rows, nRows, caps);
+  }
+  struct Step {
+    bool switched, event;
+  };
+  // The next result after the inputs changed to (q2, d2).
+  Step Next(const P::Request& q2, const P::DeviceInput& d2) {
+    const P::Resolved w2 = OResolve(q2, d2, rows, nRows, caps);
+    Step st{!SameApplied(w, w2), false};
+    st.event = st.switched || q2.mode != q.mode || !SameResolved(w, w2);
+    switches += st.switched ? 1u : 0u;
+    events += st.event ? 1u : 0u;
+    q = q2;
+    dev = d2;
+    w = w2;
+    return st;
+  }
+  Step Device(const P::DeviceInput& d2) { return Next(q, d2); }
+  Step Mode(std::uint32_t mode) {
+    P::Request q2 = q;
+    q2.mode = mode;
+    return Next(q2, dev);
+  }
+  Step Manual(std::uint32_t kind, snd::Id profile) {  // SelectOutputProfile(kind, profile) with kind or profile set
+    P::Request q2;
+    q2.mode = SND_OUTPUT_PROFILE_MANUAL;
+    q2.manualKind = kind;
+    q2.manualProfile = profile;
+    return Next(q2, dev);
+  }
+  Step FreezeNeutral() {  // SelectOutputProfile(0, 0) while only neutral is active
+    P::Request q2;
+    q2.mode = SND_OUTPUT_PROFILE_MANUAL;
+    q2.neutral = true;
+    return Next(q2, dev);
+  }
+};
+
+// After one block with a change whose class the oracle gave: the state, the count, the events, TRANSITIONING and
+// transition_seconds. `t` is the switch's T (checked when it switched); `lastT` is updated.
+void CheckClass(const Rig& r, const Track& tr, const Track::Step& st, float t, float* lastT, const char* what) {
+  const snd_output_profile_state s = r.S();
+  CheckStateAgainst(s, tr.w, tr.q.mode, what);
+  const bool transitioning = (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+  if (s.change_count != tr.switches || r.Events() != tr.events || transitioning != st.switched) {
+    SND_CHECK_MSG(false, "%s: change_count %u (want %u), events %u (want %u), TRANSITIONING %d (want %d)", what,
+                  s.change_count, tr.switches, r.Events(), tr.events, int(transitioning), int(st.switched));
+  }
+  if (st.switched) {
+    if (std::fabs(s.transition_seconds - t) > 1e-6f * std::max(1.0f, t)) {
+      SND_CHECK_MSG(false, "%s: transition_seconds %g, want %g", what, double(s.transition_seconds), double(t));
+    }
+  } else if (s.transition_seconds != *lastT) {
+    SND_CHECK_MSG(false, "%s: transition_seconds %g changed without a switch (was %g)", what, double(s.transition_seconds),
+                  double(*lastT));
+  }
+  *lastT = s.transition_seconds;
+}
+
+// Renders until TRANSITIONING clears (bounded); the count and the events do not move meanwhile.
+bool Settle(Rig& r, const Track& tr, const char* what) {
+  for (std::uint32_t k = 0; k < 1000u; ++k) {
+    const snd_output_profile_state s = r.S();
+    if (s.change_count != tr.switches || r.Events() != tr.events) {
+      SND_CHECK_MSG(false, "%s: change_count %u / events %u moved while settling (want %u / %u)", what, s.change_count,
+                    r.Events(), tr.switches, tr.events);
+      return false;
+    }
+    if ((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u) return true;
+    r.Step();
+  }
+  SND_CHECK_MSG(false, "%s: TRANSITIONING did not clear within 1000 blocks", what);
+  return false;
+}
+
+// A system with the profile bank, a 3D tone beside the listener and the DC voice on Sfx.
+struct ToneRig {
+  explicit ToneRig(const snd_config& c, bool replay = false) : r(c, nullptr, replay) {
+    if (r.created != SND_OK) return;
+    r.Load();
+    const snd_listener_desc l{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {}, 1.0f, 1};
+    SND_CHECK_EQ(r.sys->SetListener(0, &l), SND_OK);
+    const snd_emitter_handle e = r.sys->CreateEmitter();
+    const snd_vec3 p{1.5f, 0, 1}, f{0, 0, 1}, v{};
+    SND_CHECK_EQ(r.sys->SetTransform(e, &p, &f, &v), SND_OK);
+    SND_CHECK(r.sys->Play(HashId("sine3d"), e, nullptr).value != 0u);
+    SND_CHECK(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0u);
+  }
+  Rig r;
+};
+
+}  // namespace
+
+// types.h change_count "since create", TRANSITIONING "during that switch": right after create, in every mode, no
+// count, no TRANSITIONING and no event while nothing is reported; a first device input that keeps the applied profile
+// (unknown stereo device; any device in OFF) is a restatement (one event, no count, no TRANSITIONING); one that
+// changes it (headphones in AUTO / MANUAL without a choice) is one switch.
+SND_TEST(IndepOutputProfile, CountingRuleRightAfterCreate) {
+  struct First {
+    const char* what;
+    bool report;
+    P::DeviceInput d;
+  };
+  const First firsts[] = {
+      {"no report", false, {}},
+      {"unknown stereo device", true, {0, 0, SND_SPEAKER_LAYOUT_STEREO, 2}},
+      {"unknown device with only a channel count", true, {0, 0, 0, 2}},
+      {"headphones", true, {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2}},
+      {"built-in speaker", true, {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN, SND_SPEAKER_LAYOUT_STEREO, 2}},
+      {"speakers 5.1", true, {SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_SURROUND_5, 6}},
+  };
+  for (std::uint32_t mode = 0; mode <= SND_OUTPUT_PROFILE_OFF; ++mode) {
+    for (std::uint32_t ch : {2u, 6u}) {
+      for (const First& f : firsts) {
+        snd_config c = Cfg(ch);
+        c.output_profile_mode = mode;
+        Rig r(c);
+        SND_REQUIRE_EQ(r.created, SND_OK);
+        Track tr(r, mode);
+        float lastT = r.S().transition_seconds;
+        char what[128];
+        std::snprintf(what, sizeof what, "mode %u, %u channels, %s", mode, ch, f.what);
+        Track::Step st{false, false};
+        if (f.report) {
+          SND_CHECK_EQ(r.sys->SetOutputDevice(f.d), SND_OK);
+          st = tr.Device(f.d);
+        }
+        r.Step();
+        CheckClass(r, tr, st, c.output_profile_transition_ms / 1000.0f, &lastT, what);
+        // The classes the specification gives for these inputs (the oracle must agree with them).
+        const bool changesApplied = mode != SND_OUTPUT_PROFILE_OFF && f.report &&
+                                    (f.d.kind == SND_DEVICE_KIND_HEADPHONES || f.d.kind == SND_DEVICE_KIND_BUILTIN_SPEAKER);
+        SND_CHECK_MSG(st.switched == changesApplied, "%s: oracle switch %d", what, int(st.switched));
+        SND_CHECK_MSG(st.event == f.report, "%s: oracle event %d", what, int(st.event));
+        // Without a switch nothing starts in the following blocks either.
+        if (!st.switched) {
+          for (std::uint32_t k = 0; k < 4; ++k) {
+            r.Step();
+            Track::Step none{false, false};
+            CheckClass(r, tr, none, 0.0f, &lastT, what);
+          }
+        } else {
+          Settle(r, tr, what);
+        }
+      }
+    }
+  }
+}
+
+// HANDOFF 07-4 / brief §3 ("a report in OFF changes the device fields only"): in mode OFF a sequence of reports of
+// every kind, layout and several channel counts changes the device fields (and with them the surround flags) only:
+// change_count stays 0, TRANSITIONING stays clear, one event per report that changes the published device and none for
+// a repeated one, and the output is bit-identical to a system that got no report.
+SND_TEST(IndepOutputProfile, CountingRuleModeOffReportsChangeDeviceFieldsOnly) {
+  for (std::uint32_t ch : {2u, 6u}) {
+    snd_config c = Cfg(ch);
+    c.output_profile_mode = SND_OUTPUT_PROFILE_OFF;
+    ToneRig a(c), b(c);  // a gets the reports, b none
+    SND_REQUIRE_EQ(a.r.created, SND_OK);
+    SND_REQUIRE_EQ(b.r.created, SND_OK);
+    Track tr(a.r, SND_OUTPUT_PROFILE_OFF);
+    float lastT = a.r.S().transition_seconds;
+    const std::uint32_t chans[] = {1u, 2u, 6u, 8u, 0u, 255u, 2u};
+    std::uint32_t n = 0;
+    for (std::uint32_t kind = 0; kind < 32u; ++kind) {
+      for (std::uint32_t layout = 0; layout <= SND_SPEAKER_LAYOUT_OTHER; ++layout) {
+        const P::DeviceInput d{kind, (kind * 3u + layout) % 32u, layout, chans[(kind + layout) % 7u]};
+        const std::uint32_t repeats = (kind + layout) % 5u == 0u ? 2u : 1u;  // some reports come twice
+        for (std::uint32_t k = 0; k < repeats; ++k) {
+          SND_CHECK_EQ(a.r.sys->SetOutputDevice(d), SND_OK);
+          const Track::Step st = tr.Device(d);
+          a.r.Step();
+          b.r.Step();
+          char what[96];
+          std::snprintf(what, sizeof what, "OFF, %u channels, report %u (kind %u layout %u)", ch, n, kind, layout);
+          CheckClass(a.r, tr, st, 0.0f, &lastT, what);
+          SND_CHECK(!st.switched);
+          SND_CHECK_EQ(st.event, k == 0u);  // a repeated report changes nothing
+          ++n;
+        }
+      }
+    }
+    SND_CHECK_EQ(a.r.S().change_count, 0u);
+    SND_CHECK_EQ(a.r.S().source, SND_OUTPUT_PROFILE_SOURCE_NONE);
+    SND_CHECK(a.r.Events() > 200u);
+    if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "OFF, %u channels: the reports changed the output", ch);
+  }
+}
+
+// STATUS 5: while a manual kind or the neutral choice is held, device changes that leave every resolved field equal do
+// not count and start no transition (a restatement when the published device changes, nothing when the used device is
+// the same); a device change that changes what is applied (the effective spatial mode falls back on a mono device, and
+// comes back) counts once per change and switches without a click. A twin system that gets only the switching changes
+// renders bit-identical audio.
+SND_TEST(IndepOutputProfile, CountingRuleHeldChoices) {
+  snd_config c = Cfg();
+  c.output_profile_transition_ms = 100.0f;
+  const float T = 0.1f;
+  ToneRig a(c), b(c);  // a gets every change, b only those the oracle calls switches
+  SND_REQUIRE_EQ(a.r.created, SND_OK);
+  SND_REQUIRE_EQ(b.r.created, SND_OK);
+  Track tr(a.r, SND_OUTPUT_PROFILE_AUTO);
+  float lastT = a.r.S().transition_seconds;
+  auto both = [&](auto f) {
+    f(a.r);
+    f(b.r);
+  };
+  // Pan on speakers, then the manual headphones choice (binaural): two switches.
+  const P::DeviceInput spk{SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2};
+  both([&](Rig& r) { SND_CHECK_EQ(r.sys->SetOutputDevice(spk), SND_OK); });
+  Track::Step st = tr.Device(spk);
+  both([](Rig& r) { r.Step(); });
+  CheckClass(a.r, tr, st, T, &lastT, "speakers");
+  Settle(a.r, tr, "speakers");
+  while (b.r.T() < a.r.T()) b.r.Step();
+  a.r.all.clear();
+  b.r.all.clear();
+  a.r.Steps(20);
+  b.r.Steps(20);
+  float steady = 0;
+  for (std::uint32_t k = 0; k < 2; ++k) steady = std::max(steady, MaxStep(a.r, k));
+  both([](Rig& r) { SND_CHECK_EQ(r.sys->SelectOutputProfile(SND_DEVICE_KIND_HEADPHONES, 0), SND_OK); });
+  st = tr.Manual(SND_DEVICE_KIND_HEADPHONES, 0);
+  SND_CHECK(st.switched);
+  both([](Rig& r) { r.Step(); });
+  CheckClass(a.r, tr, st, T, &lastT, "manual headphones");
+  Settle(a.r, tr, "manual headphones");
+  while (b.r.T() < a.r.T()) b.r.Step();
+  a.r.all.clear();
+  b.r.all.clear();
+  a.r.Steps(20);
+  b.r.Steps(20);
+  for (std::uint32_t k = 0; k < 2; ++k) steady = std::max(steady, MaxStep(a.r, k));
+  a.r.all.clear();
+  b.r.all.clear();
+  // Device changes while the manual kind is held.
+  struct Change {
+    const char* what;
+    P::DeviceInput d;
+    bool switches, event;  // the class the specification gives
+  };
+  const Change changes[] = {
+      {"other kind, same layout and channels", {SND_DEVICE_KIND_LINE_OUT, 2, SND_SPEAKER_LAYOUT_STEREO, 2}, false, false},
+      {"5.1 HDMI device (surround fallback flag)", {SND_DEVICE_KIND_HDMI, 6, SND_SPEAKER_LAYOUT_SURROUND_5, 6}, false, true},
+      {"mono device (binaural falls back)", {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_MONO, 1}, true, true},
+      {"stereo layout with one channel (still mono)", {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 1}, false,
+       true},
+      {"stereo again (binaural comes back)", {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 2}, true, true},
+      {"another kind again", {SND_DEVICE_KIND_SPDIF, 4, SND_SPEAKER_LAYOUT_STEREO, 2}, false, false},
+      {"mono layout with two channels", {SND_DEVICE_KIND_SPDIF, 4, SND_SPEAKER_LAYOUT_MONO, 2}, true, true},
+      {"back", {SND_DEVICE_KIND_SPDIF, 4, SND_SPEAKER_LAYOUT_STEREO, 2}, true, true},
+  };
+  float during = 0;
+  for (const Change& ch : changes) {
+    SND_CHECK_EQ(a.r.sys->SetOutputDevice(ch.d), SND_OK);
+    st = tr.Device(ch.d);
+    SND_CHECK_MSG(st.switched == ch.switches && st.event == ch.event, "%s: oracle %d/%d", ch.what, int(st.switched),
+                  int(st.event));
+    if (st.switched) SND_CHECK_EQ(b.r.sys->SetOutputDevice(ch.d), SND_OK);
+    both([](Rig& r) { r.Step(); });
+    CheckClass(a.r, tr, st, T, &lastT, ch.what);
+    Settle(a.r, tr, ch.what);
+    while (b.r.T() < a.r.T()) b.r.Step();
+    for (std::uint32_t k = 0; k < 2; ++k) during = std::max(during, MaxStep(a.r, k));
+  }
+  SND_CHECK_MSG(during <= 2.5f * steady, "max step %g across the fallback switches, %g steady", double(during),
+                double(steady));
+  if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "manual kind: a change that is not a switch changed the output");
+  // The neutral choice: an unknown device (built-in neutral: a switch from binaural), then the freeze (neutral).
+  a.r.all.clear();
+  b.r.all.clear();
+  const P::DeviceInput unk{0, 0, SND_SPEAKER_LAYOUT_STEREO, 2};
+  both([&](Rig& r) {
+    SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+    SND_CHECK_EQ(r.sys->SetOutputDevice(unk), SND_OK);
+  });
+  {
+    P::Request q2;  // both inputs in one block: one selection on the last state of the inputs
+    q2.mode = SND_OUTPUT_PROFILE_AUTO;
+    st = tr.Next(q2, unk);
+  }
+  SND_CHECK(st.switched);
+  both([](Rig& r) { r.Step(); });
+  CheckClass(a.r, tr, st, T, &lastT, "AUTO on an unknown device");
+  Settle(a.r, tr, "AUTO on an unknown device");
+  while (b.r.T() < a.r.T()) b.r.Step();
+  SND_CHECK_EQ(a.r.sys->SelectOutputProfile(0, 0), SND_OK);
+  st = tr.FreezeNeutral();
+  SND_CHECK(!st.switched && st.event);
+  both([](Rig& r) { r.Step(); });
+  CheckClass(a.r, tr, st, T, &lastT, "freeze of neutral");
+  const P::DeviceInput later[] = {
+      {SND_DEVICE_KIND_HEADPHONES, 2, SND_SPEAKER_LAYOUT_STEREO, 2},
+      {SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, SND_SPEAKER_LAYOUT_STEREO, 2},
+      {SND_DEVICE_KIND_HDMI, 6, SND_SPEAKER_LAYOUT_STEREO, 2},
+      {SND_DEVICE_KIND_HEADSET, 2, SND_SPEAKER_LAYOUT_MONO, 1},
+      {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_SURROUND_7, 8},
+      {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_SURROUND_7, 8},
+  };
+  for (const P::DeviceInput& d : later) {
+    SND_CHECK_EQ(a.r.sys->SetOutputDevice(d), SND_OK);
+    st = tr.Device(d);
+    SND_CHECK(!st.switched);
+    both([](Rig& r) { r.Step(); });
+    CheckClass(a.r, tr, st, T, &lastT, "neutral held, device change");
+    for (std::uint32_t k = 0; k < 3; ++k) {
+      both([](Rig& r) { r.Step(); });
+      SND_CHECK_EQ(a.r.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+    }
+  }
+  SND_CHECK_EQ(a.r.S().change_count, tr.switches);
+  if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "neutral held: a device change changed the output");
+}
+
+// STATUS 5: OFF <-> AUTO <-> MANUAL (without a choice) with the same applied profile is a restatement each time (one
+// event, no count, no transition, no sample changed); two mode commands in one block that end where they started
+// change nothing. Two bank rows with identical fields and different ids are different profiles: a switch, counted.
+SND_TEST(IndepOutputProfile, CountingRuleModeChangesAndIdenticalRows) {
+  snd_config c = Cfg();
+  c.output_profile_transition_ms = 120.0f;
+  const float T = 0.12f;
+  ToneRig a(c), b(c);  // b never gets the mode changes
+  SND_REQUIRE_EQ(a.r.created, SND_OK);
+  SND_REQUIRE_EQ(b.r.created, SND_OK);
+  Track tr(a.r, SND_OUTPUT_PROFILE_AUTO);
+  float lastT = a.r.S().transition_seconds;
+  const P::DeviceInput spk{SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2};
+  for (Rig* r : {&a.r, &b.r}) SND_CHECK_EQ(r->sys->SetOutputDevice(spk), SND_OK);
+  Track::Step st = tr.Device(spk);
+  SND_CHECK(!st.switched && st.event);
+  a.r.Step();
+  b.r.Step();
+  CheckClass(a.r, tr, st, T, &lastT, "speakers");
+  a.r.all.clear();
+  b.r.all.clear();
+  const std::uint32_t modes[] = {SND_OUTPUT_PROFILE_OFF, SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_MANUAL,
+                                 SND_OUTPUT_PROFILE_OFF, SND_OUTPUT_PROFILE_MANUAL, SND_OUTPUT_PROFILE_AUTO};
+  for (std::uint32_t m : modes) {
+    SND_CHECK_EQ(a.r.sys->SetOutputProfileMode(m), SND_OK);
+    st = tr.Mode(m);
+    SND_CHECK(!st.switched && st.event);
+    a.r.Step();
+    b.r.Step();
+    char what[64];
+    std::snprintf(what, sizeof what, "mode -> %u", m);
+    CheckClass(a.r, tr, st, T, &lastT, what);
+    for (std::uint32_t k = 0; k < 3; ++k) {
+      a.r.Step();
+      b.r.Step();
+      CheckClass(a.r, tr, Track::Step{false, false}, T, &lastT, what);
+    }
+  }
+  // OFF and back to AUTO before the block: the inputs end where they were, nothing is published.
+  SND_CHECK_EQ(a.r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
+  SND_CHECK_EQ(a.r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+  a.r.Step();
+  b.r.Step();
+  CheckClass(a.r, tr, Track::Step{false, false}, T, &lastT, "OFF and AUTO in one block");
+  if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "a mode change that is not a switch changed the output");
+  // Identical fields, different ids.
+  const P::Candidate rows[] = {
+      Row(61, K(SND_DEVICE_KIND_SPEAKERS), 0, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_DEVICE, SND_OUTPUT_STAGE_OFF, 0.0f, 0,
+          0.15f),
+      Row(62, K(SND_DEVICE_KIND_LINE_OUT), 1, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_DEVICE, SND_OUTPUT_STAGE_OFF, 0.0f, 0,
+          0.15f),
+  };
+  SND_CHECK(SameFields(rows[0].fields, rows[1].fields));
+  a.r.sys->SetOutputProfileRowsForTesting(rows, 2);
+  tr.rows = rows;
+  tr.nRows = 2;
+  struct Change {
+    const char* what;
+    P::DeviceInput d;
+    bool switches;
+  };
+  const Change changes[] = {
+      {"row 61 (built-in neutral -> bank)", spk, true},
+      {"row 62 (same fields, other id)", {SND_DEVICE_KIND_LINE_OUT, 2, SND_SPEAKER_LAYOUT_STEREO, 2}, true},
+      {"row 61 again", {SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 2}, true},
+      {"row 61, other transport (restatement)", {SND_DEVICE_KIND_SPEAKERS, 5, SND_SPEAKER_LAYOUT_STEREO, 2}, false},
+      {"row 62 once more", {SND_DEVICE_KIND_LINE_OUT, 2, SND_SPEAKER_LAYOUT_STEREO, 2}, true},
+  };
+  for (const Change& ch : changes) {
+    SND_CHECK_EQ(a.r.sys->SetOutputDevice(ch.d), SND_OK);
+    st = tr.Device(ch.d);
+    SND_CHECK_MSG(st.switched == ch.switches && st.event, "%s: oracle %d/%d", ch.what, int(st.switched), int(st.event));
+    a.r.Step();
+    CheckClass(a.r, tr, st, 0.15f, &lastT, ch.what);
+    Settle(a.r, tr, ch.what);
+  }
+  SND_CHECK_EQ(a.r.S().change_count, 4u);
+  a.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+}
+
+// types.h: transition_seconds is "of the last switch": a restatement keeps it even when the T a switch would take now
+// is different (here: the snapshot's action transition changed in between; values exact in frames at 48 kHz), and a
+// restatement in the middle of a running transition neither ends nor extends it (TRANSITIONING block by block and the
+// audio equal a twin system that got no restatement).
+SND_TEST(IndepOutputProfile, CountingRuleTransitionSecondsIsOfTheLastSwitch) {
+  {
+    snd_config c = Cfg();
+    Rig r(c);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    r.Load();
+    const P::Candidate rows[] = {Row(71, K(SND_DEVICE_KIND_SPEAKERS), 0, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_DEVICE,
+                                     SND_OUTPUT_STAGE_OFF, 0.0f, kLoud, -1.0f)};
+    r.sys->SetOutputProfileRowsForTesting(rows, 1);
+    Track tr(r, SND_OUTPUT_PROFILE_AUTO, rows, 1);
+    float lastT = r.S().transition_seconds;
+    SND_REQUIRE_EQ(r.sys->SetSnapshotActionTransition(kLoud, 0.375f), SND_OK);
+    const P::DeviceInput d1{SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 2};
+    SND_CHECK_EQ(r.sys->SetOutputDevice(d1), SND_OK);
+    Track::Step st = tr.Device(d1);
+    SND_CHECK(st.switched);
+    r.Step();
+    CheckClass(r, tr, st, 0.375f, &lastT, "row 71 (action transition 0.375 s)");
+    Settle(r, tr, "row 71");
+    SND_REQUIRE_EQ(r.sys->SetSnapshotActionTransition(kLoud, 0.5f), SND_OK);
+    const P::DeviceInput d2{SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_SURROUND_5, 6};
+    SND_CHECK_EQ(r.sys->SetOutputDevice(d2), SND_OK);
+    st = tr.Device(d2);
+    SND_CHECK(!st.switched && st.event);
+    r.Step();
+    CheckClass(r, tr, st, 0.0f, &lastT, "restatement after the action transition changed");
+    SND_CHECK_EQ(r.S().transition_seconds, 0.375f);
+    SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_OFF), SND_OK);
+    st = tr.Mode(SND_OUTPUT_PROFILE_OFF);
+    SND_CHECK(st.switched);
+    r.Step();
+    CheckClass(r, tr, st, c.output_profile_transition_ms / 1000.0f, &lastT, "OFF (config T)");
+    Settle(r, tr, "OFF");
+    SND_CHECK_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+    st = tr.Mode(SND_OUTPUT_PROFILE_AUTO);
+    SND_CHECK(st.switched);
+    r.Step();
+    CheckClass(r, tr, st, 0.5f, &lastT, "row 71 again (action transition now 0.5 s)");
+    r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+  }
+  {
+    snd_config c = Cfg();
+    c.output_profile_transition_ms = 200.0f;
+    ToneRig a(c), b(c);  // a gets a restatement in the middle of the transition, b does not
+    SND_REQUIRE_EQ(a.r.created, SND_OK);
+    SND_REQUIRE_EQ(b.r.created, SND_OK);
+    const P::DeviceInput hp{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2};
+    const P::DeviceInput hp2{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO, 2};
+    for (Rig* r : {&a.r, &b.r}) {
+      r->Steps(4);
+      SND_CHECK_EQ(r->sys->SetOutputDevice(hp), SND_OK);
+      r->all.clear();
+    }
+    std::uint32_t setA = 0, setB = 0, differ = 0;
+    for (std::uint32_t k = 0; k < 80; ++k) {
+      if (k == 5) SND_CHECK_EQ(a.r.sys->SetOutputDevice(hp2), SND_OK);
+      if (k == 9) SND_CHECK_EQ(a.r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_MANUAL), SND_OK);
+      a.r.Step();
+      b.r.Step();
+      const snd_output_profile_state sa = a.r.S(), sb = b.r.S();
+      const bool ta = (sa.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+      const bool tb = (sb.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+      setA += ta ? 1u : 0u;
+      setB += tb ? 1u : 0u;
+      differ += ta != tb || sa.change_count != sb.change_count || sa.transition_seconds != sb.transition_seconds ? 1u : 0u;
+    }
+    SND_CHECK_EQ(differ, 0u);
+    SND_CHECK_EQ(setA, setB);
+    SND_CHECK(setB >= 30u && setB <= 45u);  // 0.2 s = 37.5 blocks of 256 frames
+    SND_CHECK_EQ(a.r.S().change_count, 1u);
+    SND_CHECK_EQ(a.r.Events(), b.r.Events() + 2u);  // the two restatements
+    if (!Bits(a.r.all, b.r.all)) SND_CHECK_MSG(false, "a restatement during a transition changed the output");
+  }
+}
+
+// STATUS 5 (snapOnce) and commands.hpp kOutputModeFlagSnap ("the switch decided in this block uses the minimum
+// transition"): a replay's start state that causes no switch (it applies what create applies) must not leave the
+// short fade armed; the first real switch of the replay takes its own T (here the config's 200 ms) exactly as in the
+// recorded run. The recording uses core's public recording interface (LiveTap arenas from the start block on, the
+// start state from LiveOutputInputs), the replay feeds the start state then the recorded arenas, and the two agree
+// on the state at every block (change_count relative to the start; transition_seconds once a switch was replayed).
+SND_TEST(IndepOutputProfile, CountingRuleReplayStartStateDoesNotArmTheShortFade) {
+  struct Setup {
+    const char* what;
+    std::uint32_t configMode;
+    void (*run)(Rig&);
+  };
+  const Setup setups[] = {
+      {"AUTO, unknown stereo device", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) { (void)r.Dev(0, 0, SND_SPEAKER_LAYOUT_STEREO, 2); }},
+      {"config OFF, headphones", SND_OUTPUT_PROFILE_OFF,
+       [](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, SND_SPEAKER_LAYOUT_STEREO, 2); }},
+      {"config OFF, nothing reported", SND_OUTPUT_PROFILE_OFF, [](Rig&) {}},
+      {"config AUTO, nothing reported", SND_OUTPUT_PROFILE_AUTO, [](Rig&) {}},
+      {"neutral freeze", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(0, 0, SND_SPEAKER_LAYOUT_STEREO, 2);
+         r.Step();
+         (void)r.sys->SelectOutputProfile(0, 0);
+       }},
+      {"manual kind with a neutral built-in", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) {
+         (void)r.Dev(SND_DEVICE_KIND_SPEAKERS, 3, SND_SPEAKER_LAYOUT_STEREO, 2);
+         (void)r.sys->SelectOutputProfile(SND_DEVICE_KIND_LINE_OUT, 0);
+       }},
+      {"headphones (the start state switches)", SND_OUTPUT_PROFILE_AUTO,
+       [](Rig& r) { (void)r.Dev(SND_DEVICE_KIND_HEADPHONES, 2, SND_SPEAKER_LAYOUT_STEREO, 2); }},
+  };
+  constexpr std::uint32_t kSpan = 70;
+  for (const Setup& su : setups) {
+    snd_config c = Cfg();
+    c.output_profile_mode = su.configMode;
+    c.output_profile_transition_ms = 200.0f;
+    const float T = 0.2f, shortFade = c.tuning.short_fade_ms / 1000.0f;
+    // The recorded run.
+    Rig a(c, nullptr, true);
+    SND_REQUIRE_EQ(a.created, SND_OK);
+    a.cap->readInputs = true;
+    su.run(a);
+    a.Steps(60);
+    if ((a.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) {
+      SND_CHECK_MSG(false, "%s: still transitioning at the start of the recording", su.what);
+      continue;
+    }
+    const snd::core::LiveOutputInputs in = a.cap->inputs;
+    const snd_output_profile_state aStart = a.S();
+    a.cap->readInputs = false;
+    a.cap->record = true;
+    std::vector<snd_output_profile_state> sa;
+    std::vector<snd::BlockIndex> blocksA;
+    for (std::uint32_t j = 1; j <= kSpan; ++j) {
+      if (j == 2) {  // the first real switch: AUTO on a built-in speaker (COMPACT stage) in every setup
+        SND_CHECK_EQ(a.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+        SND_CHECK_EQ(a.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 1, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+      }
+      if (j == 25) SND_CHECK_EQ(a.Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, 4, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+      if (j == 50) SND_CHECK_EQ(a.Dev(SND_DEVICE_KIND_HEADPHONES, 2, SND_SPEAKER_LAYOUT_STEREO, 2), SND_OK);
+      a.Step();
+      sa.push_back(a.S());
+      blocksA.push_back(a.cap->lastBlock);
+    }
+    SND_CHECK(!a.cap->fallbackSeen);
+    SND_CHECK(a.cap->arenas >= 3u);
+    // The replay: fresh system with the recorded config values, the start state at its first block, then the arenas.
+    snd_config cb = Cfg();
+    cb.output_profile_mode = in.configMode;
+    cb.max_binaural_voices = in.maxBinauralVoices;
+    cb.binaural_quality = in.binauralQuality;
+    cb.output_profile_transition_ms = in.transitionMs;
+    Rig b(cb, nullptr, true);
+    SND_REQUIRE_EQ(b.created, SND_OK);
+    const snd_output_profile_state bCreate = b.S();
+    FeedStartState(b, in);
+    b.Step();
+    const snd::BlockIndex b0 = b.cap->lastBlock;
+    // Remap the recorded arenas: A's block of step j -> B's block of step j (b0 + j).
+    const std::unique_ptr<Capture> rec = std::make_unique<Capture>();
+    std::memcpy(static_cast<void*>(rec.get()), static_cast<const void*>(a.cap.get()), sizeof(Capture));
+    for (std::uint32_t i = 0; i < rec->arenas; ++i) {
+      bool mapped = false;
+      for (std::uint32_t j = 1; j <= kSpan; ++j) {
+        if (rec->arena[i].block == blocksA[j - 1u]) {
+          rec->arena[i].block = b0 + j;
+          mapped = true;
+        }
+      }
+      SND_CHECK_MSG(mapped, "%s: recorded arena %u (block %llu) outside the span", su.what, i,
+                    static_cast<unsigned long long>(rec->arena[i].block));
+    }
+    b.cap->replayFrom = rec.get();
+    b.cap->replayNext = 0;
+    // The start state: equal to the recorded state; a switch exactly when the oracle says it applies something else
+    // than create (only the last setup).
+    const snd_output_profile_state s0 = b.S();
+    if (!SameState(Comparable(s0), Comparable(aStart))) SND_CHECK_MSG(false, "%s: start state differs", su.what);
+    {
+      const P::Caps caps{b.Ch(), b.sys->GetBinauralInfo().path};
+      P::Request q0;
+      q0.mode = in.configMode;
+      const bool switches = !SameApplied(OResolve(q0, P::DeviceInput{}, nullptr, 0, caps),
+                                         OResolve(RequestFromStartState(in), DeviceFromStartState(in), nullptr, 0, caps));
+      SND_CHECK_EQ(switches, &su == &setups[6]);
+      SND_CHECK_EQ(s0.change_count, switches ? 1u : 0u);
+      if (switches) {
+        SND_CHECK(std::fabs(s0.transition_seconds - shortFade) <= 1e-6f);
+      } else {
+        SND_CHECK_EQ(s0.transition_seconds, bCreate.transition_seconds);
+        SND_CHECK_EQ(s0.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+      }
+    }
+    bool switchedYet = false;
+    std::uint32_t bad = 0;
+    for (std::uint32_t j = 1; j <= kSpan; ++j) {
+      b.Step();
+      SND_CHECK_EQ(b.cap->lastBlock, b0 + j);
+      const snd_output_profile_state x = sa[j - 1u], y = b.S();
+      const std::uint32_t dx = x.change_count - aStart.change_count, dy = y.change_count - s0.change_count;
+      switchedYet = switchedYet || dx != 0u;
+      const bool ok = SameState(Comparable(x), Comparable(y)) && dx == dy &&
+                      (x.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == (y.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) &&
+                      (!switchedYet || x.transition_seconds == y.transition_seconds);
+      if (!ok && bad++ < 3u) {
+        SND_CHECK_MSG(false, "%s: block %u: recorded count +%u T %g flags 0x%x, replay count +%u T %g flags 0x%x",
+                      su.what, j, dx, double(x.transition_seconds), x.flags, dy, double(y.transition_seconds), y.flags);
+      }
+      if (j == 2u) {
+        // The first real switch takes the config's T in the replay too (not the short fade).
+        SND_CHECK_EQ(dy, 1u);
+        if (std::fabs(y.transition_seconds - T) > 1e-6f) {
+          SND_CHECK_MSG(false, "%s: the first switch of the replay took %g s, want %g s", su.what,
+                        double(y.transition_seconds), double(T));
+        }
+      }
+    }
+    SND_CHECK_EQ(bad, 0u);
+    SND_CHECK(b.cap->replayNext == rec->arenas);
+  }
 }
