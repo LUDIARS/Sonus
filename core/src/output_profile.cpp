@@ -26,9 +26,16 @@ bool SameFields(const profile::Fields& a, const profile::Fields& b) noexcept {
          std::bit_cast<std::uint32_t>(a.stageAmount) == std::bit_cast<std::uint32_t>(b.stageAmount) &&
          std::bit_cast<std::uint32_t>(a.transitionSeconds) == std::bit_cast<std::uint32_t>(b.transitionSeconds);
 }
+// The applied profile: what reaches the sound (bank or not, bank id, resolved fields, effective
+// spatial mode). A change of it is a switch: ramps, TRANSITIONING, change_count + 1, one event.
+bool SameSelection(const profile::Resolved& a, const profile::Resolved& b) noexcept {
+  return (a.source == SND_OUTPUT_PROFILE_SOURCE_BANK) == (b.source == SND_OUTPUT_PROFILE_SOURCE_BANK) &&
+         a.profile == b.profile && SameFields(a.fields, b.fields) && a.spatialEffective == b.spatialEffective;
+}
+// Everything the selection publishes besides the applied profile: source (NONE / BUILTIN), the
+// device used and the selection's flags.
 bool SameResolved(const profile::Resolved& a, const profile::Resolved& b) noexcept {
-  return a.source == b.source && a.profile == b.profile && SameDevice(a.used, b.used) &&
-         SameFields(a.fields, b.fields) && a.spatialEffective == b.spatialEffective && a.flags == b.flags;
+  return SameSelection(a, b) && a.source == b.source && SameDevice(a.used, b.used) && a.flags == b.flags;
 }
 
 profile::DeviceInput UnpackDevice(std::uint32_t v) noexcept {
@@ -166,13 +173,14 @@ void Switch(Impl& im, const profile::Resolved& r, double offset) noexcept {
   p.flags = flags;
   p.transitionSeconds = seconds;
   p.transitionEnd = im.clock + frames;
+  p.shownMode = p.request.mode;
   ++p.changeCount;
   PublishStatus(im);
   PostProfileEvent(im);
 }
 
-// Same selection as before: only the snapshot's availability (a bank came or went), the player
-// offset or the requested mode may have changed. Republished without a switch, an event or a count.
+// Same selection as before: only the snapshot's availability (a bank came or went) or the player
+// offset may have changed. Republished without a switch, an event or a count.
 void Refresh(Impl& im, double offset) noexcept {
   OutputProfilePriv& p = im.prof;
   const profile::Fields& f = p.active.fields;
@@ -193,6 +201,17 @@ void Refresh(Impl& im, double offset) noexcept {
   }
   p.offsetSeconds = offset;
   PublishStatus(im);
+}
+
+// Same applied profile, but the source, the device used, the selection's flags or the requested mode
+// changed: republished with one event, without a switch (no ramp, no TRANSITIONING, no count).
+void Restate(Impl& im, const profile::Resolved& r, double offset) noexcept {
+  OutputProfilePriv& p = im.prof;
+  p.active = r;
+  p.flags = r.flags | (p.flags & (SND_OUTPUT_PROFILE_FLAG_TRANSITIONING | SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING));
+  p.shownMode = p.request.mode;
+  Refresh(im, offset);  // snapshot availability, SNAPSHOT_MISSING, offset; publishes
+  PostProfileEvent(im);
 }
 
 struct Gather {
@@ -266,6 +285,7 @@ snd_result InitOutputProfile(Impl& im) noexcept {
   // State at create: no device known, no bank registered -> neutral in every mode (nothing to switch).
   p.active = SelectNow(im);
   p.flags = p.active.flags;
+  p.shownMode = p.request.mode;
   p.offsetSeconds = EffectiveOffset(p.active, p.playerOffsetSeconds);
   p.dirty = 1u;
   PublishStatus(im);
@@ -354,8 +374,34 @@ void UpdateOutputProfile(Impl& im) noexcept {
     p.activeNeutral = p.request.mode == SND_OUTPUT_PROFILE_MANUAL && p.request.neutral &&
                               (r.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u ? 1u : 0u;
     const double offset = EffectiveOffset(r, p.playerOffsetSeconds);
-    if (!SameResolved(r, p.active)) {
+    // What a new selection result r does against the active one (HANDOFF 07-1 / 07-4, finding F-1).
+    // change_count steps exactly when a switch starts; the event ring gets one OutputProfile event per
+    // Switch or Restate.
+    //   case                                                    path     ramps  TRANS.  count  event
+    //   applied profile differs: bank or not, bank id, any      Switch   yes    yes     +1     1
+    //     resolved field, effective spatial mode (two bank
+    //     rows with identical fields but different ids too;
+    //     BINAURAL falling back to PAN on a mono device too)
+    //   same applied profile; source (NONE <-> BUILTIN          Restate  no     kept    0      1
+    //     neutral, e.g. mode OFF <-> AUTO on an unknown device),
+    //     device used, selection flags or requested mode differ
+    //     (mode OFF: every device report; a held manual kind or
+    //     the neutral choice: a device change resolving to the
+    //     same fields; the api's first device input after create;
+    //     a freeze from AUTO / OFF)
+    //   nothing of that differs: player offset only, or the      Refresh  no     kept    0      0
+    //     snapshot's availability; a freeze that changes nothing
+    //     (already MANUAL with the same choice)
+    //   Refresh where the profile's snapshot becomes available   Refresh  snap   set     0      0
+    //     (its bank registered late, ecb8a56): the snapshot              only   until
+    //     ramps in; transition_seconds is kept                                  ramp end
+    // "kept": a running TRANSITIONING (and its end) is left as it is. The selection itself stays a pure
+    // function of the recorded inputs (F5); only this classification of its result is new. The Snap
+    // flag of a replay's start state is consumed by this selection whatever the path (below).
+    if (!SameSelection(r, p.active)) {
       Switch(im, r, offset);
+    } else if (!SameResolved(r, p.active) || p.request.mode != p.shownMode) {
+      Restate(im, r, offset);
     } else {
       Refresh(im, offset);
     }

@@ -594,7 +594,9 @@ typedef struct snd_output_profile_state { /* 96 bytes; u32/float at 0..68, doubl
   float stage_amount;                 /* 0..1 */
   float transition_seconds;           /* of the last switch */
   uint32_t flags;                     /* SND_OUTPUT_PROFILE_FLAG_* */
-  uint32_t change_count;              /* selection changes since create */
+  uint32_t change_count;              /* selection changes since create: switches of what is applied (bank id,
+                                         resolved fields, effective spatial mode); a change of mode, source or
+                                         device fields alone is not counted */
   double device_latency_seconds;      /* sampled when the query runs (the device value is not part of the status write) */
   double latency_offset_seconds;      /* profile offset + player offset; same status write as latency_policy */
   double timing_latency_seconds;      /* (policy != OFFSET_ONLY ? device_latency_seconds : 0) + latency_offset_seconds */
