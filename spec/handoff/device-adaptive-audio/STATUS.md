@@ -233,7 +233,9 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 - `physics_indep_play`、`physics_bank_test`、`physics_playback_test`、`livelink_indep_s7_live_test`、`api_indep_runtime_test`: 全テストを並列で回したときに、それぞれ 1 回ずつ落ちた。どれも単独では 5 回中 5 回通る。今回の変更は physics と livelink に触っていない（api_indep_runtime_test は既存のテスト）。
 
 - `physics_indep_final`（`IndepFinal.Defect_LongSuspendWithPhysicsCannotResume`、`indep_final_test.cpp:425` の `f.Ok()`）: 2026-12-03 に 09 の独立テスト側が gcc の Release（-O3）で全テストを 4 並列で回したとき（ほかのビルドも同時に動いていた）に 1 回落ちた。単独では 5 回中 5 回通った。今回の変更は physics に触っていない。
-- `integration_indep_livelink_d87c_test`（`NextServerStartsDuringTheRevert`）: 2026-12-03 に 10 の実装側がアドレス検査の構成で全テストを回したときに 1 回落ちた。単独では 5 回中 5 回通った。実装側の見立て（まだ確かめていない）: サーバーが `OverrideParam` の Ack を、コマンドの領域を公開する前に送る（`server.cpp:1159-1162`）のに、テストは Ack のあと決まった 24 ブロックしか回さない（テストの 183〜184 行）。10 のコードが原因ではない、という見立て。979a121 でも同じ順序かどうかを報告に書かせる。
+- `integration_indep_livelink_d87c_test`（`NextServerStartsDuringTheRevert`）: 2026-12-03 に 10 の実装側がアドレス検査の構成で全テストを回したときに 1 回落ちた。単独では 5 回中 5 回通った。実装側の見立て（まだ確かめていない）: サーバーが `OverrideParam` の Ack を、コマンドの領域を公開する前に送る（`server.cpp:1159-1162`）のに、テストは Ack のあと決まった 24 ブロックしか回さない（テストの 183〜184 行）。10 のコードが原因ではない、という見立て。979a121 でも同じ順序（`server.cpp` の 1117 行で送信、1121 行で公開）だと実装側が報告した（統括は読んでいない）。
+- `io_adv_stress_test`（`io_adv_stress_test.cpp:194`、`consumed.load() > 200u`）: 2026-12-03 に統括がツール込みの構成で全テストを 4 並列で回したとき（25116f4）に 1 回落ちた。単独では 5 回中 5 回通った。1.5 秒の実時間のあいだに読めた数を数える既存のテストで、今回の作業は `io/` に触っていない。
+- `api_indep_host_fs_test`（`IndepHostFs.RootIsCopiedAndResolvedOnce`、`indep_host_fs_test.cpp:354`、`ev.loads.size() == 2u`、実際は 0）: 2026-12-03 に 10 の実装側が gcc の Release で全テストを回したときに 1 回落ちた（子セッションの報告）。単独では 5 回中 5 回通った。IO スレッドを、決まった 4000 回の `snd_update` で待つ既存のテスト。
 
 落ちたら、そのテストだけを 5 回回して回数を記録する。ほかの失敗は無視しない。
 
@@ -376,6 +378,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | cf2bb0b | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 409`（登録 413 件、無効 4 件） |
 | cf2bb0b | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | cf2bb0b | Praesidium | 統括 | **error**（`native.configuration-required`、指摘 0、単位 0）。下の「Praesidium が error になった件」 |
+| 25116f4（07 の独立テスト側の追加 edac8aa が入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 338`（登録 339 件。`indep_core_binaural_info_test` が増えた） |
+| 25116f4 | ツール込みの構成、全テスト | 統括 | `99% tests passed, 1 tests failed out of 410`（登録 414 件、無効 4 件）。落ちたのは `io_adv_stress_test`（`io_adv_stress_test.cpp:194`、`consumed.load() > 200u`）。すぐあとに単独で 5 回回して 5 回通った。今回の作業は `io/` に触っていない。5 節の「負荷がかかると落ちることがあるテスト」に足した |
+| 25116f4 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 25116f4 | Praesidium | 統括 | error（cf2bb0b と同じ理由。単位の追加がまだ入っていない） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
