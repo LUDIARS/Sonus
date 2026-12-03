@@ -726,3 +726,19 @@ SND_TEST(IndepOprf, A21BankLoadsWithNoProfileRows) {
   b.formatMinor = 9;
   SND_CHECK_EQ(ParseAndRead(b.Build()).rows, 2u);
 }
+
+SND_TEST(IndepOprf, ASingleRowIsCheckedToo) {
+  // §8 rule 5 applies to every row, also when the chunk has only one.
+  std::vector<Row> one = ValidRows(1);
+  one[0].kindMask = 0;
+  ExpectNamed(BankWithRows(one), kKindMask, 0, "single row, kindMask 0");
+  one = ValidRows(1);
+  one[0].stageAmount = F(0x7FC00000u);
+  ExpectNamed(BankWithRows(one), kStageAmount, 0, "single row, NaN amount");
+  one = ValidRows(1);
+  one[0].latencyOffsetMs = F(0x447A0001u);
+  ExpectNamed(BankWithRows(one), kLatencyOffset, 0, "single row, offset beyond 1000");
+  one = ValidRows(1);
+  one[0].transitionMs = F(0x461C4001u);
+  ExpectNamed(BankWithRows(one), kTransition, 0, "single row, transition beyond 10000");
+}
