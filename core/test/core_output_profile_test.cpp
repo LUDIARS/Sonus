@@ -196,6 +196,7 @@ pf::DeviceInput Dev(std::uint32_t kind, std::uint32_t transport = 0, std::uint32
 
 double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
 double Gain(double w) { return std::pow(10.0, -12.0 * w / 20.0); }
+bool Transitioning(const snd_output_profile_state& s) { return (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u; }
 
 }  // namespace
 
@@ -1201,7 +1202,8 @@ SND_TEST(CoreOutputProfile, FreezeKeepsWhatIsActive) {
     SND_CHECK_EQ(after.mode, SND_OUTPUT_PROFILE_MANUAL);
     // Source: unchanged, except a freeze in mode OFF (NONE) becomes the neutral manual choice (BUILTIN).
     SND_CHECK_EQ(after.source, start == Start::kOffSpeaker ? SND_OUTPUT_PROFILE_SOURCE_BUILTIN : before.source);
-    SND_CHECK_EQ(after.change_count, start == Start::kOffSpeaker ? changes + 1u : changes);
+    SND_CHECK_EQ(after.change_count, changes);  // a freeze is never a switch (HANDOFF 07-1 / 07-4)
+    SND_CHECK(!Transitioning(after));
     SND_CHECK(after.profile == before.profile && after.snapshot == before.snapshot &&
               after.spatial_effective == before.spatial_effective && after.stage == before.stage &&
               after.latency_policy == before.latency_policy && after.device_kind == before.device_kind);
@@ -1497,4 +1499,195 @@ SND_TEST(CoreOutputProfile, LatencyPairWithRenderThread) {
   SND_CHECK_EQ(bad, 0u);
   SND_CHECK(ctx.terms.size() > 20u);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+}
+
+namespace {
+
+// Sfx -> Master; a looping 200 Hz triangle + 3 kHz square on Sfx (plain float arithmetic, no libm).
+TestBank ToneBank() {
+  TestBank b = BasicBank();
+  std::vector<float> d(48000);
+  for (std::size_t i = 0; i < d.size(); ++i) {
+    const std::size_t a = i % 240u, q = i % 16u;
+    const float tri = a < 120u ? static_cast<float>(a) / 120.0f - 0.5f : 0.5f - static_cast<float>(a - 120u) / 120.0f;
+    d[i] = 0.6f * tri + 0.1f * (q < 8u ? 1.0f : -1.0f);
+  }
+  b.assets.push_back(TAsset{HashId("tone"), 1, 48000, std::move(d), 0, 48000});
+  TEvent e = SimpleEvent("tone", 0);
+  e.tracks[0].clips[0].loopCount = 0;
+  b.events.push_back(e);
+  return b;
+}
+
+}  // namespace
+
+// HANDOFF 07-1: a freeze while a built-in profile with an active output stage is selected (built-in
+// speaker -> COMPACT_SPEAKER, HDMI stereo -> TELEVISION; both report a transport the freeze drops)
+// changes no output sample against a twin without the freeze, is not a switch (no TRANSITIONING, no
+// count) and posts exactly one event (the state changed: mode MANUAL, transport unknown).
+SND_TEST(CoreOutputProfile, FreezeWithAnActiveStageChangesNoSample) {
+  struct Start {
+    std::uint32_t kind, transport, stage;
+  };
+  for (const Start st : {Start{SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN, SND_OUTPUT_STAGE_COMPACT_SPEAKER},
+                         Start{SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_OUTPUT_STAGE_TELEVISION}}) {
+    Rig a(Config()), b(Config());  // b gets the freeze
+    SND_REQUIRE(a.created == SND_OK && b.created == SND_OK);
+    for (Rig* r : {&a, &b}) {
+      SND_REQUIRE_EQ(r->sys->GetBankState(r->Load("tone", ToneBank().Build(HashId("tone")))), SND_BANK_STATE_LOADED);
+      SND_REQUIRE(r->sys->Play(HashId("tone"), snd_emitter_handle{0}, nullptr).value != 0);
+      SND_REQUIRE_EQ(r->sys->SetOutputDevice(Dev(st.kind, st.transport)), SND_OK);
+      r->Steps(80);  // the switch's transition (250 ms = 47 blocks) is over
+      r->all.clear();
+    }
+    const snd_output_profile_state before = b.State();
+    SND_REQUIRE_EQ(before.stage, st.stage);
+    SND_REQUIRE(!Transitioning(before));
+    const std::size_t events = b.ProfileEvents().size();
+    SND_REQUIRE_EQ(b.sys->SelectOutputProfile(0u, 0u), SND_OK);
+    for (std::uint32_t k = 0; k < 60; ++k) {
+      a.Step();
+      b.Step();
+      const snd_output_profile_state s = b.State();
+      SND_CHECK_MSG(!Transitioning(s), "kind %u, block %u after the freeze: TRANSITIONING", st.kind, k);
+      SND_CHECK_EQ(s.change_count, before.change_count);
+    }
+    SND_REQUIRE_EQ(a.all.size(), b.all.size());
+    std::size_t first = a.all.size();
+    for (std::size_t i = 0; i < a.all.size() && first == a.all.size(); ++i) {
+      if (std::memcmp(&a.all[i], &b.all[i], sizeof(float)) != 0) first = i;
+    }
+    SND_CHECK_MSG(first == a.all.size(), "kind %u: the freeze changed sample %zu (%.9g against %.9g)", st.kind, first,
+                  first < a.all.size() ? static_cast<double>(b.all[first]) : 0.0,
+                  first < a.all.size() ? static_cast<double>(a.all[first]) : 0.0);
+    const snd_output_profile_state s = b.State();
+    SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
+    SND_CHECK_EQ(s.stage, st.stage);
+    SND_CHECK_EQ(s.device_kind, st.kind);
+    SND_CHECK_EQ(s.device_transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+    SND_CHECK_EQ(s.transition_seconds, before.transition_seconds);
+    SND_CHECK_EQ(b.ProfileEvents().size(), events + 1u);
+  }
+}
+
+// HANDOFF 07-4 / F-1: change_count counts switches of the applied profile, TRANSITIONING marks them.
+// Nothing done after create; mode OFF and its device reports; a held neutral or manual choice and a
+// device change that resolves to the same fields: no count, no TRANSITIONING, the device fields follow.
+SND_TEST(CoreOutputProfile, ChangeCountCountsSelectionChangesOnly) {
+  const pf::DeviceInput first = Dev(SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN, SND_SPEAKER_LAYOUT_STEREO, 2);
+  const pf::DeviceInput reports[] = {Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB),
+                                     Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN),
+                                     Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_SURROUND_5, 6),
+                                     Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_MONO, 1),
+                                     Dev(SND_DEVICE_KIND_UNKNOWN, SND_DEVICE_TRANSPORT_UNKNOWN, SND_SPEAKER_LAYOUT_UNKNOWN, 0)};
+  // Steps until the device fields show d, at most 4 blocks; then 2 more. Every block: no TRANSITIONING
+  // and change_count == count.
+  auto Follow = [](Rig& r, const pf::DeviceInput& d, std::uint32_t count, bool usedIsActual, const char* what) {
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(d), SND_OK);
+    for (std::uint32_t k = 0; k < 6; ++k) {
+      r.Step();
+      const snd_output_profile_state s = r.State();
+      SND_CHECK_MSG(!Transitioning(s) && s.change_count == count, "%s, device %u/%u/%u/%u, block %u: flags 0x%x count %u",
+                    what, d.kind, d.transport, d.layout, d.channels, k, s.flags, s.change_count);
+      if (usedIsActual) {
+        SND_CHECK(s.device_kind == d.kind && s.device_transport == d.transport && s.device_layout == d.layout &&
+                  s.device_channels == d.channels);
+      }
+    }
+  };
+  // Right after create, in every mode, with the api's first device input (unknown, stereo, 2 channels).
+  for (std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_MANUAL, SND_OUTPUT_PROFILE_OFF}) {
+    Rig r(Config(mode));
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    r.Steps(2);
+    Follow(r, first, 0u, true, mode == SND_OUTPUT_PROFILE_OFF ? "create OFF" : "create");
+    if (mode == SND_OUTPUT_PROFILE_OFF) {  // mode OFF (every system created from an older snd_config)
+      for (const pf::DeviceInput& d : reports) Follow(r, d, 0u, true, "mode OFF");
+      SND_CHECK_EQ(r.State().source, SND_OUTPUT_PROFILE_SOURCE_NONE);
+    }
+  }
+  // Neutral choice held (a freeze on an unknown device), then device changes.
+  {
+    Rig r(Config());
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    Follow(r, first, 0u, true, "auto unknown");
+    SND_REQUIRE_EQ(r.sys->SelectOutputProfile(0u, 0u), SND_OK);
+    r.Step();
+    SND_CHECK_EQ(r.Inputs().modeWord, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, 0u,
+                                                              cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral));
+    for (const pf::DeviceInput& d : reports) Follow(r, d, 0u, true, "neutral held");
+  }
+  // Manual kind held (built-in speaker: COMPACT_SPEAKER and PAN whatever the layout), then device changes.
+  {
+    Rig r(Config());
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE_EQ(r.sys->SelectOutputProfile(SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u), SND_OK);
+    r.Steps(60);
+    const snd_output_profile_state held = r.State();
+    SND_CHECK_EQ(held.change_count, 1u);  // neutral -> COMPACT_SPEAKER
+    SND_CHECK_EQ(held.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    for (const pf::DeviceInput& d : reports) {
+      Follow(r, d, 1u, false, "manual kind held");
+      const snd_output_profile_state s = r.State();
+      SND_CHECK(s.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER && s.device_layout == d.layout &&
+                s.device_channels == d.channels && s.stage == SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    }
+  }
+}
+
+// HANDOFF 07-4: a device change that changes what is resolved still switches (counted, TRANSITIONING,
+// the spatial mode cross-fades over the transition instead of jumping): manual headphones, then the
+// device becomes mono, so BINAURAL falls back to PAN.
+SND_TEST(CoreOutputProfile, DeviceChangeThatChangesTheResultStillSwitches) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.sys->SelectOutputProfile(SND_DEVICE_KIND_HEADPHONES, 0u), SND_OK);
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_ANALOG)), SND_OK);
+  r.Steps(60);
+  SND_REQUIRE_EQ(r.State().spatial_effective, SND_SPATIAL_MODE_BINAURAL);
+  SND_REQUIRE_EQ(r.sys->GetBinauralInfo().modeWeight, 1.0f);
+  const std::uint32_t count = r.State().change_count;
+  const std::size_t events = r.ProfileEvents().size();
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_ANALOG,
+                                            SND_SPEAKER_LAYOUT_MONO, 1)), SND_OK);
+  r.Step();
+  const snd_output_profile_state s = r.State();
+  SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK(s.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK);
+  SND_CHECK(Transitioning(s));
+  SND_CHECK_EQ(s.change_count, count + 1u);
+  SND_CHECK_EQ(r.ProfileEvents().size(), events + 1u);
+  // G leaves 1 by one block's share of the 250 ms transition (12000 frames), not at once.
+  const float g = r.sys->GetBinauralInfo().modeWeight;
+  SND_CHECK(g < 1.0f && g > 0.9f);
+}
+
+// HANDOFF 07-4 (orchestrator, point 3): a replay's start state that resolves to the applied profile
+// create already has (neutral: an unknown device, or mode OFF) is no switch; its Snap flag is consumed
+// by that selection all the same, so the next real switch (a device change) uses its normal time (the
+// config's 250 ms), not the short fade.
+SND_TEST(CoreOutputProfile, SnapOfANeutralStartStateIsConsumed) {
+  for (std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_OFF}) {
+    Rig r(Config(mode));
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    snd::core::LiveOutputInputs v{};
+    v.modeWord = cmd::OutputModeReserved(mode, 0u, 0u);
+    v.device = cmd::PackOutputDevice(SND_DEVICE_KIND_UNKNOWN, 0u, SND_SPEAKER_LAYOUT_STEREO, 2u);
+    RestoreStartState(r, v);
+    r.Step();
+    snd_output_profile_state s = r.State();
+    SND_CHECK_EQ(s.device_channels, 2u);
+    SND_CHECK_EQ(s.change_count, 0u);
+    SND_CHECK_EQ(s.transition_seconds, 0.0f);  // no switch happened
+    SND_CHECK(!Transitioning(s));
+    // The next block: a switch to the built-in speaker's COMPACT_SPEAKER (in OFF: after AUTO).
+    if (mode == SND_OUTPUT_PROFILE_OFF) SND_REQUIRE_EQ(r.sys->SetOutputProfileMode(SND_OUTPUT_PROFILE_AUTO), SND_OK);
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN)), SND_OK);
+    r.Step();
+    s = r.State();
+    SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    SND_CHECK_EQ(s.change_count, 1u);
+    SND_CHECK_EQ(s.transition_seconds, 0.25f);  // config 250 ms, not the 5 ms short fade
+    SND_CHECK(Transitioning(s));
+  }
 }
