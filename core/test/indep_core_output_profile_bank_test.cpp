@@ -106,6 +106,76 @@ TestBank AudioBank(bool withDc, bool withQuiet) {
   return b;
 }
 
+// A bank with buses Sfx (row 0) -> Master (row 1), a looping DC event `eventName` on Sfx whose stop fades
+// out over `fadeOutMs`, and an OPRF table (columns written like test_bank.hpp writes its tables);
+// a language bank when `languageId` != 0.
+std::vector<std::uint8_t> AudioProfileBank(snd::Id bankId, const char* eventName, float fadeOutMs,
+                                           const std::vector<ORow>& rows, snd::Id languageId = 0) {
+  namespace c = bf::col;
+  bt::BankWriter w;
+  bt::TableBuilder ev(bf::chunk::EVNT), tr(bf::chunk::TRAK), cl(bf::chunk::CLIP);
+  const std::uint32_t e = ev.AddRow();
+  ev.U32(c::EVNT_id, e, HashId(eventName));
+  ev.U32(c::EVNT_trackFirst, e, 0u);
+  ev.U32(c::EVNT_trackCount, e, 1u);
+  ev.U32(c::EVNT_priority, e, 128u);
+  ev.U32(c::EVNT_bus, e, 0u);
+  ev.U32(c::EVNT_category, e, kNone);
+  ev.U32(c::EVNT_limitGroup, e, kNone);
+  ev.U32(c::EVNT_curveVolume, e, kNone);
+  ev.U32(c::EVNT_curveLowpass, e, kNone);
+  ev.U32(c::EVNT_curveSpread, e, kNone);
+  ev.U32(c::EVNT_curveBlend3D, e, kNone);
+  ev.F32(c::EVNT_fadeOutMs, e, fadeOutMs);
+  const std::uint32_t t = tr.AddRow();
+  tr.U32(c::TRAK_event, t, e);
+  tr.U32(c::TRAK_clipFirst, t, 0u);
+  tr.U32(c::TRAK_clipCount, t, 1u);
+  tr.U32(c::TRAK_bus, t, kNone);
+  const std::uint32_t k = cl.AddRow();
+  cl.U32(c::CLIP_kind, k, 0u);
+  cl.U32(c::CLIP_target, k, 0u);
+  cl.F32(c::CLIP_weight, k, 1.0f);
+  cl.U32(c::CLIP_loopCount, k, 0u);
+  w.AddTable(ev);
+  w.AddTable(tr);
+  w.AddTable(cl);
+  bt::TableBuilder bu(bf::chunk::BUSS);
+  const std::uint32_t sfx = bu.AddRow();
+  bu.U32(c::BUSS_id, sfx, HashId("Sfx"));
+  bu.U32(c::BUSS_parent, sfx, 1u);
+  const std::uint32_t master = bu.AddRow();
+  bu.U32(c::BUSS_id, master, HashId("Master"));
+  bu.U32(c::BUSS_parent, master, kNone);
+  bu.U32(c::BUSS_flags, master, bf::kBusMaster);
+  w.AddTable(bu);
+  const std::vector<float> dc(48000, 0.5f);
+  std::vector<std::uint8_t> wave(dc.size() * sizeof(float));
+  std::memcpy(wave.data(), dc.data(), wave.size());
+  bt::TableBuilder as(bf::chunk::ASST);
+  const std::uint32_t a = as.AddRow();
+  as.U32(c::ASST_id, a, HashId("dcAssetSlow"));
+  as.U32(c::ASST_loadForm, a, 0u);
+  as.U32(c::ASST_codec, a, SND_CODEC_PCM_F32);
+  as.U32(c::ASST_channels, a, 1u);
+  as.U32(c::ASST_sampleRate, a, 48000u);
+  as.U64(c::ASST_totalFrames, a, dc.size());
+  as.U32(c::ASST_blockAlign, a, 4u);
+  as.U32(c::ASST_framesPerPacket, a, 1u);
+  as.U64(c::ASST_dataOffset, a, 0u);
+  as.U64(c::ASST_dataBytes, a, wave.size());
+  as.U64(c::ASST_loopStart, a, 0u);
+  as.U64(c::ASST_loopEnd, a, dc.size());
+  w.AddTable(as);
+  w.AddBlob(bf::chunk::WAVE, wave);
+  AddOprf(w, rows);
+  bt::BankHeaderInfo hi;
+  hi.bankId = bankId;
+  hi.languageId = languageId;
+  if (languageId != 0u) hi.flags |= bf::kFileLanguageBank;
+  return w.Finish(hi);
+}
+
 snd_config Cfg() {
   snd_config c = SmallConfig();
   c.tuning.lod_down_blocks = 0;
@@ -803,4 +873,73 @@ SND_TEST(IndepOutputProfileBank, BankWithoutOprfHasNoRows) {
   // A bank with an empty OPRF table is the same (the writer omits a table without rows).
   r.Load("empty", ProfileOnlyBank(HashId("Empty"), {}));
   EXPECT_BUILTIN(r, "an empty OPRF");
+}
+
+// D-233: core reads the rows of every registered bank, those in state Unloading included ("登録済みと
+// 解放中"). design 10.4: after a language switch the previous language's bank is unloaded only when its
+// last voice ends, so it stays in the Unloading state while that voice plays. A device change in that
+// window still selects the row of the old language bank; once the voice ends the bank is unregistered
+// and the built-in profile follows.
+SND_TEST(IndepOutputProfileBank, ABankThatIsUnloadingStillOffersItsRows) {
+  Rig r;
+  SND_REQUIRE_EQ(r.h->created, SND_OK);
+  SND_CHECK_EQ(r.h->sys->DeclareLanguage("en"), SND_OK);
+  SND_CHECK_EQ(r.h->sys->DeclareLanguage("ja"), SND_OK);
+  const snd::Id u = HashId("FromEnglish");
+  ORow a;
+  a.id = u;
+  a.kindMask = K(SND_DEVICE_KIND_SPEAKERS) | K(SND_DEVICE_KIND_LINE_OUT);
+  a.stage = SND_OUTPUT_STAGE_COMPACT_SPEAKER;
+  a.amount = 0.5f;
+  r.h->fs.AddFile("Voice.ja.sndb", AudioProfileBank(HashId("Voice"), "Line", 0.0f, {}, HashId("ja")));
+  r.Load("Voice.en.sndb", AudioProfileBank(HashId("Voice"), "Line", 0.0f, {a}, HashId("en")));
+  const snd_playback_handle line = r.h->sys->Play(HashId("Line"), snd_emitter_handle{0}, nullptr);
+  SND_REQUIRE(line.value != 0u);
+  r.Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO);
+  EXPECT_PROFILE(r, u, "row of the English bank");
+  r.h->Steps(2);
+  INDEP_REQUIRE_MSG(r.h->At(r.h->TotalFrames() - 1u, 0) > 0.01f, "the English voice plays");
+  // Switch to Japanese: the runtime loads "Voice.ja.sndb" (sonus.h snd_declare_language: language banks
+  // are "<base>.<name>.sndb"); wait for its on_bank_loaded.
+  const std::uint32_t loadedBefore = r.h->ends.loaded;
+  SND_CHECK_EQ(r.h->sys->SetLanguage(HashId("ja")), SND_OK);
+  std::uint32_t i = 0;
+  for (; i < kMaxWaitBlocks && r.h->ends.loaded == loadedBefore; ++i) r.h->Step();
+  INDEP_REQUIRE_MSG(r.h->ends.loaded > loadedBefore, "the Japanese bank was not loaded after %u blocks", i);
+  r.h->Step();  // the owner records the drain of the English bank in an update; the block applies it
+  INDEP_REQUIRE_MSG(r.h->At(r.h->TotalFrames() - 1u, 0) > 0.01f, "the English voice still plays");
+  // A new device while the English bank drains: the selection runs again and still sees its row.
+  r.Dev(SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO);
+  r.h->Step();
+  snd_output_profile_state s = r.S();
+  SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_LINE_OUT);
+  if (s.source != SND_OUTPUT_PROFILE_SOURCE_BANK || s.profile != u) Describe("while the English bank drains", s);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  // The last English voice ends: the bank is unregistered, its row leaves the candidates.
+  SND_CHECK_EQ(r.h->sys->Stop(line, 0.0f, nullptr), SND_OK);
+  EXPECT_BUILTIN(r, "after the English bank is unregistered");
+  SND_CHECK_EQ(r.S().device_kind, SND_DEVICE_KIND_LINE_OUT);
+}
+
+// bank-format.md §6 OPRF.transitionMs: "0 未満 = 書かれていない" -- 0 is an authored transition (the
+// shortest), not the create-time default (100 ms here).
+SND_TEST(IndepOutputProfileBank, AuthoredZeroTransitionIsNotTheDefault) {
+  Rig r;
+  SND_REQUIRE_EQ(r.h->created, SND_OK);
+  ORow a;
+  a.id = HashId("Zero");
+  a.kindMask = K(SND_DEVICE_KIND_SPEAKERS);
+  a.transitionMs = 0.0f;
+  ORow b;
+  b.id = HashId("Unauthored");
+  b.kindMask = K(SND_DEVICE_KIND_LINE_OUT);
+  r.Load("p", ProfileOnlyBank(HashId("P"), {a, b}));
+  r.Dev(SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO);
+  EXPECT_PROFILE(r, HashId("Unauthored"), "unauthored");
+  SND_CHECK_MSG(std::fabs(double(r.S().transition_seconds) - 0.1) < 1e-6, "default %.9g", double(r.S().transition_seconds));
+  r.Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO);
+  EXPECT_PROFILE(r, HashId("Zero"), "authored 0 ms");
+  const float t = r.S().transition_seconds;
+  SND_CHECK_MSG(t >= 0.0f && t < 0.05f, "authored 0 ms gave %.9g s (the 100 ms default is for unauthored rows)",
+                double(t));
 }
