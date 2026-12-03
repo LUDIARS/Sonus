@@ -192,7 +192,7 @@ SND_TEST(IndepLivelinkCommandCheck, BoundariesOfEveryCheckedCommand) {
   lo.kind = static_cast<std::uint32_t>(cmd::LiveOverrideKind::Switch);
   lo.enable = 1u;
   SND_CHECK(Ok(Cmd(CT::LiveOverride, lo), k));
-  lo.kind = 3u;
+  lo.kind = 4u;  // the first unknown kind (1.2 uses 3 = OutputDevice)
   SND_CHECK(!Ok(Cmd(CT::LiveOverride, lo), k));
   // The live link's session marker passes a replay (objectId 0 only).
   cmd::LiveSetValue mk{};

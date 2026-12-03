@@ -78,7 +78,7 @@ int Create(const std::vector<std::uint8_t>& rec, ll::ReplayInfo* info = nullptr)
 
 SND_TEST(LivelinkV11Unit, ContractAdditions) {
   SND_CHECK_EQ(ll::kProtocolMajor, 1u);
-  SND_CHECK_EQ(ll::kProtocolMinor, 1u);
+  SND_CHECK_EQ(ll::kProtocolMinor, 2u);
   using MT = ll::MessageType;
   for (MT t : {MT::RevertValue, MT::ReadCell, MT::QueryBanks, MT::ReloadBank, MT::CellValue, MT::BankList, MT::StreamList,
                MT::BlockDetail, MT::ReloadStatus}) {

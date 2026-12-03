@@ -209,6 +209,11 @@ snd_result Compose(snd_system& sys, const snd_allocator* allocator, const snd_fi
 void Decompose(snd_system& sys) noexcept;
 // Owner thread, inside snd_update before core's Update: pending device work.
 void ServiceDevice(snd_system& sys) noexcept;
+// Owner thread: records the device input again when its last recording failed (deviceInputPending).
+// snd_update calls it in ServiceDevice and again right after core's Update, whose publish leaves the
+// owner an empty arena: a game that fills its arena before every snd_update still gets the device input
+// recorded (published by the next snd_update). It can stay pending only while core cannot publish.
+void RetryDeviceInput(snd_system& sys) noexcept;
 // Owner thread: AudioDriver::Resume for a device the OS left SUSPENDED (D-66). false if
 // there was nothing to resume or the device refused.
 bool ResumeDevice(snd_system& sys) noexcept;

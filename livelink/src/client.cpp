@@ -113,6 +113,10 @@ struct Client::Impl final : FrameReader::Handler {
   History<BlockDetailSample> details;
   BankEntry* bankList = nullptr;
   std::uint32_t bankCount = 0, bankReplySeq = 0;
+  snd_output_profile_state outputState{};  // 1.2: the latest OutputState
+  std::uint32_t outputStateSeq = 0;
+  std::uint64_t outputStateNs = 0;
+  bool haveOutputState = false;
   StreamInfo* streams = nullptr;
   std::uint32_t streamCount = 0;
   std::uint64_t streamsNs = 0;
@@ -360,6 +364,13 @@ struct Client::Impl final : FrameReader::Handler {
       case MessageType::BlockDetail:
         if (details.Push(BlockDetailSample{now, ReadFixed<BlockDetail>(p, n)}) != nullptr) ++stats.detailsLost;
         seqs.details = details.written;
+        return;
+      case MessageType::OutputState:  // 1.2: the answer to QueryOutput (a shorter payload reads as zero-filled)
+        outputState = ReadFixed<snd_output_profile_state>(p, n);
+        outputStateSeq = h.seq;
+        outputStateNs = now;
+        haveOutputState = true;
+        ++seqs.outputStates;
         return;
       case MessageType::ReloadStatus:
         if (reloads.Push(ReadFixed<ReloadStatus>(p, n)) != nullptr) ++stats.reloadStatusLost;
@@ -698,6 +709,38 @@ std::uint32_t Client::ReloadBank(std::uint32_t bankId, std::uint32_t languageId,
   base::LockGuard g(impl_->mutex);
   if (impl_->St() != ClientState::Ready || impl_->peerMinor < MinorOf(MessageType::ReloadBank)) return 0;
   return impl_->QueueLocked(false, MessageType::ReloadBank, wantAck, &m, sizeof(m), path, static_cast<std::uint32_t>(n));
+}
+
+std::uint32_t Client::OverrideOutput(const livelink::OverrideOutput& m, bool wantAck) noexcept {
+  base::LockGuard g(impl_->mutex);
+  if (impl_->St() != ClientState::Ready || impl_->peerMinor < MinorOf(MessageType::OverrideOutput)) return 0;
+  return impl_->QueueLocked(false, MessageType::OverrideOutput, wantAck, &m, sizeof(m));
+}
+
+std::uint32_t Client::QueryOutput(bool wantAck) noexcept {
+  base::LockGuard g(impl_->mutex);
+  if (impl_->St() != ClientState::Ready || impl_->peerMinor < MinorOf(MessageType::QueryOutput)) return 0;
+  return impl_->QueueLocked(false, MessageType::QueryOutput, wantAck, nullptr, 0);
+}
+
+bool Client::LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq,
+                               std::uint64_t* receivedNs) const noexcept {
+  base::LockGuard g(impl_->mutex);
+  if (!impl_->haveOutputState) return false;
+  if (out != nullptr) *out = impl_->outputState;
+  if (replySeq != nullptr) *replySeq = impl_->outputStateSeq;
+  if (receivedNs != nullptr) *receivedNs = impl_->outputStateNs;
+  return true;
+}
+
+bool Client::WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept {
+  const std::uint64_t end = platform::MonotonicNanoseconds() + std::uint64_t{timeoutMs} * kMs;
+  for (;;) {
+    std::uint32_t got = 0;
+    if (seq != 0u && LatestOutputState(out, &got) && got == seq) return true;
+    if (platform::MonotonicNanoseconds() >= end) return false;
+    platform::SleepFor(kMs / 2u);
+  }
 }
 
 bool Client::AwaitingSync() const noexcept {

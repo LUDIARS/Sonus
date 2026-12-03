@@ -94,9 +94,9 @@
 | 04 | dsp: バイノーラルの計算 | 01 | 完了 | アカウント A | bbadffc b9b12d1 e13e4ef 397dea5 9dcccd7（独立テスト 71d0d96 f80dd31） | なし。聞こえ方と MSVC は未確認 |
 | 05 | api: 機器の照会、通知、ゲームからの報告、遅延の読み直し | 01, 02 | 完了 | アカウント A | f2d3acb 5437cc7 79d3b31 4d484d6 84c5fd8 25bc3ab 58cbd92（独立テスト 326a5e8 b4fb9d2） | なし。実物の OS のバックエンド（ALSA・WASAPI・Core Audio の実機）、Windows・Apple・Android、MSVC は未確認 |
 | 06 | core: バイノーラルの組み込み、間引き、負荷の測定 | 01, 04 | 完了 | アカウント A | a5a8885 c731ee4 9cc0ed2 dad12df ee7c17f 6c6e7c4 b65771e f931a0b 02e6502 0de3c14 8c94f68（独立テスト 41ad9ea 4adc8f3 abf389e） | なし。聞こえ方、ほかの CPU での負荷、MSVC は未確認 |
-| 07 | core: 出力プロファイル | 06 | 実装中（直し） | アカウント B | d2ef47f 45b17eb e154555 2bbfda5 f509104 9f18e23 30144d5 bea3914 1787cbf 9103929 1aa8a8c ecb8a56 5c6cdee 38d4ba8（独立テスト 5eeaa3a 14a7013 cc3c66d 509db5a） | 実装、反証の 5 件の反映、独立テストは入っている。Release（gcc -O3）のビルドの直しも入った（38d4ba8）。残りは直し 4 件: 出力段が効いている組み込みプロファイルで「保つ」を呼ぶと出力が最後の 1 ビット変わる、超過の上限の数字（約 4.3 %）を文書とテストに反映する、`core.hpp:128` の古いコメント、`change_count` と TRANSITIONING（08 の独立テストの指摘 F-1）。独立テストの待ちの直しが 1 件（`indep_core_output_profile_test.cpp:1460`）。保留してある独立テストを足す。`HANDOFF.md` 3 節 |
+| 07 | core: 出力プロファイル | 06 | 検証中 | アカウント B | d2ef47f 45b17eb e154555 2bbfda5 f509104 9f18e23 30144d5 bea3914 1787cbf 9103929 1aa8a8c ecb8a56 5c6cdee 38d4ba8、直し 998e5b2 5b08c93 5e816ba（独立テスト 5eeaa3a 14a7013 cc3c66d 509db5a） | 実装側の直し 4 件と F-2 は入った（998e5b2 出力段と超過の上限、5b08c93 F-2 と `core.hpp` のコメント、5e816ba `change_count` と TRANSITIONING。統括が 797ff24 で確かめた結果は 7 節）。残り: 実装側の構成ごとの結果（clang、サニタイザ 2 種、Release、ツール込み）の報告。独立テスト側（`prompts/b-tester-WP-07-followup.md`）: 待ちの直し 1 件（`indep_core_output_profile_test.cpp:1460`）、保留してある独立テスト、実装側が直した 4 つの検査の導き直し、数え方と F-2 のテスト、スレッド検査での `indep_core_binaural_test` のタイムアウトの原因調べ |
 | 08 | api: プロファイルの API | 05, 07 | 実装中（直し） | アカウント B | 8904ac4（独立テスト 13a5a2c ea0b26c） | 実装と独立テストは入っている。反証は済み（下の 5 節）で、指摘はまだ 1 件も反映していない。コードの直し 1 件、テストの直し、CI で落ち続けているテスト 1 件（原因は未特定）。書きかけは `wip/WP-08-api-tests.patch`（未検証）。`HANDOFF.md` 3 節 |
-| 09 | バンク形式 2.2、ビルドツール、プロジェクトの形式 | 07 | 検証中 | アカウント B | 8f2cc64 25c596f 4e3a6b8 e546ddd 2e3587b | 実装は入っている（実装側の報告: gcc 331/331、clang 329/329、ツール込みの構成 403/403、Praesidium passed 単位 108）。反証はしていない。独立テストは共有ブランチに入っていない（書きかけは `wip/WP-09-independent-tests.patch`、未検証）。`HANDOFF.md` 3 節 |
+| 09 | バンク形式 2.2、ビルドツール、プロジェクトの形式 | 07 | 検証中 | アカウント B | 8f2cc64 25c596f 4e3a6b8 e546ddd 2e3587b（独立テスト 21db74d 5d2b021） | 実装は入っている（実装側の報告: gcc 331/331、clang 329/329、ツール込みの構成 403/403、Praesidium passed 単位 108）。独立テスト 4 本が入った（`bank/test/indep_oprf_test.cpp`、`buildtool/test/indep_output_profile_test.cpp`、`core/test/indep_core_output_profile_bank_test.cpp`、`tests/integration/indep_output_profile_pipeline_test.cpp`。`wip/WP-09-independent-tests.patch` は使い終えて消した）。残り: 独立テスト側の構成ごとの結果と報告（回している途中）、反証（子セッションが 2 つ以下になったら始める）、反証の指摘の反映 |
 | 10 | ライブリンク 1.2、記録と再生 | 07, 09 | 実装中 | アカウント B | 1c79e6b（準備だけ） | 共有ブランチにあるのは、触る既存ファイルの Praesidium の単位だけ。本体の書きかけは `wip/WP-10-livelink-1.2.patch`（gcc の Debug でコンパイルできただけ。テストも文書も無い）。`HANDOFF.md` 3 節 |
 | 11 | オーサリングツール | 09, 10 | 未着手 | アカウント B | — | 09 と 10 のあと |
 | 12 | 設計書と README、受け入れのテストと報告（このディレクトリは 12 では消さない。消すか残すかはオーナーが決める） | 全部 | 未着手 | アカウント B | — | 11 のあと。03 が終わる前に始めない |
@@ -335,24 +335,44 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 
 | WP | 役割 | セッション | 起動（UTC） | 状態 |
 | --- | --- | --- | --- | --- |
-| 07 | 実装側の直し（1〜4 と F-2） | `session_01K4Pd9Q1a8K69CgnnhRsaX4` | 12-03 07:17 | 作業中 |
-| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 作業中 |
-| 09 | 独立テスト | `session_01K4Pd9PNeraT2hdhgi9e6aW` | 12-03 07:17 | 作業中 |
-| 10 | 実装の続き | `session_01K4Pd9RW2ujrejsjioeTNoD` | 12-03 07:17 | 作業中 |
+| 07 | 実装側の直し（1〜4 と F-2） | `session_01K4Pd9Q1a8K69CgnnhRsaX4` | 12-03 07:17 | 直しは全部 push 済み（08:22 UTC、先頭 797ff24）。構成ごとの結果を回している |
+| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 作業中（まだ push していない。07 の数え方の直しを取り込んで回し直している） |
+| 09 | 独立テスト | `session_01K4Pd9PNeraT2hdhgi9e6aW` | 12-03 07:17 | テストは push 済み（21db74d、5d2b021）。全構成と繰り返しを回している。報告はまだ |
+| 10 | 実装の続き | `session_01K4Pd9RW2ujrejsjioeTNoD` | 12-03 07:17 | 作業中（まだ push していない。07 の直しを取り込んで回し直している） |
 
 統括が自分で回したもの（引き継ぎのあと）:
 
 | 対象 | 構成 | 誰が | 結果 |
 | --- | --- | --- | --- |
 | 3e2fe04（コードは 40e3712 と同じ） | gcc Release、ビルドだけ（全ターゲット） | 統括 | 通った（終了コード 0） |
+| bda6ad5（09 の独立テスト 21db74d と、07 の直しの前半 998e5b2・5b08c93 が入った時点。途中の確認で、どのパッケージもまだ「完了」ではない） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 335`（登録 336 件。09 の独立テスト 4 本が増えた） |
+| bda6ad5 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0） |
+| bda6ad5 | Praesidium | 統括 | passed。指摘 0、単位 119、解析できなかった単位なし |
+| 797ff24（07 の実装側の直し 3 件が全部入った時点。07 はまだ「完了」ではない） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 335`（登録 336 件。無効 1 件とスキップ 1 件は上と同じ） |
+| 797ff24 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 797ff24 | Praesidium | 統括 | passed。指摘 0、単位 119、解析できなかった単位なし |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
 | 実行 | 対象 | gcc-debug | clang-debug | asan-ubsan | tsan | no-opus |
 | --- | --- | --- | --- | --- | --- | --- |
-| 47056560470（手で起動、12-03 07:16 UTC） | c83906e（コードは 40e3712 と同じ） | 通った | 1 件落ちた（`api_indep_output_profile_test` の `ManualByKindIgnoresLaterDeviceChanges`。208 行「device_channels 1: not observed within 400 periods」、261 行、264 行） | 通った | 07:40 UTC の時点で実行中 | 通った |
+| 47056560470（手で起動、12-03 07:16 UTC） | c83906e（コードは 40e3712 と同じ） | 通った | 1 件落ちた（`api_indep_output_profile_test` の `ManualByKindIgnoresLaterDeviceChanges`。208 行「device_channels 1: not observed within 400 periods」、261 行、264 行） | 通った | 通った（331 件。`indep_core_binaural_test` は 383.94 秒、上限は 600 秒） | 通った |
 
 `api_indep_output_profile_test` は、コードが同じ 3 回の実行（46997117305、47002096954、47056560470）で、5 つのジョブのどれかで毎回落ちている。「1 チャンネルの機器の情報が 400 周期のうちに見えない」という落ち方で、テストの待ちの問題なのか、compose に情報が公開されない経路があるのかは未特定。08 の独立テスト側の子セッションに原因を調べさせる（原因が分かるまで検査は緩めない）。08 の実装側にも、そういう経路を見つけたらすぐ知らせるよう伝えてある。
+
+スレッド検査の `indep_core_binaural_test` は、コードが同じ 3 回の実行で、上限の 600 秒を 2 回超え、1 回は 384 秒で通った。止まっているのではなく「遅くて、機械の速さで上限をまたぐ」ように見えるが、まだ決めつけない。07 の独立テスト側に、どのケースに時間がかかるかを測らせてから直し方を決める。
+
+07 の直しごとに「その直しが無いと落ちるテスト」があるかを、統括が差分を読み、別の作業ツリー（797ff24、gcc Debug、Opus なし）で直しを外して確かめた（12-03 08:35 UTC ごろ。外したのは作業ツリーの中だけで、共有ブランチには何も入れていない）:
+
+| 直し | 外し方 | 落ちたテスト |
+| --- | --- | --- |
+| 998e5b2（出力段: 同じ目標ならランプを作り直さない、両端が同じランプは定常として扱う） | `core/src/output_stage.cpp` を直しの前に戻す | `CoreOutputStage.SameTargetKeepsTheRamp`（925 行）、`CoreOutputStage.RampWithEqualEndsIsSteady`（965 行、5192 サンプルが違う） |
+| 5b08c93（F-2: `GetBinauralInfo` が 1 ブロックの値をそろえて読む） | 読む側の「数え直し」を外す（書く側の関数はテストが直接呼ぶので、ファイルごとは戻せない） | `CoreBinaural.InfoIsOneBlocksValues`（1588 行と 1589 行。5 回中 5 回） |
+| 5e816ba（`change_count` と TRANSITIONING の決まり） | `core/src/output_profile.cpp` と `.hpp` を直しの前に戻す | `CoreOutputProfile` の `FreezeWithAnActiveStageChangesNoSample`、`ChangeCountCountsSelectionChangesOnly`、`SnapOfANeutralStartStateIsConsumed`、`FreezeKeepsWhatIsActive`、`CoreOutputStage.OffIsBitIdentical`、独立テストの `BuiltinTableThroughCore`（971 行）、`ModeOffIsNeutral`（1034 行）、`StartStateRoundTripForEveryRequestState`（2343 行） |
+
+`DeviceChangeThatChangesTheResultStillSwitches` は直しの前のコードでも通る（切り替えが残っていることを確かめるテストで、直しを外しても落ちないのは意図どおり）。`FreezeWithAnActiveStageChangesNoSample` は 998e5b2 だけを外しても通る（「保つ」が切り替えの経路を通らなくなったため）。出力段だけの直しは上の 2 本が受け持つ。
+
+実装側が同じ push で直した独立テストの 4 つの検査（5e816ba）は、期待値をテスト自身の模型（`OResolve` の結果どうしの比較、作った直後の中立の状態）から出していて、実装の値を写してはいない。07 の独立テスト側が導き直す。
 
 子セッションからの質問と返事:
 
