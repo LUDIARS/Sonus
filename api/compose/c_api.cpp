@@ -133,6 +133,7 @@ snd_result snd_update(snd_system* sys) {
   if (std::this_thread::get_id() != sys->owner) return SND_ERR_WRONG_THREAD;
   snd::compose::ServiceDevice(*sys);
   const snd_result r = sys->core->Update();
+  snd::compose::RetryDeviceInput(*sys);  // S4: an input the full arena refused goes into the fresh one
   snd::compose::DeliverHeldEnds(*sys);
   return r;
 }
