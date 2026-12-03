@@ -294,7 +294,9 @@ SND_TEST(CoreOutputStage, OffIsBitIdentical) {
       SND_REQUIRE_EQ(h.sys->GetOutputProfileState(&s), SND_OK);
       SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
       SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
-      SND_CHECK_EQ(s.change_count, kind == SND_DEVICE_KIND_UNKNOWN ? 0u : 1u);
+      // Speakers and 5.1 HDMI resolve to the same neutral fields: no switch (HANDOFF 07-4).
+      SND_CHECK_EQ(s.change_count, 0u);
+      SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
     }
   }
   // Same build: COMPACT_SPEAKER ramped in and out again gives the floats of OFF once the amount is 0.

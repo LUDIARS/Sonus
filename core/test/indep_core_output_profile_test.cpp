@@ -946,6 +946,9 @@ SND_TEST(IndepOutputProfile, BuiltinTableThroughCore) {
     SND_REQUIRE_EQ(r.created, SND_OK);
     SND_CHECK_EQ(r.sys->GetBinauralInfo().path, sy.path);
     std::uint32_t prevCount = 0;
+    P::Request q0;  // HANDOFF 07-4: the applied profile at create (no device known) is the oracle's for {0,0,0,0}
+    q0.mode = SND_OUTPUT_PROFILE_AUTO;
+    P::Resolved prevW = OResolve(q0, P::DeviceInput{}, nullptr, 0, P::Caps{sy.ch, sy.path});
     for (std::uint32_t kind = 0; kind <= SND_DEVICE_KIND_VIRTUAL; ++kind) {
       for (std::uint32_t layout = 0; layout <= SND_SPEAKER_LAYOUT_OTHER; ++layout) {
         for (std::uint32_t chn : {1u, 2u, 6u}) {
@@ -959,13 +962,20 @@ SND_TEST(IndepOutputProfile, BuiltinTableThroughCore) {
           CheckStateAgainst(s, w, SND_OUTPUT_PROFILE_AUTO, "builtin");
           SND_CHECK_EQ(s.render_channels, sy.ch);
           SND_CHECK_EQ(r.sys->GetBinauralInfo().requested, w.spatialEffective == SND_SPATIAL_MODE_BINAURAL ? 1u : 0u);
-          // Every input here differs from the previous one in the used device: one selection change each.
-          SND_CHECK_EQ(s.change_count, prevCount + 1u);
+          // HANDOFF 07-4: one count per switch of the applied profile (bank or not, id, resolved fields, effective
+          // spatial mode); a change of the used device alone is not counted.
+          const bool applied = (w.source == SND_OUTPUT_PROFILE_SOURCE_BANK) !=
+                                   (prevW.source == SND_OUTPUT_PROFILE_SOURCE_BANK) ||
+                               w.profile != prevW.profile || !SameFields(w.fields, prevW.fields) ||
+                               w.spatialEffective != prevW.spatialEffective;
+          SND_CHECK_EQ(s.change_count, prevCount + (applied ? 1u : 0u));
           prevCount = s.change_count;
+          prevW = w;
         }
       }
     }
-    SND_CHECK_EQ(r.Events(), prevCount);
+    // Every input here differs from the previous one in the used device: one event each (switch or not).
+    SND_CHECK_EQ(r.Events(), (SND_DEVICE_KIND_VIRTUAL + 1u) * (SND_SPEAKER_LAYOUT_OTHER + 1u) * 3u);
   }
 }
 
@@ -1012,6 +1022,8 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutral) {
   SND_CHECK_EQ(s.snapshot, 0u);
   SND_CHECK_EQ(r.sys->GetBinauralInfo().requested, 0u);
   const std::uint32_t count = s.change_count;
+  // The OFF switch's own TRANSITIONING (if still running) is kept; the report must not start one.
+  const std::uint32_t transitioning = s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING;
   SND_CHECK_EQ(r.Dev(SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_SURROUND_5, 6), SND_OK);
   r.Step();
   s = r.S();
@@ -1019,7 +1031,8 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutral) {
   SND_CHECK_EQ(s.device_layout, SND_SPEAKER_LAYOUT_SURROUND_5);
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
   SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE, SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE);
-  SND_CHECK_EQ(s.change_count, count + 1u);
+  SND_CHECK_EQ(s.change_count, count);  // HANDOFF 07-4: a report in OFF changes the device fields only
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, transitioning);
   // Rows never apply in OFF (without a live override).
   const P::Candidate rows[] = {Row(7, 0xFFFFFFFFu, 0, SND_SPATIAL_MODE_BINAURAL, SND_LATENCY_POLICY_OFFSET_ONLY,
                                    SND_OUTPUT_STAGE_TELEVISION, 0.5f)};
@@ -2317,7 +2330,18 @@ SND_TEST(IndepOutputProfile, StartStateRoundTripForEveryRequestState) {
                     sa.mode, sb.mode, sa.source, sb.source, sa.profile, sb.profile, sa.device_kind, sb.device_kind,
                     sa.stage, sb.stage, sa.spatial_effective, sb.spatial_effective);
     }
-    SND_CHECK(std::fabs(b.r.S().transition_seconds - c.tuning.short_fade_ms / 1000.0f) <= 1e-6f);
+    // HANDOFF 07-4: the start state is a switch (short fade) only when its applied profile differs from the neutral
+    // one create has (a non-bank source with neutral fields: stage OFF, PAN, no snapshot, DEVICE); else none (0).
+    const snd_output_profile_state sr = a.r.S();
+    const bool startSwitches =
+        !(sr.source != SND_OUTPUT_PROFILE_SOURCE_BANK && sr.stage == SND_OUTPUT_STAGE_OFF &&
+          sr.spatial_requested == SND_SPATIAL_MODE_PAN && sr.spatial_effective == SND_SPATIAL_MODE_PAN &&
+          sr.snapshot == 0u && sr.latency_policy == SND_LATENCY_POLICY_DEVICE);
+    if (startSwitches) {
+      SND_CHECK(std::fabs(b.r.S().transition_seconds - c.tuning.short_fade_ms / 1000.0f) <= 1e-6f);
+    } else {
+      SND_CHECK_EQ(b.r.S().transition_seconds, 0.0f);
+    }
     // Settle b, then both start the same voices and render the same blocks: identical audio.
     b.r.Steps(39);
     a.r.all.clear();
