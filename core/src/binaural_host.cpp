@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 #include "access.hpp"
 #include "core_impl.hpp"
@@ -116,16 +117,6 @@ float Toward(float value, float target, float step) noexcept {
   return value - step <= target ? target : value - step;
 }
 
-void Publish(BinauralPriv& b, std::uint32_t limit, std::uint32_t binaural, std::uint32_t full) noexcept {
-  if (binaural > b.kernelPeak) b.kernelPeak = binaural;
-  b.infoRequested.store(b.modeTarget, std::memory_order_relaxed);
-  b.infoModeWeight.store(Bits(b.modeWeight), std::memory_order_relaxed);
-  b.infoVoiceLimit.store(limit, std::memory_order_relaxed);
-  b.infoVoicesBinaural.store(binaural, std::memory_order_relaxed);
-  b.infoVoicesFull.store(full, std::memory_order_relaxed);
-  b.infoKernelPeak.store(b.kernelPeak, std::memory_order_relaxed);
-}
-
 void SetModeStep(Impl& im, std::uint32_t fadeFrames) noexcept {
   const std::uint32_t frames = std::max(1u, std::max(im.cfg.shortFadeFrames, fadeFrames));
   im.bin.modeStep = 1.0f / static_cast<float>(frames);
@@ -171,6 +162,23 @@ bool InitVoicePath(Impl& im) noexcept {
 }
 
 }  // namespace
+
+// Seqlock write (the single writer, the audio thread): odd while the fields change; each field is a
+// release store, so a reader that sees any new field also sees the odd count (the same scheme as the
+// output profile status, output_profile.cpp). Wait-free: six stores and two counter stores.
+void BinauralPublishInfo(Impl& im, std::uint32_t limit, std::uint32_t binaural, std::uint32_t full) noexcept {
+  BinauralPriv& b = im.bin;
+  if (binaural > b.kernelPeak) b.kernelPeak = binaural;
+  const std::uint32_t q = b.infoSeq.load(std::memory_order_relaxed);
+  b.infoSeq.store(q + 1u, std::memory_order_relaxed);
+  b.infoRequested.store(b.modeTarget, std::memory_order_release);
+  b.infoModeWeight.store(Bits(b.modeWeight), std::memory_order_release);
+  b.infoVoiceLimit.store(limit, std::memory_order_release);
+  b.infoVoicesBinaural.store(binaural, std::memory_order_release);
+  b.infoVoicesFull.store(full, std::memory_order_release);
+  b.infoKernelPeak.store(b.kernelPeak, std::memory_order_release);
+  b.infoSeq.store(q + 2u, std::memory_order_release);
+}
 
 // --- control surface -------------------------------------------------------------------------
 
@@ -230,7 +238,7 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
   b.modeWeight = b.g1;
   const std::uint32_t limit = EffectiveLimit(b, im.rd.lod);
   if (b.path != SND_BINAURAL_PATH_VOICE) {
-    Publish(b, 0u, 0u, 0u);
+    BinauralPublishInfo(im, 0u, 0u, 0u);
     return;
   }
   const std::uint32_t total = im.cfg.realTotal;
@@ -244,7 +252,7 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
       }
       b.selectActive = 0u;
     }
-    Publish(b, limit, 0u, 0u);
+    BinauralPublishInfo(im, limit, 0u, 0u);
     return;
   }
   b.selectActive = 1u;
@@ -350,7 +358,7 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept {
     if (t1 == 1.0f) ++full;
   }
   // 7. Info.
-  Publish(b, limit, binaural, full);
+  BinauralPublishInfo(im, limit, binaural, full);
 }
 
 void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, const VoiceSpatialMix& mix,
@@ -486,14 +494,23 @@ System::BinauralInfo System::GetBinauralInfo() const noexcept {
   info.capacity = b.capacity;
   info.renderChannels = impl_->cfg.outChannels;
   info.path = b.path;
-  info.requested = b.infoRequested.load(std::memory_order_relaxed);
-  info.modeWeight = std::bit_cast<float>(b.infoModeWeight.load(std::memory_order_relaxed));
-  info.voiceLimit = b.infoVoiceLimit.load(std::memory_order_relaxed);
-  info.voicesBinaural = b.infoVoicesBinaural.load(std::memory_order_relaxed);
-  info.voicesFull = b.infoVoicesFull.load(std::memory_order_relaxed);
   info.quality = b.quality;
   info.kernelCap = b.kernelCap;
-  info.kernelPeak = b.infoKernelPeak.load(std::memory_order_relaxed);
+  // One block's values (seqlock, BinauralPublishInfo): retry while a write is in progress or when one
+  // happened during the read; acquire loads, so the second count is read after the fields (F-2).
+  for (std::uint32_t i = 0;; ++i) {
+    const std::uint32_t s1 = b.infoSeq.load(std::memory_order_acquire);
+    if ((s1 & 1u) == 0u) {
+      info.requested = b.infoRequested.load(std::memory_order_acquire);
+      info.modeWeight = std::bit_cast<float>(b.infoModeWeight.load(std::memory_order_acquire));
+      info.voiceLimit = b.infoVoiceLimit.load(std::memory_order_acquire);
+      info.voicesBinaural = b.infoVoicesBinaural.load(std::memory_order_acquire);
+      info.voicesFull = b.infoVoicesFull.load(std::memory_order_acquire);
+      info.kernelPeak = b.infoKernelPeak.load(std::memory_order_acquire);
+      if (b.infoSeq.load(std::memory_order_acquire) == s1) break;
+    }
+    if (i >= 64u) std::this_thread::yield();
+  }
   return info;
 }
 

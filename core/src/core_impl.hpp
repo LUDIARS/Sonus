@@ -854,7 +854,9 @@ struct BinauralPriv {
   std::uint32_t virtActive = 0;
   std::uint32_t kernelPeak = 0;
   std::uint32_t forcedResets = 0;  // tests: kernel resets decided because of forceReset (hold release, reroute)
-  // info (Render serial writes at the end of BinauralSelect, relaxed; any thread reads)
+  // info (Render serial writes at the end of BinauralSelect; any thread reads one block's values:
+  // seqlock on infoSeq, BinauralPublishInfo / GetBinauralInfo)
+  std::atomic<std::uint32_t> infoSeq{0};
   std::atomic<std::uint32_t> infoRequested{0}, infoModeWeight{0}, infoVoiceLimit{0}, infoVoicesBinaural{0},
       infoVoicesFull{0}, infoKernelPeak{0};
 };
