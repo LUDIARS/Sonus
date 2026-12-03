@@ -746,7 +746,7 @@ SND_TEST(CoreOutputStage, CostNote) {
 namespace {
 // Bursts after silence; *starts = the first frame of each burst (its region runs to the next burst).
 std::vector<float> OnsetSignal(std::vector<std::size_t>* starts) {
-  std::vector<float> d(8u * 48000u, 0.0f);
+  std::vector<float> d(10u * 48000u, 0.0f);
   std::uint32_t seed = 99u;
   std::size_t at = 9600;  // 0.2 s of silence first
   const double levels[] = {0.99, 0.5, 0.25, 0.1};
@@ -761,6 +761,16 @@ std::vector<float> OnsetSignal(std::vector<std::size_t>* starts) {
         at += 4800 + 9600;  // 0.1 s on, 0.2 s silence
       }
     }
+  }
+  // Tones below the cut-off starting at their peak after silence (a near step into the high-pass) at
+  // levels where the compressor acts little (0.1) or not at all (0.03, below its -24 dB threshold).
+  const double peakStarts[][2] = {{60.0, 0.1}, {150.0, 0.03}};
+  for (const auto& hzAmp : peakStarts) {
+    starts->push_back(at);
+    for (std::size_t i = 0; i < 4800 && at + i < d.size(); ++i) {
+      d[at + i] = static_cast<float>(hzAmp[1] * std::cos(6.283185307179586 * hzAmp[0] * double(i) / kRate));
+    }
+    at += 4800 + 9600;
   }
   for (double amp : levels) {  // noise bursts
     starts->push_back(at);
@@ -811,9 +821,14 @@ SND_TEST(CoreOutputStage, PresetsNeverRaiseTheLevel) {
   const float in = Peak(dry);
   SND_REQUIRE(in > 0.9f);
   // Whole run: strict (no tolerance beyond float rounding). Per onset: the EQ's own transient on a hard
-  // onset (before the compressor's attack acts) can exceed that onset's input peak. Measured: +1.83 %
-  // (TELEVISION, amount 1, 1 kHz at 0.99 from phase 0: 0.9901 -> 1.0082) and +1.68 % (COMPACT_SPEAKER,
-  // amount 1, 60 Hz at 0.1 from its peak); asserted <= 2.5 %. No makeup gain is involved.
+  // onset (before the compressor's attack acts) can exceed that onset's input peak. Bound from the
+  // filter model: the low cut is a second-order Butterworth high-pass (Q 0.707, zeta = 1 / sqrt(2)); its
+  // step response swings past zero by exp(-zeta pi / sqrt(1 - zeta^2)) = exp(-pi) = 0.0432 of the step,
+  // and a tone below the cut-off starting at its peak is close to a step of the tone's amplitude. The
+  // low shelf only cuts, the compressor only lowers the gain and the makeup is 0 dB, so nothing adds to
+  // it: asserted <= 0.05 (exp(-pi) plus rounding margin; +1 dB of makeup, +12 %, would fail).
+  // HANDOFF 07-2: the earlier bound 0.025 (from a measurement of onsets that did not include a
+  // peak start below the cut-off at a level the compressor leaves alone) was too low.
   const float tolerance = 1e-6f;
   for (std::uint32_t stage : {SND_OUTPUT_STAGE_COMPACT_SPEAKER, SND_OUTPUT_STAGE_TELEVISION}) {
     for (float amount : {0.5f, 1.0f}) {
@@ -844,7 +859,7 @@ SND_TEST(CoreOutputStage, PresetsNeverRaiseTheLevel) {
                       stage, static_cast<double>(amount), static_cast<double>(peak), static_cast<double>(in),
                       worstOver);
       SND_CHECK(peak <= in + tolerance);
-      SND_CHECK(worstOver <= 0.025);
+      SND_CHECK(worstOver <= 0.05);
     }
   }
 }
@@ -888,4 +903,62 @@ SND_TEST(CoreOutputStage, PresetChangeEndsWithTheTransition) {
     SND_CHECK_EQ(snd::core::RampValue(st.amount, c0 + F), 1.0f);
     SND_CHECK(snd::core::RampValue(st.amount, c0 + F - 1u) < 1.0f);
   }
+}
+
+// HANDOFF 07-1 (a freeze / re-selection with the same preset and amount must not change a sample):
+// OutputStageSetTarget with the loaded preset, the amount it has reached and nothing pending keeps
+// the ramp it has; a fresh target (another amount) still builds a new one.
+SND_TEST(CoreOutputStage, SameTargetKeepsTheRamp) {
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+  h.Steps(60);  // the 250 ms switch (47 blocks) is over
+  snd::core::Impl& im = *h.sys->impl();
+  snd::core::OutputStagePriv& st = im.outStage;
+  SND_REQUIRE_EQ(st.loaded, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_REQUIRE_EQ(snd::core::RampValue(st.amount, im.clock), 1.0f);
+  const snd::TimedRamp before = st.amount;
+  // No audio thread inside RenderBlock: this thread stands in for UpdateOutputProfile.
+  snd::core::OutputStageSetTarget(im, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 1.0f, 1000u);
+  SND_CHECK_EQ(std::memcmp(&st.amount, &before, sizeof(before)), 0);
+  SND_CHECK_EQ(st.pending, 0u);
+  snd::core::OutputStageSetTarget(im, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0.5f, 1000u);
+  SND_CHECK_EQ(st.amount.from, 1.0f);
+  SND_CHECK_EQ(st.amount.to, 0.5f);
+  SND_CHECK_EQ(st.amount.startClock, im.clock);
+  SND_CHECK_EQ(st.amount.durationSamples, 1000u);
+}
+
+// HANDOFF 07-1: a ramp whose two ends are equal is processed as steady. With a = 1 the output is the
+// wet signal bit for bit, as with the settled ramp (y += 1 * (w - y) can be one ulp off w).
+SND_TEST(CoreOutputStage, RampWithEqualEndsIsSteady) {
+  std::vector<float> mono(48000);
+  for (std::size_t i = 0; i < mono.size(); ++i) {  // a 200 Hz triangle + a 3 kHz square
+    const std::size_t a = i % 240u, b = i % 16u;
+    const float tri = a < 120u ? static_cast<float>(a) / 120.0f - 0.5f : 0.5f - static_cast<float>(a - 120u) / 120.0f;
+    mono[i] = 0.4f * tri + 0.1f * (b < 8u ? 1.0f : -1.0f);
+  }
+  std::vector<float> out[2];
+  for (int twin = 0; twin < 2; ++twin) {
+    Harness h(Config());
+    SND_REQUIRE_EQ(h.created, SND_OK);
+    SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("b", LoopBank(2, Interleave(mono, 2), mono.size()).Build(HashId("b")))),
+                   SND_BANK_STATE_LOADED);
+    SND_REQUIRE_EQ(h.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_BUILTIN_SPEAKER)), SND_OK);
+    SND_REQUIRE(h.sys->Play(HashId("src"), snd_emitter_handle{0}, nullptr).value != 0);
+    h.Steps(60);  // the 250 ms switch (47 blocks) is over
+    snd::core::Impl& im = *h.sys->impl();
+    SND_REQUIRE_EQ(snd::core::RampValue(im.outStage.amount, im.clock), 1.0f);
+    // Twin 1: the same value 1 as a running ramp {1 -> 1} over the next 20 blocks.
+    if (twin == 1) im.outStage.amount = snd::TimedRamp{1.0f, 1.0f, im.clock, 20u * kN, 0u};
+    h.Clear();
+    h.Steps(20);
+    out[twin] = h.all;
+  }
+  SND_REQUIRE_EQ(out[0].size(), out[1].size());
+  std::size_t differ = 0;
+  for (std::size_t i = 0; i < out[0].size(); ++i) {
+    differ += std::memcmp(&out[0][i], &out[1][i], sizeof(float)) != 0 ? 1u : 0u;
+  }
+  SND_CHECK_EQ(differ, 0u);
 }

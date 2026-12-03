@@ -102,6 +102,7 @@ void OutputStageSetTarget(Impl& im, std::uint32_t stage, float amount, std::uint
   const float target = on ? (amount > 1.0f ? 1.0f : (amount > 0.0f ? amount : 0.0f)) : 0.0f;
   const ClockSample now = im.clock;
   const float cur = RampValue(st.amount, now);
+  const bool wasPending = st.pending != 0u;
   st.pending = 0u;
   if (!on) {
     st.amount = TimedRamp{cur, 0.0f, now, frames, 0u};
@@ -113,6 +114,9 @@ void OutputStageSetTarget(Impl& im, std::uint32_t stage, float amount, std::uint
     return;
   }
   if (stage == st.loaded) {
+    // Already there (the ramp ends at the target and has reached it, nothing pending): keep the ramp,
+    // so a re-selection with the same preset and amount changes no sample (HANDOFF 07-1).
+    if (!wasPending && st.amount.to == target && cur == target) return;
     st.amount = TimedRamp{cur, target, now, frames, 0u};
     return;
   }
@@ -146,7 +150,10 @@ void RunRange(OutputStagePriv& st, float* out, ClockSample c0, std::uint32_t fro
   const ParamBlock compBlock{st.compParams, st.compParams, kCompParams, 0u, nullptr};
   dsp::EffectProcess(st.eq, in, wet, ch, len, &eqBlock);
   dsp::EffectProcess(st.comp, in, wet, ch, len, &compBlock);
-  const bool steady = r.durationSamples == 0u || c0 + from >= r.startClock + r.durationSamples;
+  // A ramp with from == to is steady too: a = 1 then copies wet exactly (y += 1 (w - y) can differ by
+  // one ulp).
+  const bool steady =
+      r.durationSamples == 0u || r.from == r.to || c0 + from >= r.startClock + r.durationSamples;
   for (std::uint32_t c = 0; c < ch; ++c) {
     float* y = out + std::size_t{c} * n + from;
     const float* w = wet[c];

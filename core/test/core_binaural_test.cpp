@@ -9,6 +9,7 @@
 //   mode step = 1 / max(shortFadeFrames, fadeFrames) per frame; ITD at 90 deg = kMaxItdSeconds.
 // LOD is off unless a test says otherwise; the mode is driven by System::SetSpatialModeForTesting.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -1517,4 +1518,77 @@ SND_TEST(CoreBinaural, CrossfadeNotchIsClickFree) {
   double dip = 1e9;
   for (std::size_t k = 10; k < 10 + 94; ++k) dip = std::min(dip, rms(to.out, std::min<std::size_t>(k, 79)));
   snd::test::Note("far-ear dip during the ramp: %.1f dB below the quieter end point", 20 * std::log10(dip / quiet));
+}
+
+// F-2: GetBinauralInfo returns one block's values. A stand-in for the audio thread (the single
+// writer, no RenderBlock runs meanwhile) publishes two consistent sets in turn; readers on two other
+// threads must only ever see one of the two sets, never a mix (before the seqlock, each field was a
+// separate relaxed load and a read could mix two blocks, e.g. voices_full > voices_binaural).
+SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  snd::core::Impl& im = *h.sys->impl();
+  SND_REQUIRE_EQ(im.bin.path, SND_BINAURAL_PATH_VOICE);
+  struct Set {
+    std::uint32_t requested;
+    float weight;
+    std::uint32_t limit, binaural, full;
+  };
+  static constexpr Set kSets[2] = {{0u, 0.25f, 3u, 3u, 2u}, {1u, 1.0f, 8u, 8u, 7u}};  // every field differs
+  im.bin.modeTarget = kSets[0].requested;
+  im.bin.modeWeight = kSets[0].weight;
+  snd::core::BinauralPublishInfo(im, kSets[0].limit, kSets[0].binaural, kSets[0].full);
+  constexpr std::uint64_t kReadsWanted = 200000;      // per reader
+  constexpr std::uint64_t kMaxPublishes = 200000000;  // bound on the writer
+  std::atomic<std::uint32_t> done{0};
+  std::atomic<std::uint64_t> reads[2] = {0, 0}, mixed[2] = {0, 0}, fullAboveBinaural{0};
+  std::atomic<std::uint64_t> publishes{0};
+  std::thread writer([&] {
+    std::uint64_t i = 0;
+    while (i < kMaxPublishes && (reads[0].load(std::memory_order_relaxed) < kReadsWanted ||
+                                 reads[1].load(std::memory_order_relaxed) < kReadsWanted)) {
+      const Set& s = kSets[i & 1u];
+      im.bin.modeTarget = s.requested;
+      im.bin.modeWeight = s.weight;
+      snd::core::BinauralPublishInfo(im, s.limit, s.binaural, s.full);
+      ++i;
+    }
+    publishes.store(i);
+    done.store(1u);
+  });
+  std::thread readers[2];
+  for (int t = 0; t < 2; ++t) {
+    readers[t] = std::thread([&, t] {
+      while (done.load(std::memory_order_relaxed) == 0u) {
+        const snd::core::System::BinauralInfo v = h.sys->GetBinauralInfo();
+        bool one = false;
+        for (const Set& s : kSets) {
+          one = one || (v.requested == s.requested && v.modeWeight == s.weight && v.voiceLimit == s.limit &&
+                        v.voicesBinaural == s.binaural && v.voicesFull == s.full);
+        }
+        if (!one && mixed[t].fetch_add(1u, std::memory_order_relaxed) == 0u) {
+          snd::test::Note("first mixed read: requested %u weight %g limit %u binaural %u full %u", v.requested,
+                          static_cast<double>(v.modeWeight), v.voiceLimit, v.voicesBinaural, v.voicesFull);
+        }
+        if (v.voicesFull > v.voicesBinaural) fullAboveBinaural.fetch_add(1u, std::memory_order_relaxed);
+        reads[t].fetch_add(1u, std::memory_order_relaxed);
+      }
+    });
+  }
+  writer.join();
+  for (std::thread& r : readers) r.join();
+  snd::test::Note("%llu publishes; reads %llu / %llu; mixed %llu / %llu; voices_full > voices_binaural %llu",
+                  static_cast<unsigned long long>(publishes.load()), static_cast<unsigned long long>(reads[0].load()),
+                  static_cast<unsigned long long>(reads[1].load()), static_cast<unsigned long long>(mixed[0].load()),
+                  static_cast<unsigned long long>(mixed[1].load()),
+                  static_cast<unsigned long long>(fullAboveBinaural.load()));
+  SND_CHECK_MSG(reads[0].load() >= kReadsWanted && reads[1].load() >= kReadsWanted,
+                "the readers did not reach %llu reads within %llu publishes", static_cast<unsigned long long>(kReadsWanted),
+                static_cast<unsigned long long>(kMaxPublishes));
+  SND_CHECK_EQ(mixed[0].load() + mixed[1].load(), 0u);
+  SND_CHECK_EQ(fullAboveBinaural.load(), 0u);
+  // The values the queries rely on come back intact (the last set the writer published).
+  const snd::core::System::BinauralInfo last = h.sys->GetBinauralInfo();
+  SND_CHECK_EQ(last.kernelPeak, 8u);
+  SND_CHECK_EQ(last.capacity, 16u);
 }
