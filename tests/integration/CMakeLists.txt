@@ -145,3 +145,8 @@ function(snd_music_defect name)
   set_tests_properties(Defect_music_${name}_test PROPERTIES TIMEOUT 600)
 endfunction()
 
+# Independent end-to-end test of bank output profiles (WP-09): project -> buildtool -> bank -> public API.
+snd_add_test(integration_indep_output_profile_pipeline_test
+  SOURCES indep_output_profile_pipeline_test.cpp
+  LINK sonus sonus_buildtool sonus_mocks)
+set_tests_properties(integration_indep_output_profile_pipeline_test PROPERTIES TIMEOUT 600)
