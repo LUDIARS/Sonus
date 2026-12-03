@@ -233,7 +233,7 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 - `physics_indep_play`、`physics_bank_test`、`physics_playback_test`、`livelink_indep_s7_live_test`、`api_indep_runtime_test`: 全テストを並列で回したときに、それぞれ 1 回ずつ落ちた。どれも単独では 5 回中 5 回通る。今回の変更は physics と livelink に触っていない（api_indep_runtime_test は既存のテスト）。
 
 - `physics_indep_final`（`IndepFinal.Defect_LongSuspendWithPhysicsCannotResume`、`indep_final_test.cpp:425` の `f.Ok()`）: 2026-12-03 に 09 の独立テスト側が gcc の Release（-O3）で全テストを 4 並列で回したとき（ほかのビルドも同時に動いていた）に 1 回落ちた。単独では 5 回中 5 回通った。今回の変更は physics に触っていない。
-- `livelink` のテスト 1 本: 2026-12-03 に 10 の実装側が、アドレス検査の構成で負荷がかかると落ちることがあると知らせてきた（どのテストかは 10 の報告で確かめてから、ここに書き直す）。
+- `integration_indep_livelink_d87c_test`（`NextServerStartsDuringTheRevert`）: 2026-12-03 に 10 の実装側がアドレス検査の構成で全テストを回したときに 1 回落ちた。単独では 5 回中 5 回通った。実装側の見立て（まだ確かめていない）: サーバーが `OverrideParam` の Ack を、コマンドの領域を公開する前に送る（`server.cpp:1159-1162`）のに、テストは Ack のあと決まった 24 ブロックしか回さない（テストの 183〜184 行）。10 のコードが原因ではない、という見立て。979a121 でも同じ順序かどうかを報告に書かせる。
 
 落ちたら、そのテストだけを 5 回回して回数を記録する。ほかの失敗は無視しない。
 
@@ -370,6 +370,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 5419899 | Praesidium | 統括 | passed。指摘 0、単位 136、解析できなかった単位なし |
 | 568b04e（08 の実装側の直し f78a52d も入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 337`（登録 338 件） |
 | 3568929（コードは 568b04e と同じ。文書だけが増えた） | Praesidium | 統括 | passed。指摘 0、単位 137、解析できなかった単位なし |
+| 3568929 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
@@ -400,6 +401,8 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 - 10 が直した既存のテスト: 指示書が名指しした 2 つ（`indep_s7_unit_test`、`indep_s7_fuzz_test` の「未知の種別」の番号 0x001D / 0x010D → 0x001F / 0x010E）と、版の番号 1 → 2 を固定している行（`indep_s7_unit_test`、`indep_s7_live_test` 3 か所、`livelink_v11_unit_test`、`livelink_v11_live_test` 5 か所）、`indep_s7_record_test` に「Begin の直後に Output が 1 つ」の検査の追加。このほかに、指示書が名前を挙げていない `tests/integration` の 2 行も直している: `indep_livelink_command_check_test.cpp:195` の「未知の上書きの種類」を 3 → 4（3 は 1.2 で `OutputDevice` になった）、`indep_livelink_recheck2_test.cpp:199` の、記録を写す補助の「アリーナ以外は 16 バイト」→「その記録の長さ全部」（`Output` は 40 バイト）。どちらも 1.1 の事実を固定していた行で、検査している性質（未知の種類は断る、目印は再生を通る）は変わらず、弱くなっていない。指示書の「版や既知の種別を固定しているテスト」と同じ扱いにして受け入れた（統括の判断。指示書に無かった問いなので、既定を 1 つ選んで進め、ここに書く）。10 の反証の観点にも入れてある。
 - 08 の直しで、既存のテストから検査が 2 つ消えている（代わりが見当たらない）: `ApiDownmix.CentreAndSurroundFoldIntoStereo` の「2 つの取り込みのフレーム数が同じ」、`ApiDownmix.OlderLayoutsKeepTheDrop` の `ref.channels == 6`。実装側に、戻すか、直す前・後・理由を報告するよう伝えた（09:26 UTC）。返事が来るまで 08 は進めるが、完了にはしない。
 - 08 の実装側からの知らせ（未検証）: 共有の試験台（`api/test/api_rig.hpp`）の `WaitRefill` は、チャンネル数が切り替わった直後、ドライバが捨てた古い形式のフレームまで数えるので、足りないリングから 1 周期ぶんを流してアンダーランになることがある。実装側のテスト 1 本はこれが原因で落ちていた（1200 回中 3 回）。CI で落ち続けている `ManualByKindIgnoresLaterDeviceChanges` も 1 チャンネルの機器へ切り替えるので、08 の独立テスト側に最初の手がかりとして渡す（指示文に書いた）。これが原因だとはまだ言えない。
+
+**ツール込みの構成が赤くなった件（12-03 09:47 UTC に 10 の実装側が知らせた）**: 10 の実装（c5d2e1b、先頭 5419899）は、ツール込みの構成（`-DSND_BUILD_TOOL_CORE=ON`）を回す前に push された。その構成では 409 件中 2 件が落ちる: `tool_live_sync_test`（`tool/test/live_sync_test.cpp:45`、`peerMinor == 1`、実際は 2）と `tool_profiler_streams_test`（`tool/test/profiler_streams_test.cpp:73`、同じ）。どちらもライブリンクの版の小さい番号を 1 に固定している既存のテストで、毎回落ちる。統括が自分で回す構成（gcc Debug、Release のビルド、Praesidium）と CI の 5 つのジョブにはツール込みの構成が無いので、統括の検証では見えなかった。10 の指示書は「版を固定しているツールのテストは 11 が直す。10 は `tool/` に触らない」としているが、通らないテストを共有ブランチに置かない決まりのほうが厳しいので、10 の実装側にこの 2 つの数字だけを 1 → 2 に直させる（統括の判断。別のコミットで、ツール込みの構成と gcc Debug の全テストが通ってから push。直す前・後・理由は 10 の報告に書かせる）。直しが入るまで、5419899 から先の先頭は、ツール込みの構成で 2 件落ちる。再発を防ぐため、子セッションの共通の決まり（`prompts/b-common.md`）に「コードを最初に push する前に、gcc Debug とツール込みの構成の両方で全テストを回す」を足した。統括も、コードが push されるたびにツール込みの構成を回すことにする（これまでは 11 のときだけ回す決まりだった）。
 
 子セッションからの質問と返事:
 
