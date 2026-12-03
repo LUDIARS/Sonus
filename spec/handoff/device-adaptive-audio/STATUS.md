@@ -351,7 +351,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | WP | 役割 | セッション | 起動（UTC） | 状態 |
 | --- | --- | --- | --- | --- |
 | 07 | 実装側の直し（1〜4 と F-2） | `session_01K4Pd9Q1a8K69CgnnhRsaX4` | 12-03 07:17 | 完了（10:15 UTC に報告。直し 998e5b2・5b08c93・5e816ba、報告 ddabd8b）。独立テスト側の指摘の直しのために待機 |
-| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 直し（f78a52d）と報告（2e31ac5、10:54 UTC）は push 済み。11:05 UTC に、消えた検査 1 件の復元と、スレッド検査での繰り返しの回数の記入を頼んだ |
+| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 直し（f78a52d）と報告（2e31ac5、10:54 UTC）は push 済み。10:57 UTC に、消えた検査 1 件の復元と、スレッド検査での繰り返しの回数の記入を頼んだ |
 | 09 | 独立テスト | `session_01K4Pd9PNeraT2hdhgi9e6aW` | 12-03 07:17 | 完了（09:25 UTC に報告。テスト 21db74d・5d2b021、報告 265b591） |
 | 07 | 独立テスト側（直しのあと） | `session_01K4Pd9RcAWq8gex1zV6EGBX` | 12-03 09:29 | テストの追加と導き直しは push 済み（edac8aa、先頭 e92c536）。残り: スレッド検査のタイムアウトの原因調べ、繰り返し、変異の確認、報告 |
 | 10 | 実装の続き | `session_01K4Pd9RW2ujrejsjioeTNoD` | 12-03 07:17 | 実装（c5d2e1b）、ツールのテスト 2 件の直し（0a56714）、報告（72a11fe、10:01 UTC に知らせ、先頭 cf2bb0b）まで push 済み。Praesidium の単位 2 つの追加（62c9173、10:35 UTC）も済んだ。独立テストと反証の指摘の直しのために待機 |
@@ -410,7 +410,7 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 
 `DeviceChangeThatChangesTheResultStillSwitches` は直しの前のコードでも通る（切り替えが残っていることを確かめるテストで、直しを外しても落ちないのは意図どおり）。`FreezeWithAnActiveStageChangesNoSample` は 998e5b2 だけを外しても通る（「保つ」が切り替えの経路を通らなくなったため）。出力段だけの直しは上の 2 本が受け持つ。
 
-08 の直し（f78a52d）についても同じ確かめをした（12-03 10:58 UTC ごろ、別の作業ツリー、87a1528、gcc Debug、Opus なし）: `api/compose/c_api.cpp` の `snd_update` から、更新の直後の `RetryDeviceInput` の 1 行を外すと、`ApiOutputProfile.FullArenaRetriesTheDeviceInput`（848 行、`!deviceInputPending`）と `ApiOutputProfile.FullArenaBeforeEveryUpdateStillRecordsTheDeviceInput`（892、893、895 行。「毎回アリーナが満杯のまま 400 フレームたってもヘッドホンのプロファイルにならない」）が落ちる。外す前は 20 本とも通る。外したのは作業ツリーの中だけ。
+08 の直し（f78a52d）についても同じ確かめをした（12-03 10:55 UTC ごろ、別の作業ツリー、87a1528、gcc Debug、Opus なし）: `api/compose/c_api.cpp` の `snd_update` から、更新の直後の `RetryDeviceInput` の 1 行を外すと、`ApiOutputProfile.FullArenaRetriesTheDeviceInput`（848 行、`!deviceInputPending`）と `ApiOutputProfile.FullArenaBeforeEveryUpdateStillRecordsTheDeviceInput`（892、893、895 行。「毎回アリーナが満杯のまま 400 フレームたってもヘッドホンのプロファイルにならない」）が落ちる。外す前は 20 本とも通る。外したのは作業ツリーの中だけ。
 
 実装側が同じ push で直した独立テストの 4 つの検査（5e816ba）は、期待値をテスト自身の模型（`OResolve` の結果どうしの比較、作った直後の中立の状態）から出していて、実装の値を写してはいない。07 の独立テスト側が導き直す。
 
@@ -419,7 +419,7 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 - 凍結ヘッダで 979a121 から消えた行・変わった行は 10 行になった（これまでの 9 行 + `livelink_protocol.hpp` の `kProtocolMinor` の行。10 の指示書が名指ししている）。08 の直しが変えた `sonus.h` の 2 つのコメント（`snd_set_device_callback` の順序の例外、`snd_select_output_profile` の読み込まれていない id）は、この作業で足した行で、`HANDOFF.md` 3 節の 08 の 1 と A-1 の直し。
 - 10 が直した既存のテスト: 指示書が名指しした 2 つ（`indep_s7_unit_test`、`indep_s7_fuzz_test` の「未知の種別」の番号 0x001D / 0x010D → 0x001F / 0x010E）と、版の番号 1 → 2 を固定している行（`indep_s7_unit_test`、`indep_s7_live_test` 3 か所、`livelink_v11_unit_test`、`livelink_v11_live_test` 5 か所）、`indep_s7_record_test` に「Begin の直後に Output が 1 つ」の検査の追加。このほかに、指示書が名前を挙げていない `tests/integration` の 2 行も直している: `indep_livelink_command_check_test.cpp:195` の「未知の上書きの種類」を 3 → 4（3 は 1.2 で `OutputDevice` になった）、`indep_livelink_recheck2_test.cpp:199` の、記録を写す補助の「アリーナ以外は 16 バイト」→「その記録の長さ全部」（`Output` は 40 バイト）。どちらも 1.1 の事実を固定していた行で、検査している性質（未知の種類は断る、目印は再生を通る）は変わらず、弱くなっていない。指示書の「版や既知の種別を固定しているテスト」と同じ扱いにして受け入れた（統括の判断。指示書に無かった問いなので、既定を 1 つ選んで進め、ここに書く）。10 の反証の観点にも入れてある。
 - 08 の直しで、既存のテストから検査が 2 つ消えている（代わりが見当たらない）: `ApiDownmix.CentreAndSurroundFoldIntoStereo` の「2 つの取り込みのフレーム数が同じ」、`ApiDownmix.OlderLayoutsKeepTheDrop` の `ref.channels == 6`。実装側に、戻すか、直す前・後・理由を報告するよう伝えた（09:26 UTC）。返事が来るまで 08 は進めるが、完了にはしない。
-- 08 の実装側の報告（2e31ac5）での答え: 「2 つの取り込みのフレーム数が同じ」は、両方の取り込みを同じ長さ（`kCompareFrames`）に切るようにしたので外した、という説明（受け入れた。代わりに、長さそのものの検査を足すよう頼んだ）。`ref.channels == 6` は説明が無かったので、戻すよう頼んだ（11:05 UTC）。
+- 08 の実装側の報告（2e31ac5）での答え: 「2 つの取り込みのフレーム数が同じ」は、両方の取り込みを同じ長さ（`kCompareFrames`）に切るようにしたので外した、という説明（受け入れた。代わりに、長さそのものの検査を足すよう頼んだ）。`ref.channels == 6` は説明が無かったので、戻すよう頼んだ（10:57 UTC）。
 - 08 の実装側が 568b04e で回した結果（子セッションの報告。統括は見ていない）: gcc Debug、clang 18、gcc Release、アドレス検査、スレッド検査はどれも `100% tests passed, 0 tests failed out of 337`（スレッド検査の `indep_core_binaural_test` は 300.33 秒）。ツール込みの構成は 409 件中 2 件が落ちた（上の「ツール込みの構成が赤くなった件」の 2 本。08 のファイルではない）。Praesidium は passed、指摘 0、単位 137。繰り返し（gcc Debug、単独 200 回と 4 並列 × 50 回）は、直した 8 つのケースがどれも 200 回中 200 回通った。スレッド検査での繰り返しは、報告の時点で途中。
 - 08 の実装側が選んだこと（指示書に無かった問い。報告の 11 節）: 5.1 → 4.0 の畳み込みの行は、どの文書にも無い。`pan.hpp` の決まり（残るチャンネルはそのまま、5.1 のサラウンドは 4.0 の後ろの組に 1、センターは L と R に 1/√2、LFE は捨てる）から導き、コードの数字（導いたものと一致）をテストに固定した。コードは変えていない。別の畳み込みにしたい場合は、オーナーが決める（最後の報告に書く）。
 - 08 の実装側からの知らせ（未検証）: 共有の試験台（`api/test/api_rig.hpp`）の `WaitRefill` は、チャンネル数が切り替わった直後、ドライバが捨てた古い形式のフレームまで数えるので、足りないリングから 1 周期ぶんを流してアンダーランになることがある。実装側のテスト 1 本はこれが原因で落ちていた（1200 回中 3 回）。CI で落ち続けている `ManualByKindIgnoresLaterDeviceChanges` も 1 チャンネルの機器へ切り替えるので、08 の独立テスト側に最初の手がかりとして渡す（指示文に書いた）。これが原因だとはまだ言えない。
