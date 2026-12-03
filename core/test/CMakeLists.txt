@@ -142,6 +142,9 @@ set_tests_properties(indep_core_binaural_mt_test PROPERTIES TIMEOUT 600)
 # Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_output_profile_test
 snd_add_test(indep_core_output_profile_test SOURCES indep_core_output_profile_test.cpp LINK ${_core_test_link} sonus_music)
 set_tests_properties(indep_core_output_profile_test PROPERTIES TIMEOUT 600)
+# Independent tests of bank profile rows (OPRF, bank format 2.2) through core (WP-09, seam S7).
+snd_add_test(indep_core_output_profile_bank_test SOURCES indep_core_output_profile_bank_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_output_profile_bank_test PROPERTIES TIMEOUT 600)
 # The output stage as a black box; "off" against WP-06's baseline goldens (read only, compare mode).
 snd_add_test(indep_core_output_stage_test SOURCES indep_core_output_stage_test.cpp LINK ${_core_test_link}
   GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
