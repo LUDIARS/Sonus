@@ -410,6 +410,8 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 
 `DeviceChangeThatChangesTheResultStillSwitches` は直しの前のコードでも通る（切り替えが残っていることを確かめるテストで、直しを外しても落ちないのは意図どおり）。`FreezeWithAnActiveStageChangesNoSample` は 998e5b2 だけを外しても通る（「保つ」が切り替えの経路を通らなくなったため）。出力段だけの直しは上の 2 本が受け持つ。
 
+08 の直し（f78a52d）についても同じ確かめをした（12-03 10:58 UTC ごろ、別の作業ツリー、87a1528、gcc Debug、Opus なし）: `api/compose/c_api.cpp` の `snd_update` から、更新の直後の `RetryDeviceInput` の 1 行を外すと、`ApiOutputProfile.FullArenaRetriesTheDeviceInput`（848 行、`!deviceInputPending`）と `ApiOutputProfile.FullArenaBeforeEveryUpdateStillRecordsTheDeviceInput`（892、893、895 行。「毎回アリーナが満杯のまま 400 フレームたってもヘッドホンのプロファイルにならない」）が落ちる。外す前は 20 本とも通る。外したのは作業ツリーの中だけ。
+
 実装側が同じ push で直した独立テストの 4 つの検査（5e816ba）は、期待値をテスト自身の模型（`OResolve` の結果どうしの比較、作った直後の中立の状態）から出していて、実装の値を写してはいない。07 の独立テスト側が導き直す。
 
 10 の実装（c5d2e1b）と 08 の直し（f78a52d）について、統括が差分を読んで確かめたこと（12-03 09:25 UTC ごろ）:
