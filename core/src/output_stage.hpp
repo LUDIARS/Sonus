@@ -10,10 +10,13 @@
 // gain would reach an onset after quiet in full before the attack pulls the gain down and would
 // create an over (0.99 in gave a 1.45 peak with +4 dB). A louder small-speaker sound is for the game
 // to author, through a bank profile (snapshot) ahead of its own limiter.
-// What remains is the EQ's own transient on a hard onset, before the compressor's attack acts
-// (measured, core_output_stage_test PresetsNeverRaiseTheLevel): +1.83 % with TELEVISION at amount 1
-// (1 kHz at 0.99 from phase 0: 0.9901 -> 1.0082) and +1.68 % with COMPACT_SPEAKER at amount 1 (60 Hz
-// at 0.1 starting at its peak). No ceiling is applied (owner decision).
+// What remains is the EQ's own transient on a hard onset, before the compressor's attack acts: the
+// low cut is a second-order Butterworth high-pass (Q 0.707, zeta = 1 / sqrt(2)), whose step response
+// swings past zero by exp(-zeta pi / sqrt(1 - zeta^2)) = exp(-pi) = 4.32 % of the step. A tone below
+// the cut-off that starts at its peak after silence is close to such a step, so the output can exceed
+// the input peak by up to about 4.3 % (0.37 dB); measured 3.7 % (COMPACT_SPEAKER, 60 Hz at 0.1 from its
+// peak; indep_core_output_stage_test). The low shelf only cuts and the compressor only lowers the gain.
+// No ceiling is applied (owner decision).
 //
 // The memory is taken at create for every system (also mode OFF): a mode change or the tool's device
 // preview can switch the stage on in any running game (FINAL §1.6).
