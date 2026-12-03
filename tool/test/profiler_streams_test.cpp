@@ -70,7 +70,7 @@ SND_TEST(ToolProfilerStreams, DetailViewsFillFromTheGame) {
            !p.Log(LogFilter{{}, true, false, true, blip, ~0u}).empty();
   });
   SND_REQUIRE(filled);
-  SND_CHECK_EQ(p.peerMinor(), 1u);
+  SND_CHECK_EQ(p.peerMinor(), 2u);
   SND_CHECK_EQ(p.subscribedMask(), ProfilerMaskFor(p.views(), 1));
   for (const CpuPoint& c : p.cpu()) {
     SND_CHECK(c.timing.budgetMicroseconds > 0.0f);
