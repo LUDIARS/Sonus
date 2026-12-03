@@ -3253,3 +3253,68 @@ SND_TEST(IndepOutputProfile, CountingRuleReplayStartStateDoesNotArmTheShortFade)
     SND_CHECK(b.cap->replayNext == rec->arenas);
   }
 }
+
+// D-231 (the latency policy and offset change reported timings only, never the sound) with brief §5 (the stage amount
+// ramps only towards a new target): a switch whose new profile keeps the output-stage preset and amount, pan and no
+// snapshot, and changes only the latency policy and offset, changes no output sample. Twin systems, one of which gets
+// the switch (a bank row replacing the built-in of the same device), render bit-identically through the whole
+// transition and after it.
+SND_TEST(IndepOutputProfile, SwitchKeepingTheStageChangesNoSample) {
+  struct Case {
+    const char* what;
+    P::DeviceInput d;
+    std::uint32_t stage;
+  };
+  const Case cases[] = {
+      {"built-in speaker (COMPACT)", {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN, SND_SPEAKER_LAYOUT_STEREO, 2},
+       SND_OUTPUT_STAGE_COMPACT_SPEAKER},
+      {"HDMI TV (TELEVISION)", {SND_DEVICE_KIND_HDMI, SND_DEVICE_TRANSPORT_HDMI, SND_SPEAKER_LAYOUT_STEREO, 2},
+       SND_OUTPUT_STAGE_TELEVISION},
+  };
+  for (const Case& k : cases) {
+    snd_config c = Cfg();
+    c.output_profile_transition_ms = 300.0f;
+    ToneRig a(c), b(c);  // a gets the switch, b does not
+    SND_REQUIRE_EQ(a.r.created, SND_OK);
+    SND_REQUIRE_EQ(b.r.created, SND_OK);
+    for (Rig* r : {&a.r, &b.r}) {
+      SND_CHECK_EQ(r->sys->SetOutputDevice(k.d), SND_OK);
+      r->Steps(80);  // the built-in's own transition is over
+      r->all.clear();
+    }
+    const snd_output_profile_state before = a.r.S();
+    SND_CHECK_EQ(before.stage, k.stage);
+    SND_CHECK_EQ(before.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+    SND_CHECK_EQ(before.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+    // A bank row for this device with the same stage at amount 1, pan, no snapshot; another latency policy.
+    P::Candidate row = Row(81, K(k.d.kind), 0, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET, k.stage, 0.125f);
+    row.fields.stageAmount = 1.0f;
+    a.r.sys->SetOutputProfileRowsForTesting(&row, 1);
+    SND_CHECK_EQ(a.r.sys->SetOutputDevice(k.d), SND_OK);  // the same device again: the selection runs
+    a.r.Step();
+    b.r.Step();
+    const snd_output_profile_state s = a.r.S();
+    SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+    SND_CHECK_EQ(s.profile, 81u);
+    SND_CHECK_EQ(s.stage, k.stage);
+    SND_CHECK_EQ(s.stage_amount, 1.0f);
+    SND_CHECK_EQ(s.latency_policy, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET);
+    SND_CHECK_EQ(s.change_count, before.change_count + 1u);  // it is a switch (another profile is applied)
+    SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
+    a.r.Steps(80);
+    b.r.Steps(80);
+    SND_CHECK_EQ(a.r.S().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+    if (!Bits(a.r.all, b.r.all)) {
+      std::size_t first = 0;
+      float worst = 0.0f;
+      for (std::size_t i = 0; i < a.r.all.size() && i < b.r.all.size(); ++i) {
+        const float dd = std::fabs(a.r.all[i] - b.r.all[i]);
+        if (dd > 0.0f && worst == 0.0f) first = i / a.r.Ch();
+        worst = std::max(worst, dd);
+      }
+      SND_CHECK_MSG(false, "%s: the switch changed the output from frame %zu (max |diff| %g)", k.what, first,
+                    double(worst));
+    }
+    a.r.sys->SetOutputProfileRowsForTesting(nullptr, 0);
+  }
+}
