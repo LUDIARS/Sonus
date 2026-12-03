@@ -42,7 +42,7 @@ SND_TEST(LiveSync, MatchingBuildIsLiveWithNothingToSend) {
   SND_REQUIRE(r.Settled());
   SND_CHECK(r.sync->check().valid);
   SND_CHECK(r.sync->check().banksKnown);
-  SND_CHECK_EQ(r.sync->check().peerMinor, 1u);
+  SND_CHECK_EQ(r.sync->check().peerMinor, 2u);
   SND_REQUIRE_EQ(r.sync->check().banks.size(), 1u);
   SND_CHECK(r.sync->check().banks[0].verdict == BankVerdict::Same);
   SND_CHECK_EQ(r.sync->stats().sent, 0u);
