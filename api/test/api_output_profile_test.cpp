@@ -71,6 +71,13 @@ std::vector<std::uint8_t> Bank() {
   b.assets.push_back(coretest::TAsset{snd::HashId("tone"), 1, 48000, coretest::Sine(48000, 200.0, 48000, 0.3f), 0, 48000});
   b.events.push_back(Loop3d("noise3d", 0));
   b.events.push_back(Loop3d("tone3d", 1));
+  std::vector<float> c6(48000 * 6, 0.0f);
+  const std::vector<float> s200 = coretest::Sine(48000, 200.0, 48000, 0.3f);
+  for (std::size_t i = 0; i < 48000; ++i) c6[i * 6 + 2] = s200[i];
+  b.assets.push_back(coretest::TAsset{snd::HashId("c6"), 6, 48000, c6, 0, 48000});
+  coretest::TEvent centre = Loop3d("centre6", 2);
+  centre.flags = 0;  // 2D: the 6 channels land on the 6 render channels as they are
+  b.events.push_back(centre);
   return b.Build(snd::HashId("bank"));
 }
 
@@ -130,6 +137,17 @@ bool StepUntil(Rig& r, F pred) {
     r.Step();
   }
   return pred(State(r.sys));
+}
+
+// One period in which the next rendered block is known: the driver's ring is full before snd_update (the
+// audio thread idle), so what this update publishes applies at the first block rendered after the pump,
+// and that block is rendered when WaitRefill returns. The audio thread is idle again then, so the queries
+// read one block's figures. false: a refill took longer than 20 s.
+bool ExactStep(Rig& r) {
+  if (!r.WaitRefill()) return false;
+  snd_update(r.sys);
+  r.device.Pump(1);
+  return r.WaitRefill();
 }
 
 bool IsBinaural(const snd_output_profile_state& s) {
@@ -230,6 +248,9 @@ SND_TEST(ApiOutputProfile, DeviceChangeSwitchesTheProfile) {
   snd_binaural_info b = Bin(r.sys);
   SND_CHECK_EQ(b.requested, 1u);
   SND_CHECK_EQ(b.mode_weight, 1.0f);
+  SND_CHECK_EQ(b.voice_limit, b.capacity);  // LOD off (SmallConfig): the limit is the capacity
+  SND_CHECK_EQ(b.capacity, 16u);
+  SND_CHECK_EQ(b.voices_binaural, 1u);
   SND_CHECK_EQ(b.voices_full, 1u);
   r.Step(30);
   end = r.Frames();
@@ -371,6 +392,20 @@ SND_TEST(ApiOutputProfile, ManualSelectionFreezeAndNotFound) {
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
   SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+  // A kind and an id no bank has (sonus.h): MANUAL_NOT_FOUND and what automatic selection would choose for
+  // that kind (the built-in speaker's profile), not what the device (headphones) would give.
+  SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_BUILTIN_SPEAKER, snd::HashId("NoSuchProfile")), SND_OK);
+  SND_REQUIRE(StepUntil(r, [](const snd_output_profile_state& y) {
+    return Has(y, SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) && y.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER &&
+           !Has(y, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+  }));
+  s = State(r.sys);
+  SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(s.profile, 0u);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(DevInfo(r.sys).kind, SND_DEVICE_KIND_HEADPHONES);
 }
 
 // --- 5. latency offset ---------------------------------------------------------------------------------
@@ -607,19 +642,11 @@ SND_TEST(ApiOutputProfile, ArgumentsAndStructSizes) {
 
 namespace {
 
-void SND_CALL CentreOnly(void* user, float* const* out, std::uint32_t channels, std::uint32_t frames,
-                         const snd_render_context*) {
-  auto* phase = static_cast<std::uint64_t*>(user);
-  for (std::uint32_t c = 0; c < channels; ++c) {
-    for (std::uint32_t f = 0; f < frames; ++f) {
-      out[c][f] = c == 2u ? static_cast<float>(0.25 * std::sin(0.02 * static_cast<double>(*phase + f))) : 0.0f;
-    }
-  }
-  *phase += frames;
-}
-
-// One run of a shorter config: the bank's 3D noise on the right (stereo render) or a centre-only
-// synth (6-channel render on the 2-channel device); `report` sends a headphones report at block 20.
+// One run of a shorter config: the bank's 3D noise on the right (stereo render) or the bank's centre-only
+// 2D PCM (6-channel render on the 2-channel device); `report` sends a headphones report at block 20.
+// Only in-memory PCM (no synthesis callback, whose wall-clock deadline makes it load-dependent, spec
+// 5.2), every period waits for the render-ahead, and the stereo capture is returned from its first
+// non-zero frame (the scene's start), so two runs compare without depending on thread timing.
 std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderChannels, bool report,
                                   snd_output_profile_state* last, snd_binaural_info* bin) {
   snd_config c = Config();
@@ -629,24 +656,14 @@ std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderCh
   dc.channels = 2;
   dc.honorRequest = false;
   Rig r(c, dc);
-  if (r.created != SND_OK) return {};
-  std::uint64_t phase = 0;
-  if (renderChannels == 2u) {
-    if (!r.LoadBank("b.sndb", Bank())) return {};
-    Listener(r.sys);
-  }
+  if (r.created != SND_OK || !r.LoadBank("b.sndb", Bank())) return {};
+  if (renderChannels == 2u) Listener(r.sys);
   r.WaitRefill();  // commands below apply at the first block after the next period: same block in every run
   r.device.ClearCapture();
   if (renderChannels == 2u) {
     PlayAt(r.sys, "noise3d", 3, 0, 0);
   } else {
-    snd_synth_desc d{};
-    d.callback = &CentreOnly;
-    d.user = &phase;
-    d.channels = 6;
-    d.mode = SND_SYNTH_LOW_LATENCY;
-    d.volume = 1.0f;
-    snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr);
+    SND_CHECK(snd_play(r.sys, snd::HashId("centre6"), snd_emitter_handle{0}, nullptr).value != 0u);
   }
   snd_update(r.sys);
   for (int i = 0; i < 120; ++i) {
@@ -658,7 +675,15 @@ std::vector<float> ShortLayoutRun(std::size_t structSize, std::uint32_t renderCh
   }
   *last = State(r.sys);
   *bin = Bin(r.sys);
-  return r.device.Captured();
+  if (r.refillTimeouts != 0u) return {};
+  const std::vector<float>& x = r.device.Captured();
+  std::size_t first = 0;
+  while (first < x.size() && x[first] == 0.0f) ++first;
+  first -= first % 2u;
+  if (first == x.size()) return x;  // all silent (the 6-channel case: the centre is dropped)
+  const std::size_t n = 90u * kBlock * 2u;  // 90 blocks from the scene's start
+  if (first + n > x.size()) return {};
+  return std::vector<float>(x.begin() + static_cast<std::ptrdiff_t>(first), x.begin() + static_cast<std::ptrdiff_t>(first + n));
 }
 
 }  // namespace
@@ -692,6 +717,14 @@ SND_TEST(ApiOutputProfile, ShorterConfigLayoutsSoundAsBefore) {
       }
     }
   }
+  // The centre scene is not silent: the 1.3 layout (output_downmix 1) folds it into L and R.
+  snd_output_profile_state s{};
+  snd_binaural_info b{};
+  const std::vector<float> folded = ShortLayoutRun(sizeof(snd_config), 6u, false, &s, &b);
+  SND_REQUIRE(!folded.empty());
+  double energy = 0;
+  for (const float v : folded) energy += static_cast<double>(v) * v;
+  SND_CHECK(energy > 1.0);
 }
 
 // --- 9. no binaural capacity ----------------------------------------------------------------------------
@@ -779,6 +812,11 @@ SND_TEST(ApiOutputProfile, SurroundRecipe) {
   SND_CHECK_EQ(hp.state.spatial_effective, SND_SPATIAL_MODE_BINAURAL);
   SND_CHECK_EQ(hp.bin.requested, 1u);
   SND_CHECK_EQ(hp.bin.mode_weight, 1.0f);
+  // types.h: on the virtualiser path per-voice binaural is off; the three voice figures are 0, the capacity not.
+  SND_CHECK_EQ(hp.bin.capacity, 16u);
+  SND_CHECK_EQ(hp.bin.voice_limit, 0u);
+  SND_CHECK_EQ(hp.bin.voices_binaural, 0u);
+  SND_CHECK_EQ(hp.bin.voices_full, 0u);
   SND_REQUIRE_EQ(hp.energy.size(), 6u);
   SND_CHECK(hp.energy[0] > 0.0 && hp.energy[1] > 0.0);
   for (std::size_t k = 2; k < 6; ++k) {
@@ -804,13 +842,179 @@ SND_TEST(ApiOutputProfile, FullArenaRetriesTheDeviceInput) {
   while (snd_set_output_latency_offset(r.sys, 0.0) == SND_OK && recorded < 100000) ++recorded;
   SND_REQUIRE(recorded < 100000);
   SND_CHECK_EQ(snd_set_output_latency_offset(r.sys, 0.0), SND_ERR_COMMAND_BUFFER_FULL);
-  snd_update(r.sys);  // the device refresh runs before core publishes the arena: the input waits
-  SND_CHECK(r.sys->deviceInputPending);
+  // The device refresh runs before core publishes the arena and cannot record the input; the retry right
+  // after core's Update records it into the fresh arena (published by the next update).
+  snd_update(r.sys);
+  SND_CHECK(!r.sys->deviceInputPending);
   SND_CHECK_EQ(DevInfo(r.sys).kind, SND_DEVICE_KIND_HEADPHONES);
   SND_REQUIRE(StepUntil(r, [](const snd_output_profile_state& s) {
     return s.device_kind == SND_DEVICE_KIND_HEADPHONES && IsBinaural(s);
   }));
   SND_CHECK(!r.sys->deviceInputPending);
+}
+
+namespace {
+
+// Records latency offsets until the owner's arena refuses one (normal and reserve region used up): the state
+// of a game that fills its arena. The number recorded.
+int FillArena(snd_system* sys) {
+  int n = 0;
+  while (snd_set_output_latency_offset(sys, 0.0) == SND_OK && n < 100000) ++n;
+  SND_CHECK(n < 100000);
+  SND_CHECK_EQ(snd_set_output_latency_offset(sys, 0.0), SND_ERR_COMMAND_BUFFER_FULL);
+  return n;
+}
+
+}  // namespace
+
+// A game that fills its arena before every snd_update (one update per frame, no settle): the input the device
+// refresh cannot record is recorded right after core's Update, into the arena core has just emptied, so the
+// profile follows the device. (Before that retry existed the input waited for an update with room, which
+// such a game never gives: the device read headphones while the profile stayed on pan.)
+SND_TEST(ApiOutputProfile, FullArenaBeforeEveryUpdateStillRecordsTheDeviceInput) {
+  snd_config c = Config();
+  c.commands.arena_bytes = 4u << 10;
+  c.commands.reserve_bytes = 1u << 10;
+  Rig r(c);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.settle = false;  // one snd_update per frame, as a game
+  r.Step(4);
+  Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
+  bool pendingAfterFirstUpdate = true;
+  bool reached = false;
+  for (int frame = 0; frame < kMaxSteps && !reached; ++frame) {
+    FillArena(r.sys);
+    r.Step();
+    if (frame == 0) pendingAfterFirstUpdate = r.sys->deviceInputPending;
+    const snd_output_profile_state s = State(r.sys);
+    reached = s.device_kind == SND_DEVICE_KIND_HEADPHONES && IsBinaural(s);
+  }
+  SND_CHECK_MSG(!pendingAfterFirstUpdate, "the update that could not record the device input left it pending");
+  SND_CHECK_MSG(reached, "headphones never reached the profile in %d frames with the arena full before each update",
+                kMaxSteps);
+  SND_CHECK(!r.sys->deviceInputPending);
+  SND_CHECK_EQ(DevInfo(r.sys).kind, SND_DEVICE_KIND_HEADPHONES);
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
+}
+
+// While core cannot publish at all (the device is not pumped: every other arena is still with the audio
+// thread) the input stays pending across updates; a newer report replaces it, and once the audio runs again
+// the newest device is the one recorded (the older one is never applied after it).
+SND_TEST(ApiOutputProfile, NewerReportReplacesAPendingDeviceInput) {
+  snd_config c = Config();
+  c.commands.arena_bytes = 4u << 10;
+  c.commands.reserve_bytes = 1u << 10;
+  Rig r(c);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.Step(4);
+  SND_REQUIRE(r.WaitRefill());  // the ring is full: the audio thread takes no arena until the next pump
+  for (std::uint32_t k = 0; k < c.commands.arenas_per_thread + 1u; ++k) {
+    SND_CHECK_EQ(snd_set_output_latency_offset(r.sys, 0.0), SND_OK);
+    snd_update(r.sys);  // after arenas_per_thread - 1 of these, core's publish fails and keeps the arena
+  }
+  FillArena(r.sys);
+  Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
+  snd_update(r.sys);
+  SND_CHECK_MSG(r.sys->deviceInputPending, "precondition: core published although the audio thread was idle");
+  SND_REQUIRE(r.sys->deviceInputPending);
+  SND_CHECK_EQ(DevInfo(r.sys).kind, SND_DEVICE_KIND_HEADPHONES);
+  Send(r.sys, SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u);
+  snd_update(r.sys);
+  SND_REQUIRE(r.sys->deviceInputPending);
+  SND_CHECK_EQ(DevInfo(r.sys).kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
+  bool sawHeadphones = false;
+  SND_CHECK(StepUntil(r, [&](const snd_output_profile_state& s) {
+    sawHeadphones = sawHeadphones || s.device_kind == SND_DEVICE_KIND_HEADPHONES;
+    return s.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER && s.stage == SND_OUTPUT_STAGE_COMPACT_SPEAKER &&
+           !Has(s, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+  }));
+  SND_CHECK(!sawHeadphones);
+  SND_CHECK(!r.sys->deviceInputPending);
+  r.Step(40);
+  SND_CHECK_EQ(State(r.sys).device_kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
+}
+
+// S4: the device a report brings is recorded in the update that detects it, before the game's device
+// callback: the first block after that update already selects for it. A mode the callback sets lands in the
+// same block (recorded after the device input).
+namespace {
+struct ModeFromCallback {
+  snd_system* sys = nullptr;
+  int calls = 0;
+};
+void SND_CALL SetOffFromCallback(void* user, const snd_output_device_info*) {
+  auto* m = static_cast<ModeFromCallback*>(user);
+  ++m->calls;
+  SND_CHECK_EQ(snd_set_output_profile_mode(m->sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
+}
+}  // namespace
+
+SND_TEST(ApiOutputProfile, DeviceInputAppliesInTheBlockAfterItsUpdate) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.Step(4);
+  SND_REQUIRE_EQ(State(r.sys).device_kind, SND_DEVICE_KIND_UNKNOWN);
+  Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
+  SND_REQUIRE(ExactStep(r));
+  snd_output_profile_state s = State(r.sys);
+  SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_HEADPHONES);
+  SND_CHECK_EQ(s.spatial_requested, SND_SPATIAL_MODE_BINAURAL);
+  SND_CHECK(Has(s, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING));
+
+  ModeFromCallback m;
+  m.sys = r.sys;
+  SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &SetOffFromCallback, &m), SND_OK);
+  Send(r.sys, SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u);
+  SND_REQUIRE(ExactStep(r));
+  SND_CHECK_EQ(m.calls, 1);
+  s = State(r.sys);
+  SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
+  SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_OFF);
+  SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(snd_set_device_callback(r.sys, nullptr, nullptr), SND_OK);
+}
+
+// snd_binaural_info's voice figures (types.h) with a capacity of 1: one voice is fully binaural; a nearer
+// voice takes the seat over, and while the farther one fades out two voices run kernels and only the new
+// one has weight 1 (voices_full < voices_binaural); afterwards one voice again. Read only between blocks
+// (ExactStep), so every reading is one block's figures.
+SND_TEST(ApiOutputProfile, BinauralVoiceFiguresDuringAHandOver) {
+  snd_config c = Config();
+  c.max_binaural_voices = 1;
+  Rig r(c);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE(r.LoadBank("b.sndb", Bank()));
+  Listener(r.sys);
+  Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
+  SND_REQUIRE(StepUntil(r, IsBinaural));
+  PlayAt(r.sys, "noise3d", 3, 0, 0);
+  bool one = false;
+  for (int i = 0; i < kMaxSteps && !one; ++i) {
+    SND_REQUIRE(ExactStep(r));
+    const snd_binaural_info b = Bin(r.sys);
+    one = b.voices_binaural == 1u && b.voices_full == 1u;
+  }
+  SND_CHECK_MSG(one, "the first voice never became fully binaural");
+  SND_REQUIRE(one);
+  snd_binaural_info b = Bin(r.sys);
+  SND_CHECK_EQ(b.capacity, 1u);
+  SND_CHECK_EQ(b.voice_limit, 1u);
+  SND_CHECK_EQ(b.path, SND_BINAURAL_PATH_VOICE);
+  PlayAt(r.sys, "tone3d", 1, 0, 0);  // nearer: takes the seat
+  bool handOver = false, back = false;
+  for (int i = 0; i < kMaxSteps && !(handOver && back); ++i) {
+    SND_REQUIRE(ExactStep(r));
+    b = Bin(r.sys);
+    SND_CHECK_MSG(b.voices_full <= b.voices_binaural, "block %d: voices_full %u > voices_binaural %u", i, b.voices_full,
+                  b.voices_binaural);
+    SND_CHECK_MSG(b.voices_binaural <= 2u, "block %d: %u voices binaural, capacity 1 allows 2", i, b.voices_binaural);
+    SND_CHECK_EQ(b.voice_limit, 1u);
+    if (b.voices_binaural == 2u && b.voices_full == 1u) handOver = true;
+    if (handOver && b.voices_binaural == 1u && b.voices_full == 1u) back = true;
+  }
+  SND_CHECK_MSG(handOver, "no block with two voices binaural and one fully binaural");
+  SND_CHECK_MSG(back, "the hand-over never ended");
 }
 
 // --- 12. the built-in (PLATFORM) path ------------------------------------------------------------------------
@@ -956,4 +1160,83 @@ SND_TEST(ApiOutputProfile, QueriesAndSettersFromOtherThreadsDuringSwitches) {
     return s.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER && s.stage == SND_OUTPUT_STAGE_COMPACT_SPEAKER &&
            !Has(s, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
   }));
+}
+
+// --- the neutral freeze (snd_select_output_profile(UNKNOWN, 0) with nothing to keep) ----------------------
+
+namespace {
+
+struct NeutralRun {
+  std::vector<float> audio;  // stereo, from the scene's first frame, 120 blocks
+  snd_output_profile_state state{};
+};
+
+// The bank's 3D noise on the right. `modeOff`: mode OFF and a built-in speaker report first. `freeze`: the
+// call (UNKNOWN, 0) after 20 blocks, then a headphones report after 40 more. Without `freeze`: neither.
+NeutralRun RunNeutral(bool modeOff, bool freeze) {
+  NeutralRun out;
+  Rig r(Config());
+  if (r.created != SND_OK || !r.LoadBank("b.sndb", Bank())) return out;
+  Listener(r.sys);
+  if (modeOff) {
+    SND_CHECK_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
+    Send(r.sys, SND_DEVICE_KIND_BUILTIN_SPEAKER, 0u);
+    if (!StepUntil(r, [](const snd_output_profile_state& s) {
+          return s.mode == SND_OUTPUT_PROFILE_OFF && s.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER;
+        })) {
+      return out;
+    }
+  }
+  r.WaitRefill();
+  r.device.ClearCapture();
+  PlayAt(r.sys, "noise3d", 2, 0, 2);
+  r.Step(20);
+  if (freeze) SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0u), SND_OK);
+  r.Step(40);
+  if (freeze) Send(r.sys, SND_DEVICE_KIND_HEADPHONES, 0x3u);
+  r.Step(100);
+  out.state = State(r.sys);
+  if (r.refillTimeouts != 0u) return out;
+  const std::vector<float>& x = r.device.Captured();
+  std::size_t first = 0;
+  while (first < x.size() && x[first] == 0.0f) ++first;
+  first -= first % 2u;
+  const std::size_t n = 120u * kBlock * 2u;
+  if (first + n <= x.size()) {
+    out.audio.assign(x.begin() + static_cast<std::ptrdiff_t>(first), x.begin() + static_cast<std::ptrdiff_t>(first + n));
+  }
+  return out;
+}
+
+}  // namespace
+
+// Device unknown (AUTO, nothing reported): the call makes the neutral profile the manual choice. Nothing
+// audible changes at the call, and a later headphones report does not switch to binaural: the capture is
+// bit-identical to a twin system that never made the call and never got the report.
+SND_TEST(ApiOutputProfile, NeutralFreezeOnAnUnknownDevice) {
+  const NeutralRun twin = RunNeutral(false, false);
+  const NeutralRun frozen = RunNeutral(false, true);
+  SND_REQUIRE(!twin.audio.empty() && !frozen.audio.empty());
+  SND_CHECK(frozen.audio == twin.audio);
+  SND_CHECK_EQ(frozen.state.mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(frozen.state.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(frozen.state.spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(frozen.state.stage, SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(frozen.state.snapshot, 0u);
+  SND_CHECK_EQ(twin.state.mode, SND_OUTPUT_PROFILE_AUTO);
+}
+
+// Mode OFF with a built-in speaker reported: the call is the neutral manual choice too (not the speaker's
+// built-in, which would switch the compact stage on); a later headphones report changes nothing.
+SND_TEST(ApiOutputProfile, NeutralFreezeInModeOff) {
+  const NeutralRun twin = RunNeutral(true, false);
+  const NeutralRun frozen = RunNeutral(true, true);
+  SND_REQUIRE(!twin.audio.empty() && !frozen.audio.empty());
+  SND_CHECK(frozen.audio == twin.audio);
+  SND_CHECK_EQ(frozen.state.mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(frozen.state.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(frozen.state.spatial_effective, SND_SPATIAL_MODE_PAN);
+  SND_CHECK_EQ(frozen.state.stage, SND_OUTPUT_STAGE_OFF);
+  SND_CHECK_EQ(twin.state.mode, SND_OUTPUT_PROFILE_OFF);
+  SND_CHECK_EQ(twin.state.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
 }

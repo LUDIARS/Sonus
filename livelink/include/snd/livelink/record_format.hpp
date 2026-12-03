@@ -37,6 +37,13 @@
 //   Override RecordOverride{kind=8, ...}: one live override at the start.
 // A 1.0 recording has no Begin record (the replay reports it).
 //
+// 1.2 (livelink_protocol.hpp kRecordOutput):
+//   Output   RecordOutput{kind=9, ...} (40 bytes): at most once, after Begin and before any
+//            Cell / Override / Arena: the four create-time config values the output-profile
+//            selection depends on and the profile inputs at the start (seam S13). Written by
+//            every 1.2 runtime; a recording made before has none. Field rules: see
+//            CheckRecordOutput below (a record that breaks one is BadSections).
+//
 // Records are platform specific (commands contain pointers, commands.hpp).
 // A reader rejects unknown kinds and anything that does not fit.
 #ifndef SND_LIVELINK_RECORD_FORMAT_HPP
@@ -113,6 +120,8 @@ struct RecordItem {
   RecordBegin begin{};
   RecordCell cell{};
   RecordOverride override_{};
+  // 1.2 (kind == static_cast<RecordKind>(kRecordOutput))
+  RecordOutput output{};
 };
 inline bool IsKind(const RecordItem& it, std::uint32_t kind) noexcept { return static_cast<std::uint32_t>(it.kind) == kind; }
 
@@ -124,6 +133,15 @@ enum class RecordError : std::uint8_t {
   BadCommands = 4,   // a region is not a well-formed command stream
   BadFallback = 5,   // fallback header / sizes inconsistent
 };
+
+// 1.2: the field rules of RecordOutput (true = valid): configMode <= SND_OUTPUT_PROFILE_OFF,
+// maxBinauralVoices <= 65535, binauralQuality <= SND_BINAURAL_QUALITY_PINNA, transitionMs finite in
+// [0, 10000]; modeWord = cmd::OutputModeReserved(mode <= OFF, kind < 32, flags) with flags 0 (then kind
+// and manualProfile 0), Select (then a kind or a manualProfile), or Select | Neutral (then kind and
+// manualProfile 0); device =
+// cmd::PackOutputDevice(kind < 32, transport < 32, layout <= SND_SPEAKER_LAYOUT_OTHER, any channels);
+// playerOffsetSeconds finite in [-1, 1]. Exactly what System::LiveOutputInputs can produce.
+bool CheckRecordOutput(const RecordOutput& r) noexcept;
 
 // Walks a record stream. Every Next validates the record completely (sizes,
 // command streams with cmd::ForEachCommand, fallback layout) before returning it.

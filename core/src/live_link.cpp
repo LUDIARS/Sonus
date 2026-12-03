@@ -14,7 +14,8 @@
 // u32 columns listed in EditRule (counts, ids looked up through maps, small
 // enums with their range). Row references, ranges, blob offsets and layout
 // flags stay as validated (bank-format.md §8): changing them needs a rebuild
-// and a hot reload. EVNT.priority is excluded because the game side reads it
+// and a hot reload. OPRF (bank 2.2): a write marks the output profile for selection at the next
+// block (the selection reads the bank view, so the live value is used). EVNT.priority is excluded because the game side reads it
 // on registered threads (D-10).
 #include <cmath>
 #include <cstring>
@@ -151,6 +152,17 @@ constexpr EditRule kU32Rules[] = {
     {ch::MPLS, co::MPLS_loopCount, bf::kNone},
     {ch::MPLE, co::MPLE_repeat, bf::kNone},
     {ch::MSTG, co::MSTG_overlap, 1u},
+    // Bank 2.2 output profiles (D-233 / D-235): read at selection time (output_profile_bank.cpp), which
+    // clamps the f32 columns and treats unknown enum values as INHERIT; id is not editable.
+    {ch::OPRF, co::OPRF_kindMask, bf::kNone},
+    {ch::OPRF, co::OPRF_transportMask, bf::kNone},
+    {ch::OPRF, co::OPRF_layoutMask, bf::kNone},
+    {ch::OPRF, co::OPRF_snapshot, bf::kNone},
+    {ch::OPRF, co::OPRF_spatialMode, SND_SPATIAL_MODE_BINAURAL},
+    {ch::OPRF, co::OPRF_latencyPolicy, SND_LATENCY_POLICY_OFFSET_ONLY},
+    {ch::OPRF, co::OPRF_stagePreset, SND_OUTPUT_STAGE_TELEVISION},
+    {ch::OPRF, co::OPRF_priority, bf::kNone},
+    {ch::OPRF, co::OPRF_flags, bf::kNone},
 };
 
 // SND_OK if `bits` may be written into the column (the column exists).
@@ -182,6 +194,10 @@ float BitsF32(std::uint64_t bits) noexcept {
 // Re-derives core's copies of the edited cell (bank_registry.cpp registration).
 void Refresh(Impl& im, const BankRecord& r, std::uint32_t bankSlot, std::uint32_t fourcc, std::uint32_t column,
              std::uint32_t row, std::uint64_t bits) noexcept {
+  if (fourcc == ch::OPRF) {  // core caches nothing of OPRF: the next block selects again (and ramps)
+    im.prof.dirty = 1u;
+    return;
+  }
   const bk::BankView& v = *r.view;
   const float f = BitsF32(bits);
   const std::uint32_t u = static_cast<std::uint32_t>(bits);

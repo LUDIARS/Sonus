@@ -74,6 +74,67 @@ bool Volume(float v) noexcept { return Fin(v) && v >= 0.0f; }      // SetBusVolu
 bool Bpm(float b) noexcept { return b > 0.0f && Fin(b); }            // CreateTransport / SetTempo
 bool BeatUnit(std::uint32_t u) noexcept { return u == 2u || u == 4u || u == 8u || u == 16u; }
 
+// --- ApplySnapshot (1.3, D-229; commands.hpp) -------------------------------------------------
+// The rule accepts exactly what core's applier (core/src/output_profile.cpp
+// ApplyOutputProfileVariant, sys_apply.cpp) applies without a warning, which is what a 1.3 system
+// records (recorder.cpp, api/compose/c_api_profile.cpp) and what a replay's start state contains:
+//   reserved == 0          apply: any snapshot id, finite weight (time finite >= 0: the shape check)
+//   reserved == 1          action transition (D-165, the whole field): the same
+//   variant 2 output device  snapshot = kind < 32; transport < 32; layout <= SND_SPEAKER_LAYOUT_OTHER;
+//                            channels any byte (recorder clamps to 255); weight and time bits 0
+//   variant 3 output mode    mode <= SND_OUTPUT_PROFILE_OFF; kind < 32; flags <= 15 (Select 1, Freeze 2,
+//                            Snap 4, Neutral 8); weight and time bits 0; and the flag combinations:
+//                              no Select         kind = 0, snapshot = 0, no Freeze, no Neutral (Snap allowed)
+//                              Select            any kind, any profile id (snapshot)
+//                              Select | Freeze   kind = 0, snapshot = 0
+//                              Select | Neutral  kind = 0, snapshot = 0
+//                              Freeze | Neutral  refused
+//   variant 4 latency offset LatencyOffsetOf(c) finite, |x| <= 1; bits 8-31 of reserved 0; time bits 0
+//                            (the weight word is the double's high half: any value it takes is kept)
+// Anything else (variant 0 / 1 with other bits set, variants 5..255) is refused: a 1.3 applier
+// would drop it.
+bool BitsZero(float f) noexcept {
+  std::uint32_t b = 0;
+  std::memcpy(&b, &f, 4);
+  return b == 0u;
+}
+bool SnapshotOk(const cmd::ApplySnapshot& c) noexcept {
+  if (c.reserved <= 1u) return Fin(c.weight);  // the time rule of 0 / 1 is the shape check (as before 1.3)
+  const std::uint32_t variant = c.reserved & cmd::kSnapshotVariantMask;
+  const std::uint32_t b1 = (c.reserved >> 8) & 0xFFu, b2 = (c.reserved >> 16) & 0xFFu, b3 = (c.reserved >> 24) & 0xFFu;
+  switch (variant) {
+    case cmd::kSnapshotVariantOutputDevice:
+      return c.snapshot < 32u && b1 < 32u && b2 <= SND_SPEAKER_LAYOUT_OTHER && BitsZero(c.weight) &&
+             BitsZero(c.timeSeconds);
+    case cmd::kSnapshotVariantOutputMode: {
+      const bool select = (b3 & cmd::kOutputModeFlagSelect) != 0u;
+      const bool freeze = (b3 & cmd::kOutputModeFlagFreeze) != 0u;
+      const bool neutral = (b3 & cmd::kOutputModeFlagNeutral) != 0u;
+      const bool noChoice = b2 == 0u && c.snapshot == 0u;
+      if (b1 > SND_OUTPUT_PROFILE_OFF || b2 >= 32u || b3 > 15u || !BitsZero(c.weight) || !BitsZero(c.timeSeconds)) {
+        return false;
+      }
+      if (!select) return noChoice && !freeze && !neutral;
+      if (freeze && neutral) return false;
+      return (!freeze && !neutral) || noChoice;
+    }
+    case cmd::kSnapshotVariantLatencyOffset: {
+      const double x = cmd::LatencyOffsetOf(c);
+      return std::isfinite(x) && x >= -1.0 && x <= 1.0 && (c.reserved & ~cmd::kSnapshotVariantMask) == 0u &&
+             BitsZero(c.timeSeconds);
+    }
+    default:
+      return false;
+  }
+}
+
+// LiveOverride of kind OutputDevice (1.3, S12): value = cmd::PackOutputDevice of a device the live
+// link accepts (OverrideOutput: kind / transport < 32, layout <= OTHER, channels <= 8).
+bool PackedDeviceOk(std::uint32_t v) noexcept {
+  return (v & 0xFFu) < 32u && ((v >> 8) & 0xFFu) < 32u && ((v >> 16) & 0xFFu) <= SND_SPEAKER_LAYOUT_OTHER &&
+         ((v >> 24) & 0xFFu) <= 8u;
+}
+
 bool True(const std::uint8_t*, const L&) noexcept { return true; }
 bool False(const std::uint8_t*, const L&) noexcept { return false; }
 
@@ -160,9 +221,10 @@ constexpr CommandRule kCommandRules[] = {
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::SetBusVolume>(p).fadeSeconds); },
      "api: finite volume >= 0, finite fade; shape: fade clamped to >= 0"},
     {CT::ApplySnapshot, true,
-     [](const std::uint8_t* p, const L&) noexcept { return Fin(Load<cmd::ApplySnapshot>(p).weight); },
+     [](const std::uint8_t* p, const L&) noexcept { return SnapshotOk(Load<cmd::ApplySnapshot>(p)); },
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::ApplySnapshot>(p).timeSeconds); },
-     "api: finite weight, finite time; shape: time clamped to >= 0"},
+     "api: reserved 0 / 1 (finite weight, time finite >= 0) or a valid variant 2 / 3 / 4 (SnapshotOk table); "
+     "shape: time clamped to >= 0"},
     {CT::SetCategoryVolume, true,
      [](const std::uint8_t* p, const L&) noexcept { return Volume(Load<cmd::SetCategoryVolume>(p).volume); },
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::SetCategoryVolume>(p).fadeSeconds); },
@@ -254,13 +316,18 @@ constexpr CommandRule kCommandRules[] = {
          std::memcpy(&f, &c.value, 4);
          return Fin(f);
        }
+       if (c.kind == static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice)) {
+         return PackedDeviceOk(c.value) && c.target.slot == 0u && c.target.generation == 0u;
+       }
        return true;
      },
      [](const std::uint8_t* p, const L& k) noexcept {
        const auto c = Load<cmd::LiveOverride>(p);
-       return c.kind <= static_cast<std::uint32_t>(cmd::LiveOverrideKind::Switch) && HandleOrNone(c.target, k.playbacks);
+       return c.kind <= static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice) &&
+              HandleOrNone(c.target, k.playbacks);
      },
-     "server: enable 0/1, finite parameter value; shape: kind, target"},
+     "server: enable 0/1, finite parameter value, OutputDevice: packed device in range (kind / transport < 32, "
+     "layout <= 6, channels <= 8) and no target; shape: kind <= OutputDevice, target"},
     {CT::LiveClearOverrides, true, &True, &True, "no arguments"},
     {CT::DeclareLanguage, true,
      [](const std::uint8_t* p, const L&) noexcept {

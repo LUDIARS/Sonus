@@ -18,6 +18,7 @@ foreach(_t ${_snd_api_tests})
 endforeach()
 # 1.3 (WP-08): banks from the core tests' writer; the downmix matrix from dsp.
 target_include_directories(api_output_profile_test PRIVATE ${PROJECT_SOURCE_DIR}/core/test)
+target_include_directories(api_downmix_test PRIVATE ${PROJECT_SOURCE_DIR}/core/test)
 target_link_libraries(api_downmix_test PRIVATE sonus_dsp)
 
 # Independent tests of the api stage (spec/handoff/README.md 3).
