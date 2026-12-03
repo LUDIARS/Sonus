@@ -1,4 +1,4 @@
-# ライブリンクのメッセージ仕様（プロトコル 1.1）
+# ライブリンクのメッセージ仕様（プロトコル 1.2）
 
 設計書 11.2 の「バージョン付きのバイナリ形式」。**凍結対象**（`spec/interface/CONTRACTS.md`）。
 正本は `contract/internal/include/snd/format/livelink_protocol.hpp`。本書と食い違う場合はヘッダが正。
@@ -31,7 +31,7 @@ magic 不一致・上限超えは `Error` を送って切断する。未知の `
 ## 3. 互換性
 
 - **major**（`kProtocolMajor` = 1）が違えば接続を拒否する（`HelloReply.status = RejectedProtocol` を送って切断）。
-- **minor**（`kProtocolMinor` = 1）は追加のみ: 新しいメッセージ種別、既存ペイロード末尾へのフィールド追加、リスト要素の拡張。
+- **minor**（`kProtocolMinor` = 2）は追加のみ: 新しいメッセージ種別、既存ペイロード末尾へのフィールド追加、リスト要素の拡張。
   受信側は既知部分の大きさ（`FixedPayloadBytes`）と `payloadBytes` の小さい方だけを読み、足りない部分は 0 とみなす。
   リストは `ListHeader { u32 count; u32 elemBytes; }` を先頭に持ち、要素は `elemBytes` 刻みで読む。
 - **minor の取り決め（1.1）**: 双方が自分の minor を `Hello.protocolMinor` / `HelloReply.protocolMinor` で名乗る。
@@ -42,6 +42,8 @@ magic 不一致・上限超えは `Error` を送って切断する。未知の `
   - 1.0 のツールと 1.1 のゲーム: 受け付ける（minor は拒否の理由にならない）。ゲームが 1.1 で足した送信は、1.1 の要求への
     返事か、1.0 のツールが立てられないマスクのビット（`kProfStreamList`、`kProfBlockDetail`）の流れだけなので、
     1.0 のツールに 1.1 の種別は届かない。届いても未知の種別として読み飛ばされる。
+  - 1.2 の組み合わせ（§9.7）: 1.2 のツールは 1.1 以前のゲームへ 0x001D / 0x001E を送らない。1.1 以前のツールと 1.2 の
+    ゲームは従来どおり動く（1.2 の種別 0x010D は 0x001E への返事だけ）。
   - 未知の種別に Ack の bit0 が立っていても、受け手は答えない（読み飛ばす）。新しい種別を相手の minor を見ずに送ると
     Ack を待ち続けることになるので、上の規則で送らない。
 
@@ -80,6 +82,8 @@ magic 不一致・上限超えは `Error` を送って切断する。未知の `
 | 0x0016 | SetProfilerMask（8 B） | `u32 mask, u32 meterHz`（mask: bit0 ボイス, 1 時間, 2 メモリ, 3 ストリーム, 4 LOD, 5 イベントログ, 6 メータ） | — |
 | 0x0017 | RecordControl（8 B） | `u32 start(1/0), u32 reserved`（11.3 記録の開始・停止） | — |
 | 0x0018 | StructEdit（16 B + 引数） | `u32 op(0 AddBus,1 RemoveBus,2 AddEffect,3 RemoveEffect,4 AddSend), u32 targetId, u32 argCount, u32 reserved` + `u64 args[argCount]` | `Config.devReserve` の範囲で反映、超えたら `Error`（再ビルドとホットリロードへ）。引数と結果は §8.4 |
+| 0x001D | OverrideOutput（24 B、1.2） | `u32 enable, u32 deviceKind, u32 transport, u32 layout, u32 channels, u32 profile`（§9.1） | `LiveOverride(OutputDevice)` |
+| 0x001E | QueryOutput（0 B、1.2） | — | — （`OutputState` で答える。§9.3） |
 
 **値の変更の宛先**: `SetValue` はバンクのテーブル列で項目を指定する。`chunk` は `bank_format` のチャンク fourcc（`EVNT`, `BUSS`, `EFPV` …）、
 `column` はその列 ID（`bank-format.md` §6）、`runtimeId` は対象オブジェクトの ID、`index` はリスト型の何番目か
@@ -115,6 +119,7 @@ GUID は開発ビルドのバンクの `GUID` チャンクとの照合用（ID �
 | 0x0105 | EventLog | `ListHeader` + `LogEntry`（24 B: `u64 clockSample, u32 kind, u32 id, u32 handleSlot, u32 detail`） | まとめて |
 | 0x0106 | BusMeters | `ListHeader` + `MeterEntry`（72 B: `u32 busId, u32 channels, f32 peak[8], f32 rms[8]`） | 約 30 Hz（`meterHz`） |
 | 0x0107 | RecordData（16 B + データ） | `u64 offset, u64 bytes` + 記録データ（11.3） | 記録中 |
+| 0x010D | OutputState（96 B、1.2） | `snd_output_profile_state`（`struct_size` = 96、§9.3） | `QueryOutput` への返事 |
 | 0x0006 | Ack（8 B） | `u32 seq, i32 result(snd_result)` | flags bit0 のとき |
 | 0x0007 | Error（64 B） | `i32 code, u32 seq, char message[56]` | 失敗時 |
 
@@ -135,20 +140,24 @@ GUID は開発ビルドのバンクの `GUID` チャンクとの照合用（ID �
 | LiveData（1.1） | `u32 kind=5, u32 fourcc, u64 key, u32 bankId, u32 bytes` + データ（8 バイト境界まで詰め物） | 次の Arena にある `LiveReplaceChunk` のデータ。`key` は記録したプロセスでの `prepared` の値（組み合わせの鍵）。`fourcc` が `kStructEditTag` なら構造の変更（`StructEdit` + 引数） |
 | Begin（1.1） | `u32 kind=6, u16 origin, u16 lostState, u64 block`（16 B） | 記録の始まり方。`origin` 1 FromCreation（記録の前にコマンドが 1 つも適用されていない）/ 2 MidRun。`lostState` は書けなかった開始時の状態の数 |
 | Cell（1.1） | `u32 kind=7, u32 bankId, u32 fourcc, u32 column, u32 row, u32 reserved, u64 value, u64 original`（40 B） | 開始時の上書き層のセル（今の値とバンクの値） |
-| Override（1.1） | `u32 kind=8, u32 overrideKind, u32 id, u32 value, u64 target`（24 B） | 開始時のライブのオーバーライド（`cmd::LiveOverrideKind`、Param は値の float のビット） |
+| Override（1.1） | `u32 kind=8, u32 overrideKind, u32 id, u32 value, u64 target`（24 B） | 開始時のライブのオーバーライド（`cmd::LiveOverrideKind`、Param は値の float のビット。1.2: OutputDevice は値が `PackOutputDevice`） |
+| Output（1.2） | `u32 kind=9, u32 configMode, u32 maxBinauralVoices, u32 binauralQuality, f32 transitionMs, u32 modeWord, u32 manualProfile, u32 device, f64 playerOffsetSeconds`（40 B） | 作成時の設定 4 項目と、開始時の出力プロファイルの入力（§9.4） |
 
 記録はプラットフォーム別（コマンドはポインタを含む）。再生側はポインタを ID で引き直す。
 
-**並び**: 最初は Lod（開始時の段）、次に開始時に登録済みのバンクの BankMap、次に Begin、続けて Cell と Override（1.1）、
+**並び**: 最初は Lod（開始時の段）、次に開始時に登録済みのバンクの BankMap、次に Begin、次に Output（1.2、ちょうど 1 つ）、続けて Cell と Override（1.1）、
 その後に Arena（と LiveData、Lod、Stall、記録中に登録されたバンクの BankMap）。1.1 の種別は `RecordKind` の列挙子ではなく
 定数（`kRecordLiveData` など）で、`RecordItem::kind` には `static_cast<RecordKind>(値)` で入る（他のモジュールの
-`switch` を壊さないため）。1.0 の読み手は 1.1 の種別で止まる（未知の種別）。
+`switch` を壊さないため）。1.0 の読み手は 1.1 の種別で止まる（未知の種別）。1.2 の種別 `Output`（`kRecordOutput` = 9）も
+同じく定数で、1.1 までの読み手は 1.2 の記録の `Output` で止まる（§9.7）。
 
 **開始時の状態（1.1）**: 記録は「作成時から」か「途中から」かを Begin で区別する。途中からの記録には、ライブリンクが持つ状態
 （上書き層のセル、ライブのオーバーライド）を書き出す。再生はセルを先行ブロック（`ReplayInfo::leadBlocks` = 1）で書き、
 オーバーライドを同じブロックで `LiveOverride` として当ててから、記録した最初のブロックを再生する（値の変化は先行ブロックの間に
 落ち着く）。core が持つ状態（鳴っている音、パラメータの値、エミッタ、トランスポート）は記録に入らない（依頼 C-04）。
 途中からの記録は、再生するシステムが同じ core の状態から始めたときだけ記録時と同じ出力になる（再生は `kReplayMidRun` で知らせる）。
+1.2 からは、出力プロファイルの入力（機器、モードと手動の選択、プレイヤーの補正値）と作成時の設定 4 項目も Output で記録に入る
+（§9.4、§9.5）。
 
 **再生での扱い（1.1）**:
 
@@ -322,4 +331,146 @@ BlockTiming と BlockDetail は historySeconds × 120、メータは historySeco
   `StreamInfo`、`BlockDetail`、`ReloadStatus`、`RecordLiveData`、`RecordBegin`、`RecordCell`、`RecordOverride`。
   列挙 `ReloadFlags`、`CellFlags`、`StreamState`、`ReloadPhase`、`RecordOrigin`。`ProfilerMask` の末尾に bit7・bit8。
   定数 `kMaxReloadPathBytes`、`kRecordLiveData`〜`kRecordOverride`、`kStructEditTag`。関数 `MinorOf`、`ProfilerMaskOf`。
+- 既存の値・大きさ・`static_assert` は変えていない。
+
+## 9. プロトコル 1.2 の追加（出力機器の種類と自動調整、D-235 / D-239）
+
+ツールから、動いているゲームに「別の機器がつながっている」ことにさせ（機器のふり）、いま有効な出力プロファイルを読み返す。
+`OPRF`（バンク形式 2.2 の出力プロファイルの表）のセルをライブで書ける。記録は、出力プロファイルの選択が依る作成時の設定と
+開始時の入力を持つ（種別 `Output`）。
+
+### 9.1 新しいメッセージ
+
+| type | 名前 | 方向 | ペイロード | 答え |
+| --- | --- | --- | --- | --- |
+| 0x001D | OverrideOutput（24 B） | ツール → ゲーム | 下の表 | Ack（bit0 のとき）。検査に通らなければ SND_ERR_INVALID_ARGUMENT |
+| 0x001E | QueryOutput（0 B） | ツール → ゲーム | — | `OutputState`（bit0 なら続けて Ack） |
+| 0x010D | OutputState（96 B） | ゲーム → ツール | `snd_output_profile_state`（公開ヘッダ `snd/types.h` の配置。`struct_size` = 96） | — |
+
+`MinorOf(type)` はどれも 2。`OutputState` のフレームの `seq` は `QueryOutput` の `seq`。
+
+`OverrideOutput` のペイロード（リトルエンディアン、詰め物なし）:
+
+| offset | 型 | 名前 | 範囲（外れたら SND_ERR_INVALID_ARGUMENT、何も変えない） |
+| --- | --- | --- | --- |
+| 0 | u32 | enable | 0 外す / 1 付ける |
+| 4 | u32 | deviceKind | `snd_device_kind`（32 未満） |
+| 8 | u32 | transport | `snd_device_transport`（32 未満） |
+| 12 | u32 | layout | `snd_speaker_layout`（6 = OTHER 以下） |
+| 16 | u32 | channels | 機器のストリームのチャンネル数 0〜8（0 = 描画の配置のまま） |
+| 20 | u32 | profile | 選ばせる `OPRF` の id。0 = 機器から選ぶ（どの値でも受け付ける。どのバンクにも無い id は §9.2） |
+
+24 バイトより短い `OverrideOutput` は SND_ERR_INVALID_ARGUMENT（0 で埋めて読むと「外す」になってしまうため。§3 の
+「足りない部分は 0」の例外）。長いものは既知の 24 バイトだけを読む（§3）。`QueryOutput` に付いたペイロードは読まない。
+`OutputState` をツールが送ると、ほかのゲーム → ツールの種別と同じく `Error`（接続は続く）。
+
+### 9.2 機器のふり（OverrideOutput）
+
+- ゲームは `cmd::LiveOverride{kind = OutputDevice（3）, id = profile, target = なし, value = cmd::PackOutputDevice(deviceKind,
+  transport, layout, channels), enable}` を `OverrideParam` と同じ経路で記録する（セッション D-83 / D-87、背圧 D-86 も同じ）。
+- 付けている間、ゲームの選択は、ゲーム自身のモード（AUTO / MANUAL / OFF）にかかわらず、そのふりの機器に対する AUTO になる。
+  `profile` が 0 でなければ、その id の行を選ぶ（どのバンクにも無ければ `SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND` を立てて
+  機器から選ぶ）。状態の `flags` に `SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE`、`mode` はゲーム自身のモードのまま。
+- 機器のふりは同時に 1 つ: 種類（OutputDevice）だけで突き合わせ、後から付けたものが前のものを置き換える。`enable = 0` は、
+  付けたときの `profile` が何であっても外す。
+- その間もゲーム自身の機器の報告（`snd_report_output_device` やバックエンドの変化、コマンドの variant 2）は受け取って覚えて
+  おき、外したときにはその最新の機器で選び直す（ふりの間は表に出ない）。
+- 外れるのは、ほかのオーバーライドと同じく `enable = 0`、`ClearOverrides`、または `revertOnDisconnect` のセッションの切断。
+  切断しても残るのは §1 の「上書きした値は残る」と同じ。ツールはプレビューをやめるときに `enable = 0` を送る。
+- 切り替えは通常の選択と同じ遷移（プロファイルの遷移時間、`TRANSITIONING`）で、音の段差は出ない。
+
+### 9.3 状態の照会（QueryOutput / OutputState）
+
+ゲームのライブリンクのスレッドが `System::GetOutputProfileState`（書き込みの途中を読み直す方式で、どのスレッドからでもよい）を
+読み、96 バイトをそのまま送る。中身は最後に描いたブロックの状態で、`device_latency_seconds` と `timing_latency_seconds` は
+照会の時点の値。返事は 80 バイトの返事枠（`kReplyRoom`）に入らないので、`BankList` と同じく制御の送信待ちに空きがあれば
+そこへ、無ければバルクの送信待ちへ入れる。どちらにも入らなければ SND_ERR_OUT_OF_BUDGET（"OutputState did not fit the send
+buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを持つ（`LatestOutputState`、`WaitOutputState(seq)`、
+`ClientSequences::outputStates`）。
+
+### 9.4 記録の種別 Output（D-239）
+
+1.2 の実行側（契約 1.3）は、記録の開始のたびに Begin のすぐ後へ `Output` を 1 つ書く（作成時からの記録と途中からの記録の
+両方）。出力プロファイルの選択は、コマンドの流れと登録されたバンクのほかに、作成時の設定 4 項目に依る。再生のホストは設定を
+`snd_config_init` から作るので、記録がこれを持たないと再生で違う選択になる（例: モード OFF で作ったゲームがヘッドホンを
+報告した記録を、既定の AUTO で再生するとバイノーラルになる）。
+
+| 項目 | 内容 | 規則（外れたら読み手は `BadSections`、再生は SND_ERR_CORRUPT） |
+| --- | --- | --- |
+| configMode | 作成時の `output_profile_mode` | 2（OFF）以下 |
+| maxBinauralVoices | 作成時の `max_binaural_voices`（与えた値） | 65535 以下 |
+| binauralQuality | 作成時の `binaural_quality` | 1（PINNA）以下 |
+| transitionMs | 作成時の `output_profile_transition_ms` | 有限で 0〜10000 |
+| modeWord | 開始時のモードと手動の選択。`cmd::OutputModeReserved(mode, manualKind, flags)` | 下の位が 3（variant 3）、mode 2 以下、manualKind 32 未満。flags は 0（このとき manualKind と manualProfile は 0）、Select（manualKind か manualProfile のどちらかが 0 でない）、Select と Neutral の両方（manualKind と manualProfile が 0）のどれか |
+| manualProfile | 手動で選んだ `OPRF` の id（Select のときだけ。0 = なし） | 上の規則 |
+| device | ゲーム自身の機器の入力。`cmd::PackOutputDevice(kind, transport, layout, channels)` | kind・transport 32 未満、layout 6 以下、channels は任意の 1 バイト |
+| playerOffsetSeconds | プレイヤーの遅延の補正値（`snd_set_output_latency_offset`） | 有限で −1〜1 |
+
+これは `System::LiveOutputInputs` が作れるものちょうど（手動の選択があればいつも Select を持ち、無ければ
+`OutputModeReserved(モード, 0, 0)` ちょうど）。Output は記録に 1 つだけで、Begin の後、最初の Cell / Override / Arena の前に
+置く。Begin の前、2 つ目、最初の Arena の後にあれば再生は SND_ERR_CORRUPT。
+
+### 9.5 再生の開始時の状態と設定
+
+- 設定: 再生のホストは `livelink::ApplyRecordedOutputConfig(&Info().output, &config)` で 4 項目を記録の値にしてから再生の
+  System を作る。Output の無い記録（契約 1.3 より前の実行側が書いたもの。出力プロファイルが無かった）には null を渡し、
+  モード OFF・バイノーラル 0 になる。記録に Output があって再生の設定の 4 項目のどれかが違うと、`ReplayInfo::conditions` に
+  `kReplayOutputConfig` が立ち、`ReproducesRecordedRun()` は false。同じ記録の 2 回の再生どうしは一致する
+  （`kReplayBreaksBitExact` には入れない）。
+- 開始時の入力: Output の入力が、記録の設定で作ったばかりの System と違うとき（`modeWord` が `OutputModeReserved(configMode,
+  0, 0)` でない、`manualProfile`・`device`・`playerOffsetSeconds` のどれかが 0 でない、または開始時の Override に
+  OutputDevice がある）、再生は先行ブロックのアリーナの先頭に 3 つのコマンドを置く:
+  1. variant 3 `{manualProfile, 0, 0, modeWord | (kOutputModeFlagSnap << 24)}`（モードと手動の選択。Snap は、このブロックで
+     決まる切り替えを最小の遷移 `shortFadeFrames` にする）
+  2. variant 2 `{device の kind, 0, 0, OutputDeviceReserved(transport, layout, channels)}`
+  3. variant 4 `LatencyOffsetCommand(playerOffsetSeconds)`
+  その後に開始時の Override（`LiveOverride`）が続く。先行ブロックの数は `max(従来の値, 1 + ceil(shortFadeFrames /
+  block_size))`（`shortFadeFrames` は再生の設定の `tuning.short_fade_ms` から、core と同じく `round(ms × rate / 1000)`）。
+  48 kHz・256 フレームの既定では 2。切り替えは最初の記録ブロックの前に終わっている。
+- 作成時からの記録は、作成直後の入力そのものなので何も足さず、先行ブロックは従来どおり。`applyStartState = false` なら
+  何も当てない。
+- 限界: ほかの core の状態と同じく（依頼 C-04）、途中からの記録で戻るのはプロファイルの入力だけで、記録の前に鳴っていた
+  ものは戻らない（開始時に生きていた再生は `lostState` に数える）。再生の切り替えは Snap で短いので、状態の
+  `transition_seconds`（最後の切り替えの時間）と `change_count`（作成からの切り替えの回数）は記録した実行と違う。
+  ほかの項目と、最初の記録ブロックからの音は一致する（`livelink_v12_record_test`）。
+
+### 9.6 OPRF のセルのライブ編集
+
+`SetValue` / `RevertValue` / `ReadCell`（`chunk` = `OPRF`、`runtimeId` = 行の id、`index` = 0）で書ける列:
+
+| 列 | 型 | 受け付ける値 |
+| --- | --- | --- |
+| kindMask、transportMask、layoutMask、snapshot、priority、flags | u32 | 任意（`kindMask` = 0 はどの機器にも合わない行になる） |
+| spatialMode | u32 | 2（BINAURAL）以下 |
+| latencyPolicy | u32 | 3（OFFSET_ONLY）以下 |
+| stagePreset | u32 | 3（TELEVISION）以下 |
+| latencyOffsetMs、stageAmount、transitionMs | f32 | 有限な値（範囲の外の有限な値は書けて、選択が読むときに範囲へ丸める） |
+
+`id` は書けない（SND_ERR_UNSUPPORTED）。範囲の外の u32 と有限でない f32 は SND_ERR_INVALID_ARGUMENT。core は `OPRF` を写して
+持たない（選択のたびにバンクの表を読む）ので、書き込みは次のブロックで選び直させ、変わればいつもの遷移で切り替わる。
+行の追加・削除は構造の変更で、ほかの表と同じく再ビルドとホットリロード（§8.3）。プロファイルが切り替わったことは、
+既存の `EventLog` に種別 10（`notify::EventType::OutputProfile`。`id` = flags、`handleSlot` = プロファイル id、`detail` =
+使った機器の `PackOutputDevice`）で載る。プロトコルは変えておらず、知らない種別を読み飛ばすツールには影響しない。
+
+### 9.7 互換性
+
+- 1.2 のツールは、1.1 以前のゲーム（`HelloReply.protocolMinor` < 2）へ 0x001D / 0x001E を送らない（`Client` の送信関数は 0、
+  `Client::Supports` は false）。
+- 1.1 以前のツールと 1.2 のゲーム: 受け付ける。ゲームが 1.2 で足した送信は `QueryOutput` への返事だけなので、古いツールには
+  1.2 の種別は届かない。
+- 1.1 までの読み手は 1.2 の記録の `Output` で止まる（未知の種別。1.0 の読み手と 1.1 の種別と同じ）。開始時の Override の種類
+  OutputDevice も、1.1 までの再生は SND_ERR_CORRUPT（種類の上限が Switch のため）。
+- 1.2 より前の記録（Output が無い）はそのまま読めて、再生も従来どおり（`ApplyRecordedOutputConfig(nullptr, …)` で OFF / 0）。
+- コマンドの規則（`command_check.cpp`）: `ApplySnapshot` は、`reserved` が 0 / 1（従来どおり、重みが有限）か、契約 1.3 の
+  variant 2〜4 で core の適用側が警告なしに受け取るものちょうど（規則の説明の表）。それ以外の variant と、0 / 1 にほかの
+  ビットが立ったものは記録に現れないので断る（再生では外して数え、`kReplaySkipped`）。`LiveOverride` の種類は OutputDevice
+  まで、OutputDevice の値は OverrideOutput の範囲（チャンネル数 8 以下）で、ターゲットなし。
+
+### 9.8 1.2 での変更の一覧
+
+- `kProtocolMinor` 1 → 2。メッセージ種別 0x001D、0x001E、0x010D。構造体 `OverrideOutput`、`RecordOutput`。定数
+  `kRecordOutput`。`FixedPayloadBytes`・`IsKnown`・`MinorOf` に 3 種別。
+- livelink の追加: `CheckOverrideOutput`（wire）、`Client::OverrideOutput` / `QueryOutput` / `LatestOutputState` /
+  `WaitOutputState`、`ClientSequences::outputStates`、`RecordItem::output`、`CheckRecordOutput`、`ReplayInfo::haveOutput` /
+  `output`、`kReplayOutputConfig`、`ApplyRecordedOutputConfig`。
 - 既存の値・大きさ・`static_assert` は変えていない。

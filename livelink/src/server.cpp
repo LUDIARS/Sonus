@@ -455,6 +455,8 @@ struct Server::Impl final : FrameReader::Handler {
       case MessageType::ClearOverrides:
         return Reply(h.seq, wantAck, Record(cmd::CommandType::LiveClearOverrides, nullptr, 0, h.seq, wantAck, nullptr, true),
                      "ClearOverrides");
+      case MessageType::OverrideOutput: return OnOverrideOutput(h, p, n, wantAck);
+      case MessageType::QueryOutput: return OnQueryOutput(h, wantAck);
       case MessageType::SetProfilerMask: {
         const SetProfilerMask m = ReadFixed<SetProfilerMask>(p, n);
         const snd_result r = CheckSetProfilerMask(m, kProtocolMinor);
@@ -663,6 +665,45 @@ struct Server::Impl final : FrameReader::Handler {
       sent = true;
     }
     Reply(h.seq, wantAck, sent ? SND_OK : SND_ERR_OUT_OF_BUDGET, "BankList did not fit the send buffer");
+  }
+
+  // 1.2 (D-235): device emulation -> LiveOverride{OutputDevice} through the override path of
+  // OverrideParam (same session rules, revertOnDisconnect, ClearOverrides). The fixed part is
+  // required: a short payload would read as a zero-filled removal.
+  void OnOverrideOutput(const FrameHeader& h, const std::uint8_t* p, std::uint32_t n, bool wantAck) noexcept {
+    snd_result r = SND_ERR_INVALID_ARGUMENT;
+    if (n >= sizeof(OverrideOutput)) {
+      const OverrideOutput m = ReadFixed<OverrideOutput>(p, n);
+      r = CheckOverrideOutput(m);
+      if (r == SND_OK) {
+        cmd::LiveOverride c{};
+        c.kind = static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice);
+        c.id = m.profile;
+        c.value = cmd::PackOutputDevice(m.deviceKind, m.transport, m.layout, m.channels);
+        c.enable = m.enable;
+        r = Record(cmd::CommandType::LiveOverride, &c, sizeof(c), h.seq, wantAck, nullptr, true);
+      }
+    }
+    Reply(h.seq, wantAck, r, "OverrideOutput");
+  }
+
+  // 1.2 (D-235): the output-profile state now (core's seqlock read, any thread), answered with
+  // OutputState (frame seq = the query's seq), then the Ack when asked.
+  void OnQueryOutput(const FrameHeader& h, bool wantAck) noexcept {
+    snd_output_profile_state st{};
+    snd_result r = sys->GetOutputProfileState(&st);
+    st.struct_size = static_cast<std::uint32_t>(sizeof(st));
+    if (r == SND_OK) {
+      bool sent = sender.control().Free() >= kFrameHeaderBytes + sizeof(st) + 2u * kReplyRoom &&
+                  Control(MessageType::OutputState, h.seq, &st, sizeof(st));
+      if (!sent && conn != nullptr &&
+          sender.bulk().Push(static_cast<std::uint16_t>(MessageType::OutputState), 0, h.seq, &st, sizeof(st))) {
+        framesOut.Add();
+        sent = true;
+      }
+      r = sent ? SND_OK : SND_ERR_OUT_OF_BUDGET;
+    }
+    Reply(h.seq, wantAck, r, "OutputState did not fit the send buffer");
   }
 
   void SendReloadStatus(ReloadPhase ph, snd_result r) noexcept {

@@ -1,6 +1,7 @@
 // Recording format: arena record writer (audio thread) and the validating reader.
 #include "snd/livelink/record_format.hpp"
 
+#include <cmath>
 #include <cstring>
 
 #include "snd/core/core.hpp"
@@ -214,10 +215,42 @@ bool RecordReader::Next(RecordItem* out) noexcept {
       std::memcpy(&out->override_, p, sizeof(RecordOverride));
       at_ += sizeof(RecordOverride);
       return true;
+    case kRecordOutput:  // 1.2
+      if (left < sizeof(RecordOutput)) return fail(RecordError::Truncated);
+      std::memcpy(&out->output, p, sizeof(RecordOutput));
+      if (!CheckRecordOutput(out->output)) return fail(RecordError::BadSections);
+      at_ += sizeof(RecordOutput);
+      return true;
     default:
       break;
   }
   return fail(RecordError::UnknownKind);
+}
+
+bool CheckRecordOutput(const RecordOutput& r) noexcept {
+  if (r.kind != kRecordOutput || r.configMode > SND_OUTPUT_PROFILE_OFF || r.maxBinauralVoices > 65535u ||
+      r.binauralQuality > SND_BINAURAL_QUALITY_PINNA || !std::isfinite(r.transitionMs) || r.transitionMs < 0.0f ||
+      r.transitionMs > 10000.0f) {
+    return false;
+  }
+  const std::uint32_t w = r.modeWord;
+  const std::uint32_t mode = (w >> 8) & 0xFFu, kind = (w >> 16) & 0xFFu, flags = (w >> 24) & 0xFFu;
+  if ((w & cmd::kSnapshotVariantMask) != cmd::kSnapshotVariantOutputMode || mode > SND_OUTPUT_PROFILE_OFF ||
+      kind >= 32u) {
+    return false;
+  }
+  const bool none = kind == 0u && r.manualProfile == 0u;
+  if (flags == 0u) {
+    if (!none) return false;
+  } else if (flags == (cmd::kOutputModeFlagSelect | cmd::kOutputModeFlagNeutral)) {
+    if (!none) return false;
+  } else if (flags != cmd::kOutputModeFlagSelect || none) {  // Select alone carries a kind or a profile
+    return false;
+  }
+  const std::uint32_t d = r.device;
+  if ((d & 0xFFu) >= 32u || ((d >> 8) & 0xFFu) >= 32u || ((d >> 16) & 0xFFu) > SND_SPEAKER_LAYOUT_OTHER) return false;
+  const double x = r.playerOffsetSeconds;
+  return std::isfinite(x) && x >= -1.0 && x <= 1.0;
 }
 
 const char* RecordErrorName(RecordError e) noexcept {

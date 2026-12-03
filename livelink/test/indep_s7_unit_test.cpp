@@ -52,7 +52,7 @@ snd_result Args(ll::StructOp op, std::uint32_t target, std::vector<std::uint64_t
 // A1
 SND_TEST(IndepS7Contract, VersionAndMinorOfEveryType) {
   SND_CHECK_EQ(ll::kProtocolMajor, 1u);
-  SND_CHECK_EQ(ll::kProtocolMinor, 1u);
+  SND_CHECK_EQ(ll::kProtocolMinor, 2u);
   for (MT t : kNew) SND_CHECK_MSG(ll::MinorOf(t) == 1u, "type 0x%04x", static_cast<unsigned>(t));
   for (MT t : kOld) SND_CHECK_MSG(ll::MinorOf(t) == 0u, "type 0x%04x", static_cast<unsigned>(t));
 }
@@ -80,7 +80,7 @@ SND_TEST(IndepS7Contract, FixedPayloadBytesAndIsKnown) {
   SND_CHECK_EQ(ll::FixedPayloadBytes(MT::ReloadStatus), 24u);
   for (MT t : kNew) SND_CHECK(ll::IsKnown(static_cast<std::uint16_t>(t)));
   for (MT t : kOld) SND_CHECK(ll::IsKnown(static_cast<std::uint16_t>(t)));
-  for (std::uint16_t t : {std::uint16_t{0}, std::uint16_t{0x001D}, std::uint16_t{0x010D}, std::uint16_t{0x0008},
+  for (std::uint16_t t : {std::uint16_t{0}, std::uint16_t{0x001F}, std::uint16_t{0x010E}, std::uint16_t{0x0008},
                           std::uint16_t{0x00FF}, std::uint16_t{0xFFFF}}) {
     SND_CHECK_MSG(!ll::IsKnown(t), "type 0x%04x", static_cast<unsigned>(t));
   }

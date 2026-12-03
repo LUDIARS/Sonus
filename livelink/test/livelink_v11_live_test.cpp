@@ -15,9 +15,9 @@ using namespace v11;
 SND_TEST(LivelinkV11, HandshakeSaysMinorOneBothWays) {
   Session s;
   SND_REQUIRE(s.Ready());
-  SND_CHECK_EQ(ll::kProtocolMinor, 1u);
-  SND_CHECK_EQ(s.client->LastHelloReply().protocolMinor, 1u);
-  SND_CHECK_EQ(s.client->PeerMinor(), 1u);
+  SND_CHECK_EQ(ll::kProtocolMinor, 2u);
+  SND_CHECK_EQ(s.client->LastHelloReply().protocolMinor, 2u);
+  SND_CHECK_EQ(s.client->PeerMinor(), 2u);
   SND_CHECK(s.client->Supports(ll::MessageType::ReadCell));
   SND_CHECK(s.client->Supports(ll::MessageType::SetValue));
 }
@@ -37,7 +37,7 @@ SND_TEST(LivelinkV11, NewToolAgainstOldGameSendsOnlyWhatTheGameKnows) {
   SND_REQUIRE(hello != nullptr);
   const ll::Hello h = ll::ReadFixed<ll::Hello>(hello->payload.data(), static_cast<std::uint32_t>(hello->payload.size()));
   SND_CHECK_EQ(h.protocolMajor, 1u);
-  SND_CHECK_EQ(h.protocolMinor, 1u);
+  SND_CHECK_EQ(h.protocolMinor, 2u);
   ll::HelloReply r{};
   r.protocolMajor = 1;
   r.protocolMinor = 0;  // a 1.0 game
@@ -84,7 +84,7 @@ SND_TEST(LivelinkV11, OldToolAgainstNewGameSeesOnly10Messages) {
   SND_REQUIRE(f.StepUntil([&] { return (r = p.WaitFor(ll::MessageType::HelloReply, 5)) != nullptr; }));
   const auto hr = ll::ReadFixed<ll::HelloReply>(r->payload.data(), static_cast<std::uint32_t>(r->payload.size()));
   SND_CHECK_EQ(hr.status, static_cast<std::uint32_t>(ll::HelloStatus::Accepted));
-  SND_CHECK_EQ(hr.protocolMinor, 1u);
+  SND_CHECK_EQ(hr.protocolMinor, 2u);
   const ll::SetProfilerMask all10{ll::ProfilerMaskOf(0), 60};
   SND_REQUIRE(p.Send(ll::MessageType::SetProfilerMask, &all10, sizeof(all10), ll::kFrameWantsAck, 2));
   // An unknown type with a payload is skipped (protocol §2), the stream stays usable.

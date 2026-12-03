@@ -1,6 +1,7 @@
 // Replay of a recording: parse + filter (non-RT), then feed core's replay hook.
 #include "snd/livelink/replayer.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 
@@ -67,7 +68,52 @@ bool ValidLiveData(const RecordLiveData& h, const std::uint8_t* data) noexcept {
   return CheckTableChunk(h.fourcc, data, h.bytes, &rows) == SND_OK;
 }
 
+// 1.2 (S13): the recorded profile inputs differ from what a System created with the recorded
+// config starts with (or a device override exists at the start): the start state is applied.
+bool NonDefaultOutput(const RecordOutput& o, bool deviceOverride) noexcept {
+  return o.modeWord != cmd::OutputModeReserved(o.configMode, 0u, 0u) || o.manualProfile != 0u || o.device != 0u ||
+         o.playerOffsetSeconds != 0.0 || deviceOverride;
+}
+
+// The three start-state commands of a recorded Output (variant 3 with Snap, variant 2, variant 4).
+void OutputStartCommands(const RecordOutput& o, cmd::ApplySnapshot (&out)[3]) noexcept {
+  const std::uint32_t d = o.device;
+  out[0] = cmd::ApplySnapshot{o.manualProfile, 0.0f, 0.0f, o.modeWord | (cmd::kOutputModeFlagSnap << 24)};
+  out[1] = cmd::ApplySnapshot{d & 0xFFu, 0.0f, 0.0f,
+                              cmd::OutputDeviceReserved((d >> 8) & 0xFFu, (d >> 16) & 0xFFu, (d >> 24) & 0xFFu)};
+  out[2] = cmd::LatencyOffsetCommand(o.playerOffsetSeconds);
+}
+
+// Lead blocks for a snapped profile switch: the switch (shortFadeFrames, core/src/create.cpp)
+// has ended before the first recorded block.
+std::uint32_t SnapLeadBlocks(const snd_config& c) noexcept {
+  const long frames = std::lround(c.tuning.short_fade_ms * 0.001 * c.sample_rate);
+  const std::uint64_t f = frames > 0 ? static_cast<std::uint64_t>(frames) : 0u;
+  const std::uint64_t b = c.block_size != 0u ? c.block_size : 1u;
+  const std::uint64_t lead = 1u + (f + b - 1u) / b;
+  return lead < 0xFFFFu ? static_cast<std::uint32_t>(lead) : 0xFFFFu;
+}
+
+bool SameOutputConfig(const RecordOutput& o, const snd_config& c) noexcept {
+  return o.configMode == c.output_profile_mode && o.maxBinauralVoices == c.max_binaural_voices &&
+         o.binauralQuality == c.binaural_quality &&
+         std::memcmp(&o.transitionMs, &c.output_profile_transition_ms, sizeof(float)) == 0;
+}
+
 }  // namespace
+
+void ApplyRecordedOutputConfig(const RecordOutput* recorded, snd_config* cfg) noexcept {
+  if (cfg == nullptr) return;
+  if (recorded == nullptr) {  // a recording made before 1.3: no profile behaviour existed
+    cfg->output_profile_mode = SND_OUTPUT_PROFILE_OFF;
+    cfg->max_binaural_voices = 0u;
+    return;
+  }
+  cfg->output_profile_mode = recorded->configMode;
+  cfg->max_binaural_voices = recorded->maxBinauralVoices;
+  cfg->binaural_quality = recorded->binauralQuality;
+  cfg->output_profile_transition_ms = recorded->transitionMs;
+}
 
 void OutputDigest::Add(const float* s, std::size_t n) noexcept {
   for (std::size_t i = 0; i < n; ++i) {
@@ -145,6 +191,7 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
   bool haveBase = false;
   std::uint64_t lastBlock = 0;
   bool sawBegin = false;
+  bool deviceOverride = false;  // 1.2: a start Override of kind OutputDevice
   {
     RecordReader rr(d.record, d.bytes);
     RecordItem it;
@@ -163,12 +210,25 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
         info_.lostState = it.begin.lostState;
         continue;
       }
+      if (k == kRecordOutput) {  // 1.2: once, right after Begin (before Cell / Override / Arena)
+        if (!sawBegin || info_.haveOutput || info_.arenas != 0u || info_.startCells != 0u || info_.startOverrides != 0u) {
+          return SND_ERR_CORRUPT;
+        }
+        info_.haveOutput = true;
+        info_.output = it.output;
+        continue;
+      }
       if (k == kRecordCell || k == kRecordOverride) {
         if (!sawBegin || info_.arenas != 0u) return SND_ERR_CORRUPT;  // starting state: after Begin
         if (k == kRecordCell) {
           ++info_.startCells;
         } else {
-          if (it.override_.overrideKind > static_cast<std::uint32_t>(cmd::LiveOverrideKind::Switch)) return SND_ERR_CORRUPT;
+          if (it.override_.overrideKind > static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice)) {
+            return SND_ERR_CORRUPT;
+          }
+          if (it.override_.overrideKind == static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice)) {
+            deviceOverride = true;
+          }
           ++info_.startOverrides;
         }
         continue;
@@ -218,10 +278,13 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
     if (rr.Error() != RecordError::None) return SND_ERR_CORRUPT;
   }
   info_.lastBlock = lastBlock;
-  // The starting overrides become LiveOverride commands of a first arena (relative block 0).
-  const bool prologue = applyStart_ && info_.startOverrides != 0u;
+  // The starting overrides become LiveOverride commands of a first arena (relative block 0);
+  // 1.2: non-default output-profile inputs become three ApplySnapshot commands ahead of them.
+  const bool outputStart = applyStart_ && info_.haveOutput && NonDefaultOutput(info_.output, deviceOverride);
+  const bool prologue = applyStart_ && (info_.startOverrides != 0u || outputStart);
   prologue_ = prologue;
   cmdBytes += std::uint64_t{info_.startOverrides} * cmd::kWireSize<cmd::LiveOverride>;
+  if (outputStart) cmdBytes += 3u * std::uint64_t{cmd::kWireSize<cmd::ApplySnapshot>};
   if (cmdBytes > 0xFFFFFFFFull) return SND_ERR_OUT_OF_BUDGET;
   chunkCount_ = info_.liveData;
   // Allocate.
@@ -259,6 +322,25 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
     Arena& a = arenas_[arenaCount_++];
     a = Arena{};
     a.fallback = ~0u;
+  }
+  if (outputStart) {
+    cmd::ApplySnapshot cs[3];
+    OutputStartCommands(info_.output, cs);
+    for (const cmd::ApplySnapshot& c : cs) {
+      const cmd::CommandHeader h{static_cast<std::uint16_t>(cmd::CommandType::ApplySnapshot),
+                                 static_cast<std::uint16_t>(cmd::kWireSize<cmd::ApplySnapshot>), overrides};
+      if (!CheckCommand(h, reinterpret_cast<const std::uint8_t*>(&c), limits)) {  // cannot happen: fields checked
+        ++info_.invalidCommands;
+        ++info_.invalidByType[h.type];
+        continue;
+      }
+      std::memset(commands_ + at, 0, cmd::kWireSize<cmd::ApplySnapshot>);
+      std::memcpy(commands_ + at, &h, sizeof(h));
+      std::memcpy(commands_ + at + sizeof(h), &c, sizeof(c));
+      at += cmd::kWireSize<cmd::ApplySnapshot>;
+      arenas_[0].normalBytes += cmd::kWireSize<cmd::ApplySnapshot>;
+      ++overrides;
+    }
   }
   auto keyOf = [&](std::uint32_t i) { return static_cast<std::uint64_t>(chunks_[i].reserved) | (std::uint64_t{chunks_[i].seq} << 32); };
   while (rr.Next(&it)) {
@@ -424,6 +506,10 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
   }
   info_.commands += overrides;
   if (applyStart_ && (info_.startCells != 0u || overrides != 0u)) info_.leadBlocks = 1u;
+  if (outputStart) {  // 1.2: the snapped switch ends before the first recorded block
+    const std::uint32_t lead = SnapLeadBlocks(config_);
+    if (lead > info_.leadBlocks) info_.leadBlocks = lead;
+  }
   // Conditions (2.5) known from the recording.
   std::uint32_t lodLevels = 0;
   {
@@ -446,6 +532,7 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
   if (info_.skippedCommands != 0u || info_.invalidCommands != 0u || info_.invalidFallbackParams != 0u) c |= kReplaySkipped;
   if (info_.structEdits != 0u && structEditor_ == nullptr) c |= kReplayStructEdits;
   if (info_.bankChanges != 0u) c |= kReplayBankChanges;
+  if (info_.haveOutput && !SameOutputConfig(info_.output, config_)) c |= kReplayOutputConfig;
   return SND_OK;
 }
 

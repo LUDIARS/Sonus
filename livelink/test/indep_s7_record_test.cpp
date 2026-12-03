@@ -225,6 +225,10 @@ SND_TEST(IndepS7Record, MidRunOrderAndStartingState) {
   SND_REQUIRE(i < w.kinds.size());
   SND_CHECK_EQ(w.kinds[i], ll::kRecordBegin);
   ++i;
+  // Protocol 1.2 (WP-10): every recording carries one Output record right after Begin.
+  SND_REQUIRE(i < w.kinds.size());
+  SND_CHECK_EQ(w.kinds[i], ll::kRecordOutput);
+  ++i;
   std::uint32_t cells = 0, overrides = 0;
   while (i < w.kinds.size() && (w.kinds[i] == ll::kRecordCell || w.kinds[i] == ll::kRecordOverride)) {
     cells += w.kinds[i] == ll::kRecordCell ? 1u : 0u;

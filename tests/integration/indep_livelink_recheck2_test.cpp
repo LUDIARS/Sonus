@@ -196,7 +196,7 @@ SND_TEST(IndepLivelinkSession, ReplayPassesMarkersThrough) {
     while (rr.Next(&it)) {
       const std::uint8_t* start = rec.data() + it.offset;
       if (it.kind != ll::RecordKind::Arena) {
-        stripped.insert(stripped.end(), start, start + 16);
+        stripped.insert(stripped.end(), start, start + (rr.Offset() - it.offset));  // the whole record (1.2: Output is 40 bytes)
         continue;
       }
       std::vector<std::uint8_t> normal;
