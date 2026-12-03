@@ -142,8 +142,10 @@ SND_API snd_result SND_CALL snd_get_output_device_info(const snd_system* sys, sn
  * change_count changed; several changes between two updates = one call with the latest state; the state at
  * snd_create() is not delivered; a change made while no fn was installed is delivered once at the first
  * update after installation; independent of snd_callbacks; runs after the automatic profile input of that
- * update was recorded and after that update's on_error device notices. NULL clears. fn must not call
- * snd_update() or snd_destroy(); info points to a copy that is valid only during the call. */
+ * update was recorded (exception: when the owner's command arena is full, that input is recorded again at the
+ * end of the same snd_update(), after fn, and applies one update later) and after that update's on_error
+ * device notices. NULL clears. fn must not call snd_update() or snd_destroy(); info points to a copy that is
+ * valid only during the call. */
 SND_API snd_result SND_CALL snd_set_device_callback(snd_system* sys, snd_device_changed_fn fn, void* user);
 /* Any thread except the audio thread and an output device's render callback (reporters may spin, see below);
  * calling it from inside snd_device_changed_fn is allowed. Takes no OS lock, allocates nothing and never waits for the
@@ -158,9 +160,10 @@ SND_API snd_result SND_CALL snd_report_output_device(snd_system* sys, const snd_
 /* Any registered thread; recorded, applied at the next block. INVALID_ARGUMENT: NULL, mode > OFF.
  * Also THREAD_NOT_REGISTERED, COMMAND_BUFFER_FULL. */
 SND_API snd_result SND_CALL snd_set_output_profile_mode(snd_system* sys, snd_output_profile_mode mode);
-/* Sets the mode to MANUAL. profile != 0: the bank profile with that id (not loaded: the automatic choice,
- * flag MANUAL_NOT_FOUND). profile == 0, kind != UNKNOWN: what automatic selection would choose for that
- * kind. Both 0: keep what is active now: the active bank profile by its id; a built-in profile as the built-in
+/* Sets the mode to MANUAL. profile != 0: the bank profile with that id (not loaded: flag MANUAL_NOT_FOUND
+ * and, with kind == UNKNOWN, what automatic selection chooses for the device, else what it would choose for
+ * that kind). profile == 0, kind != UNKNOWN: what automatic selection would choose for that kind. Both 0:
+ * keep what is active now: the active bank profile by its id; a built-in profile as the built-in
  * of its device kind (as if that kind had been selected); with no device kind known, or in mode OFF, the neutral
  * profile. INVALID_ARGUMENT: NULL, kind > VIRTUAL. */
 SND_API snd_result SND_CALL snd_select_output_profile(snd_system* sys, snd_device_kind kind, snd_id profile);

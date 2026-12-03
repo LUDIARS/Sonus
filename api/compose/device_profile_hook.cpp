@@ -5,8 +5,11 @@
 // Owner thread only: the owner is core's producer 0 (core/src/create.cpp), so the command is
 // recorded on the owner's arena and published by the core Update of the same snd_update (or, for
 // the call made inside snd_create, by the first snd_update). A full arena leaves
-// deviceInputPending set; ServiceDevice retries it at the next snd_update (compose.cpp) before
-// anything else of the device step, so a device is never lost, only delayed by one update.
+// deviceInputPending set; snd_update retries it right after core's Update (the owner's arena is
+// then empty) and again at the next snd_update before anything else of the device step
+// (RetryDeviceInput, compose.cpp), so a device is never lost, only delayed by one update. In that
+// case the input is recorded after the game's device callback of that update. Only while core
+// cannot publish at all (every other arena still with the audio thread) does it wait longer.
 // A LOST device changes only the info flags: kind / transport / layout / channels stay the last
 // known values, so the profile does not move on a loss.
 #include "device_info.hpp"

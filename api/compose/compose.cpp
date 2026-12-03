@@ -609,16 +609,12 @@ void DeliverDeviceErrors(snd_system& sys) noexcept {
 
 }  // namespace
 
-namespace {
-
 // S4 (device_profile_hook.cpp): a device input whose recording failed (full arena) is recorded
 // again. It lives here, not in device_profile_hook.cpp, so a test that links its own
 // OnDeviceInfoChanged (api_device_hook_test) does not pull that file's definition in as well.
 void RetryDeviceInput(snd_system& sys) noexcept {
   if (sys.deviceInputPending) sys.deviceInputPending = sys.core->SetOutputDevice(sys.deviceInput) != SND_OK;
 }
-
-}  // namespace
 
 // The order is part of the contract (D-224): resume -> device facts (latency, profile input)
 // -> on_error notices -> the game's device callback.
