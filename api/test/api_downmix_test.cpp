@@ -274,7 +274,11 @@ SND_TEST(ApiDownmix, CentreAndSurroundFoldIntoStereo) {
     const Capture wide = Run(6, 6, 1, 0, ch);
     const Capture got = Run(6, 2, 1, 0, ch);
     SND_REQUIRE(wide.ok && got.ok);
+    SND_REQUIRE_EQ(wide.channels, 6u);
     SND_REQUIRE_EQ(got.channels, 2u);
+    // Both compared parts span the same frames (the scene's first kCompareFrames).
+    SND_REQUIRE_EQ(wide.samples.size(), kCompareFrames * 6u);
+    SND_REQUIRE_EQ(got.samples.size(), kCompareFrames * 2u);
     double maxL = 0, maxR = 0, maxIn = 0;
     for (std::size_t f = 0; f < got.samples.size() / 2; ++f) {
       maxL = std::max(maxL, std::fabs(static_cast<double>(got.samples[f * 2])));
@@ -356,10 +360,14 @@ SND_TEST(ApiDownmix, OlderLayoutsKeepTheDrop) {
     const Capture ref = Run(6, 6, 1, size);
     const Capture got = Run(6, 2, 1, size);
     SND_REQUIRE(ref.ok && got.ok);
+    SND_REQUIRE_EQ(ref.channels, 6u);
+    SND_REQUIRE_EQ(got.channels, 2u);
     SND_CHECK(got.samples == OldRule(ref, 2));
     const Capture ref8 = Run(8, 8, 1, size);
     const Capture got8 = Run(8, 2, 1, size);
     SND_REQUIRE(ref8.ok && got8.ok);
+    SND_REQUIRE_EQ(ref8.channels, 8u);
+    SND_REQUIRE_EQ(got8.channels, 2u);
     SND_CHECK(got8.samples == OldRule(ref8, 2));
   }
   // And the 1.3 layout with output_downmix 0.
