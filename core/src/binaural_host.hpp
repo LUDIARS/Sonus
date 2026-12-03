@@ -69,6 +69,10 @@ void BinauralSelect(Impl& im, const RenderSet& set) noexcept;
 void BinauralPrepareItem(Impl& im, const source::RenderItem& it, ItemInput& in, const VoiceSpatialMix& mix,
                          const VoiceStatic& vs) noexcept;
 
+// The info GetBinauralInfo reads, one block's values in one seqlock write (BinauralSelect calls it;
+// the audio thread is the single writer, tests may stand in for it).
+void BinauralPublishInfo(Impl& im, std::uint32_t limit, std::uint32_t binaural, std::uint32_t full) noexcept;
+
 // --- chunk (RT worker or audio thread) -------------------------------------------------------
 // Right after the direct pan step: adds the kernel's output to out[0..1] and to in.tail.
 // gainStart / gainEnd: the block's gain x direct gain at the start / end (the chunk's own values).

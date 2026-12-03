@@ -125,7 +125,9 @@ class System;
 struct LiveOutputInputs {
   std::uint32_t configMode, maxBinauralVoices, binauralQuality;  // create-time config, as given
   float transitionMs;                                            // config.output_profile_transition_ms
-  std::uint32_t modeWord;      // cmd::OutputModeReserved(mode, manual kind, MANUAL ? kOutputModeFlagSelect : 0)
+  // cmd::OutputModeReserved(mode, manual kind, flags): flags = kOutputModeFlagSelect whenever a manual
+  // choice exists (in any mode), | kOutputModeFlagNeutral for the neutral choice; 0 without a choice.
+  std::uint32_t modeWord;
   Id manualProfile;
   std::uint32_t device;        // cmd::PackOutputDevice(actual device)
   double playerOffsetSeconds;
@@ -427,7 +429,7 @@ class System {
     std::uint32_t voiceLimit, voicesBinaural, voicesFull, quality;
     std::uint32_t kernelCap, kernelPeak;  // cap of voicesBinaural (F18); its maximum since create (not public)
   };
-  BinauralInfo GetBinauralInfo() const noexcept;  // any thread (atomics)
+  BinauralInfo GetBinauralInfo() const noexcept;  // any thread; one block's values (retries a torn read)
   // Tests only (no audio thread inside RenderBlock): pins the mode against profile selection
   // (BinauralRequest is ignored from now on). voiceLimit 0xFFFFFFFF keeps the limit, else it is
   // clamped to the capacity. fadeSeconds clamped to [0, 10]; non-finite = 0.
