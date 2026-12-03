@@ -95,9 +95,9 @@
 | 05 | api: 機器の照会、通知、ゲームからの報告、遅延の読み直し | 01, 02 | 完了 | アカウント A | f2d3acb 5437cc7 79d3b31 4d484d6 84c5fd8 25bc3ab 58cbd92（独立テスト 326a5e8 b4fb9d2） | なし。実物の OS のバックエンド（ALSA・WASAPI・Core Audio の実機）、Windows・Apple・Android、MSVC は未確認 |
 | 06 | core: バイノーラルの組み込み、間引き、負荷の測定 | 01, 04 | 完了 | アカウント A | a5a8885 c731ee4 9cc0ed2 dad12df ee7c17f 6c6e7c4 b65771e f931a0b 02e6502 0de3c14 8c94f68（独立テスト 41ad9ea 4adc8f3 abf389e） | なし。聞こえ方、ほかの CPU での負荷、MSVC は未確認 |
 | 07 | core: 出力プロファイル | 06 | 検証中 | アカウント B | d2ef47f 45b17eb e154555 2bbfda5 f509104 9f18e23 30144d5 bea3914 1787cbf 9103929 1aa8a8c ecb8a56 5c6cdee 38d4ba8、直し 998e5b2 5b08c93 5e816ba（独立テスト 5eeaa3a 14a7013 cc3c66d 509db5a） | 実装側の直し 4 件と F-2 は入った（998e5b2 出力段と超過の上限、5b08c93 F-2 と `core.hpp` のコメント、5e816ba `change_count` と TRANSITIONING。統括が 797ff24 で確かめた結果は 7 節）。残り: 実装側の構成ごとの結果（clang、サニタイザ 2 種、Release、ツール込み）の報告。独立テスト側（`prompts/b-tester-WP-07-followup.md`）: 待ちの直し 1 件（`indep_core_output_profile_test.cpp:1460`）、保留してある独立テスト、実装側が直した 4 つの検査の導き直し、数え方と F-2 のテスト、スレッド検査での `indep_core_binaural_test` のタイムアウトの原因調べ |
-| 08 | api: プロファイルの API | 05, 07 | 実装中（直し） | アカウント B | 8904ac4（独立テスト 13a5a2c ea0b26c） | 実装と独立テストは入っている。反証は済み（下の 5 節）で、指摘はまだ 1 件も反映していない。コードの直し 1 件、テストの直し、CI で落ち続けているテスト 1 件（原因は未特定）。書きかけは `wip/WP-08-api-tests.patch`（未検証）。`HANDOFF.md` 3 節 |
+| 08 | api: プロファイルの API | 05, 07 | 検証中 | アカウント B | 8904ac4、直し f78a52d（独立テスト 13a5a2c ea0b26c） | 実装側の直し（コード 1 件、A-1 の文、実装側のテストの直しと追加）が入った（f78a52d。`wip/WP-08-api-tests.patch` は使い終えて消した。統括が 568b04e で確かめた結果は 7 節）。残り: 実装側の構成ごとの結果（サニタイザ 2 種、ツール込み、Praesidium、繰り返し）と報告、既存のテストから消えた検査 2 件の説明か復元（7 節）。独立テスト側（`prompts/b-tester-WP-08-followup.md`）: CI で落ち続けているテスト 1 件の原因調べ、`HANDOFF.md` 3 節の 08 の 6〜10、保留してある F-1 のテスト、実装側の直しに対するテスト。直しは最後の差分全体への反証で見る |
 | 09 | バンク形式 2.2、ビルドツール、プロジェクトの形式 | 07 | 検証中 | アカウント B | 8f2cc64 25c596f 4e3a6b8 e546ddd 2e3587b（独立テスト 21db74d 5d2b021） | 実装は入っている（実装側の報告: gcc 331/331、clang 329/329、ツール込みの構成 403/403、Praesidium passed 単位 108）。独立テスト 4 本が入った（`bank/test/indep_oprf_test.cpp`、`buildtool/test/indep_output_profile_test.cpp`、`core/test/indep_core_output_profile_bank_test.cpp`、`tests/integration/indep_output_profile_pipeline_test.cpp`。`wip/WP-09-independent-tests.patch` は使い終えて消した）。残り: 独立テスト側の構成ごとの結果と報告（回している途中）、反証（子セッションが 2 つ以下になったら始める）、反証の指摘の反映 |
-| 10 | ライブリンク 1.2、記録と再生 | 07, 09 | 実装中 | アカウント B | 1c79e6b（準備だけ） | 共有ブランチにあるのは、触る既存ファイルの Praesidium の単位だけ。本体の書きかけは `wip/WP-10-livelink-1.2.patch`（gcc の Debug でコンパイルできただけ。テストも文書も無い）。`HANDOFF.md` 3 節 |
+| 10 | ライブリンク 1.2、記録と再生 | 07, 09 | 検証中 | アカウント B | 1c79e6b（準備）、c5d2e1b | 実装が入った（c5d2e1b。`wip/WP-10-livelink-1.2.patch` は使い終えて消した。統括が 5419899 で確かめた結果は 7 節）。残り: 実装側の構成ごとの結果（サニタイザ 2 種、ツール込み）と報告、独立テスト（`prompts/b-tester-WP-10.md`）、反証（09 の反証のあと）、指摘の反映。07 と 09 が完了するまで完了にしない |
 | 11 | オーサリングツール | 09, 10 | 未着手 | アカウント B | — | 09 と 10 のあと |
 | 12 | 設計書と README、受け入れのテストと報告（このディレクトリは 12 では消さない。消すか残すかはオーナーが決める） | 全部 | 未着手 | アカウント B | — | 11 のあと。03 が終わる前に始めない |
 
@@ -336,9 +336,9 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | WP | 役割 | セッション | 起動（UTC） | 状態 |
 | --- | --- | --- | --- | --- |
 | 07 | 実装側の直し（1〜4 と F-2） | `session_01K4Pd9Q1a8K69CgnnhRsaX4` | 12-03 07:17 | 直しは全部 push 済み（08:22 UTC、先頭 797ff24）。構成ごとの結果を回している |
-| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 作業中（まだ push していない。07 の数え方の直しを取り込んで回し直している） |
+| 08 | 実装側の直し（1〜5 と A-1） | `session_01K4Pd9RvoSTdeBuhDfsXPwr` | 12-03 07:17 | 直しは push 済み（f78a52d、09:19 UTC に知らせ、先頭 568b04e）。サニタイザ 2 種、ツール込み、Praesidium、繰り返しを回している。報告はまだ |
 | 09 | 独立テスト | `session_01K4Pd9PNeraT2hdhgi9e6aW` | 12-03 07:17 | テストは push 済み（21db74d、5d2b021）。全構成と繰り返しを回している。報告はまだ |
-| 10 | 実装の続き | `session_01K4Pd9RW2ujrejsjioeTNoD` | 12-03 07:17 | 作業中（まだ push していない。07 の直しを取り込んで回し直している） |
+| 10 | 実装の続き | `session_01K4Pd9RW2ujrejsjioeTNoD` | 12-03 07:17 | 実装は push 済み（c5d2e1b、09:03 UTC に知らせ、先頭 5419899）。サニタイザ 2 種とツール込みを回している。報告はまだ |
 
 統括が自分で回したもの（引き継ぎのあと）:
 
@@ -351,12 +351,17 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 797ff24（07 の実装側の直し 3 件が全部入った時点。07 はまだ「完了」ではない） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 335`（登録 336 件。無効 1 件とスキップ 1 件は上と同じ） |
 | 797ff24 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 797ff24 | Praesidium | 統括 | passed。指摘 0、単位 119、解析できなかった単位なし |
+| 5419899（10 の実装 c5d2e1b が入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 337`（登録 338 件。10 のテスト 2 本が増えた） |
+| 5419899 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 5419899 | Praesidium | 統括 | passed。指摘 0、単位 136、解析できなかった単位なし |
+| 568b04e（08 の実装側の直し f78a52d も入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 337`（登録 338 件） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
 | 実行 | 対象 | gcc-debug | clang-debug | asan-ubsan | tsan | no-opus |
 | --- | --- | --- | --- | --- | --- | --- |
 | 47056560470（手で起動、12-03 07:16 UTC） | c83906e（コードは 40e3712 と同じ） | 通った | 1 件落ちた（`api_indep_output_profile_test` の `ManualByKindIgnoresLaterDeviceChanges`。208 行「device_channels 1: not observed within 400 periods」、261 行、264 行） | 通った | 通った（331 件。`indep_core_binaural_test` は 383.94 秒、上限は 600 秒） | 通った |
+| 47069447933（手で起動、12-03 08:45 UTC） | 48b9428（コードは 797ff24 と同じ。07 の直し 3 件と 09 の独立テストが入っている） | 1 件落ちた（同じテスト。208 行、260 行、263 行） | 通った（335 件） | 通った（335 件） | 通った（335 件。`indep_core_binaural_test` は 493.48 秒） | 1 件落ちた（同じテスト。208 行） |
 
 `api_indep_output_profile_test` は、コードが同じ 3 回の実行（46997117305、47002096954、47056560470）で、5 つのジョブのどれかで毎回落ちている。「1 チャンネルの機器の情報が 400 周期のうちに見えない」という落ち方で、テストの待ちの問題なのか、compose に情報が公開されない経路があるのかは未特定。08 の独立テスト側の子セッションに原因を調べさせる（原因が分かるまで検査は緩めない）。08 の実装側にも、そういう経路を見つけたらすぐ知らせるよう伝えてある。
 
@@ -373,6 +378,13 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 `DeviceChangeThatChangesTheResultStillSwitches` は直しの前のコードでも通る（切り替えが残っていることを確かめるテストで、直しを外しても落ちないのは意図どおり）。`FreezeWithAnActiveStageChangesNoSample` は 998e5b2 だけを外しても通る（「保つ」が切り替えの経路を通らなくなったため）。出力段だけの直しは上の 2 本が受け持つ。
 
 実装側が同じ push で直した独立テストの 4 つの検査（5e816ba）は、期待値をテスト自身の模型（`OResolve` の結果どうしの比較、作った直後の中立の状態）から出していて、実装の値を写してはいない。07 の独立テスト側が導き直す。
+
+10 の実装（c5d2e1b）と 08 の直し（f78a52d）について、統括が差分を読んで確かめたこと（12-03 09:25 UTC ごろ）:
+
+- 凍結ヘッダで 979a121 から消えた行・変わった行は 10 行になった（これまでの 9 行 + `livelink_protocol.hpp` の `kProtocolMinor` の行。10 の指示書が名指ししている）。08 の直しが変えた `sonus.h` の 2 つのコメント（`snd_set_device_callback` の順序の例外、`snd_select_output_profile` の読み込まれていない id）は、この作業で足した行で、`HANDOFF.md` 3 節の 08 の 1 と A-1 の直し。
+- 10 が直した既存のテスト: 指示書が名指しした 2 つ（`indep_s7_unit_test`、`indep_s7_fuzz_test` の「未知の種別」の番号 0x001D / 0x010D → 0x001F / 0x010E）と、版の番号 1 → 2 を固定している行（`indep_s7_unit_test`、`indep_s7_live_test` 3 か所、`livelink_v11_unit_test`、`livelink_v11_live_test` 5 か所）、`indep_s7_record_test` に「Begin の直後に Output が 1 つ」の検査の追加。このほかに、指示書が名前を挙げていない `tests/integration` の 2 行も直している: `indep_livelink_command_check_test.cpp:195` の「未知の上書きの種類」を 3 → 4（3 は 1.2 で `OutputDevice` になった）、`indep_livelink_recheck2_test.cpp:199` の、記録を写す補助の「アリーナ以外は 16 バイト」→「その記録の長さ全部」（`Output` は 40 バイト）。どちらも 1.1 の事実を固定していた行で、検査している性質（未知の種類は断る、目印は再生を通る）は変わらず、弱くなっていない。指示書の「版や既知の種別を固定しているテスト」と同じ扱いにして受け入れた（統括の判断。指示書に無かった問いなので、既定を 1 つ選んで進め、ここに書く）。10 の反証の観点にも入れてある。
+- 08 の直しで、既存のテストから検査が 2 つ消えている（代わりが見当たらない）: `ApiDownmix.CentreAndSurroundFoldIntoStereo` の「2 つの取り込みのフレーム数が同じ」、`ApiDownmix.OlderLayoutsKeepTheDrop` の `ref.channels == 6`。実装側に、戻すか、直す前・後・理由を報告するよう伝えた（09:26 UTC）。返事が来るまで 08 は進めるが、完了にはしない。
+- 08 の実装側からの知らせ（未検証）: 共有の試験台（`api/test/api_rig.hpp`）の `WaitRefill` は、チャンネル数が切り替わった直後、ドライバが捨てた古い形式のフレームまで数えるので、足りないリングから 1 周期ぶんを流してアンダーランになることがある。実装側のテスト 1 本はこれが原因で落ちていた（1200 回中 3 回）。CI で落ち続けている `ManualByKindIgnoresLaterDeviceChanges` も 1 チャンネルの機器へ切り替えるので、08 の独立テスト側に最初の手がかりとして渡す（指示文に書いた）。これが原因だとはまだ言えない。
 
 子セッションからの質問と返事:
 
