@@ -130,10 +130,22 @@ snd_listener_desc Listener(snd_vec3 pos = {}, snd_vec3 fwd = kFwd, snd_vec3 up =
   return snd_listener_desc{pos, fwd, up, {}, weight, 1};
 }
 
+// The built bytes of BinBank(outCh), built once per binary instead of once per Rig (the bytes are a pure function of
+// outCh; serialising the 8-channel bank for every Rig made this binary run into its timeout under the thread
+// sanitizer). Only the serialisation is shared: every Rig still loads and validates the bank through Harness::Load.
+// CachedBankBytesEqualAFreshBuild proves the cached bytes equal a fresh build.
+const std::vector<std::uint8_t>& BinBankBytes(std::uint32_t outCh = 2) {
+  static std::vector<std::uint8_t> built[9];
+  std::vector<std::uint8_t>& b = built[outCh < 9u ? outCh : 0u];
+  if (b.empty()) b = BinBank(outCh).Build(HashId("Bin"));
+  return b;
+}
+
 struct Rig {
-  explicit Rig(const snd_config& c = Cfg(), const TestBank& b = BinBank()) : cfg(c), h(cfg) {
+  explicit Rig(const snd_config& c = Cfg(), const std::vector<std::uint8_t>& bankBytes = BinBankBytes())
+      : cfg(c), h(cfg) {
     SND_REQUIRE_EQ(h.created, SND_OK);
-    const snd_bank_handle bank = h.Load("bin", b.Build(HashId("Bin")));
+    const snd_bank_handle bank = h.Load("bin", bankBytes);
     SND_REQUIRE_EQ(h.sys->GetBankState(bank), SND_BANK_STATE_LOADED);
     const snd_listener_desc l = Listener();
     SND_CHECK_EQ(h.sys->SetListener(0, &l), SND_OK);
@@ -1330,7 +1342,7 @@ SND_TEST(IndepBinaural, LifeCycleDuringPromotionAndDemotion) {
 // has no step; LOD does not bypass it.
 SND_TEST(IndepBinaural, VirtualiserFoldsTheBed) {
   for (std::uint32_t ch : {4u, 6u, 8u}) {
-    const TestBank bank = BinBank(ch);
+    const std::vector<std::uint8_t>& bank = BinBankBytes(ch);
     auto run = [&](std::uint32_t cap, const char* ev, bool bin, std::uint32_t lod) {
       Rig r(Cfg(cap, ch), bank);
       if (lod != 0u) r.h.sys->SetLodLevelForTesting(lod);
@@ -1768,5 +1780,18 @@ SND_TEST(IndepBinaural, NoPointShareTakesNoSlot) {
     SND_CHECK_MSG(r.W(pw) == 0.0f, "%s (no point share, nearer) has weight %g", wide, double(r.W(pw)));
     SND_CHECK_MSG(r.W(pp) == 1.0f, "%s: the farther point voice has weight %g", wide, double(r.W(pp)));
     SND_CHECK_EQ(r.I().voicesBinaural, 1u);
+  }
+}
+
+// Fixture check: the bank bytes the Rigs share are byte-identical to a bank built the old way (BinBank(outCh) built for
+// one Rig) for every channel count the cases use, so every case still runs against the bank it ran against before.
+SND_TEST(IndepBinaural, CachedBankBytesEqualAFreshBuild) {
+  for (std::uint32_t ch : {2u, 4u, 6u, 8u}) {
+    const std::vector<std::uint8_t>& cached = BinBankBytes(ch);
+    const std::vector<std::uint8_t> fresh = BinBank(ch).Build(HashId("Bin"));
+    SND_CHECK(!fresh.empty());
+    SND_CHECK_MSG(cached == fresh, "%u channels: cached bank (%zu bytes) differs from a fresh build (%zu bytes)", ch,
+                  cached.size(), fresh.size());
+    SND_CHECK(&BinBankBytes(ch) == &cached);  // built once
   }
 }

@@ -98,9 +98,17 @@ Tuple Of(const Info& i) {
 // nearest set rotates, voices start and stop, the LOD scales the limit, the mode fades in and out). The writer moves
 // on only after each reader has completed a read that started after the previous block was published (bounded,
 // named failure), so the reads are spread over every block.
-SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
+namespace {
+
+struct Scene {
+  const char* what;
+  std::uint32_t blocks, voices;
+  bool limitEveryBlock;  // the voice limit changes every block (members promoted / demoted all the time)
+};
+
+void RunReaders(const Scene& sc) {
   constexpr std::uint32_t kReaders = 3;
-  constexpr std::uint32_t kBlocks = 240;
+  const std::uint32_t kBlocks = sc.blocks;
   constexpr std::size_t kKeptPerReader = 1u << 17;  // distinct consecutive reads kept for the tuple match
   constexpr std::uint64_t kMaxYieldsPerBlock = 20000000;
   const snd_config cfg = Cfg(16);
@@ -117,7 +125,8 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
   SND_CHECK(cap <= fixed.capacity + std::max(1u, fixed.capacity / 2u));
 
   std::vector<snd_emitter_handle> em;
-  for (std::uint32_t i = 0; i < 48; ++i) {
+  const std::uint32_t nv = sc.voices;
+  for (std::uint32_t i = 0; i < nv; ++i) {
     em.push_back(h.sys->CreateEmitter());
     const snd_vec3 p{0, 0, 1.0f + float(i)}, v{};
     SND_CHECK_EQ(h.sys->SetTransform(em[i], &p, &kFwd, &v), SND_OK);
@@ -171,9 +180,9 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
   std::uint32_t stuck = 0, writerRelation = 0;
   for (std::uint32_t b = 0; b < kBlocks && stuck == 0u; ++b) {
     // A different nearest set every block.
-    const std::uint32_t base = (b * 11u) % 48u;
-    for (std::uint32_t i = 0; i < 48; ++i) {
-      const std::uint32_t rank = (i + 48u - base) % 48u;
+    const std::uint32_t base = (b * 11u) % nv;
+    for (std::uint32_t i = 0; i < nv; ++i) {
+      const std::uint32_t rank = (i + nv - base) % nv;
       const snd_vec3 p{0.3f * float(rank % 3u), 0, 1.0f + float(rank)}, v{};
       SND_CHECK_EQ(h.sys->SetTransform(em[i], &p, &kFwd, &v), SND_OK);
     }
@@ -191,6 +200,8 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
     if ((b % 29u) == 0u) h.sys->SetLodLevelForTesting((b / 29u) % 4u);
     if ((b % 40u) == 39u) {
       h.sys->SetSpatialModeForTesting((b / 40u) % 2u == 1u, kKeep, 0.02f);  // the mode fades out / in
+    } else if (sc.limitEveryBlock) {
+      h.sys->SetSpatialModeForTesting(true, (b % 2u) == 0u ? 2u : 10u, 0.0f);
     } else if ((b % 6u) == 3u) {
       const std::uint32_t limits[] = {4u, 16u, 9u, 1u, 12u};
       h.sys->SetSpatialModeForTesting(true, limits[(b / 6u) % 5u], 0.0f);  // members are promoted / demoted
@@ -207,7 +218,7 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
         ++y;
       }
       if (seen[k].load(std::memory_order_acquire) < now) {
-        SND_CHECK_MSG(false, "reader %u completed no read after block %u within %llu yields", k, b,
+        SND_CHECK_MSG(false, "%s: reader %u completed no read after block %u within %llu yields", sc.what, k, b,
                       static_cast<unsigned long long>(kMaxYieldsPerBlock));
         ++stuck;
       }
@@ -218,19 +229,24 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
   SND_CHECK_EQ(stuck, 0u);
   SND_CHECK_EQ(writerRelation, 0u);
   SND_CHECK_EQ(badFixed.load(), 0u);
-  SND_CHECK_EQ(badRelation.load(), 0u);
+  if (badRelation.load() != 0u) {
+    SND_CHECK_MSG(false, "%s: %u reads broke a relation of one block's values", sc.what, badRelation.load());
+  }
   // Every kept read is one block's tuple.
   std::vector<Tuple> sorted = blocks;
   std::sort(sorted.begin(), sorted.end());
   std::uint64_t total = 0, keptTotal = 0, foreign = 0;
   for (std::uint32_t k = 0; k < kReaders; ++k) {
-    SND_CHECK_MSG(reads[k].load() >= kBlocks, "reader %u made %llu reads over %u blocks", k,
+    SND_CHECK_MSG(reads[k].load() >= kBlocks, "%s: reader %u made %llu reads over %u blocks", sc.what, k,
                   static_cast<unsigned long long>(reads[k].load()), kBlocks);
     total += reads[k].load();
     keptTotal += kept[k].size();
     for (const Tuple& t : kept[k]) foreign += std::binary_search(sorted.begin(), sorted.end(), t) ? 0u : 1u;
   }
-  SND_CHECK_EQ(foreign, std::uint64_t{0});
+  if (foreign != 0u) {
+    SND_CHECK_MSG(false, "%s: %llu reads mixed two blocks (no block has their tuple)", sc.what,
+                  static_cast<unsigned long long>(foreign));
+  }
   // The scene really moved voices in and out of binaural rendering.
   std::uint32_t changes = 0, fullBelowBinaural = 0;
   for (std::size_t i = 1; i < blocks.size(); ++i) {
@@ -239,8 +255,18 @@ SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
   }
   SND_CHECK(changes >= kBlocks / 4u);
   SND_CHECK(fullBelowBinaural >= kBlocks / 4u);
-  snd::test::Note("binaural info: %llu reads by %u readers over %u blocks (%llu kept and matched); %u blocks changed the "
+  snd::test::Note("%s: %llu reads by %u readers over %u blocks (%llu kept and matched); %u blocks changed the "
                   "tuple, %u had voices in a ramp",
-                  static_cast<unsigned long long>(total), kReaders, kBlocks, static_cast<unsigned long long>(keptTotal),
+                  sc.what, static_cast<unsigned long long>(total), kReaders, kBlocks, static_cast<unsigned long long>(keptTotal),
                   changes, fullBelowBinaural);
 }
+
+}  // namespace
+
+// The churn scene: 48 voices whose nearest set rotates every block, voices starting and stopping next to the
+// listener, the LOD scaling the limit, the limit changing every 6 blocks and the mode fading out and in.
+SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) { RunReaders(Scene{"churn", 240, 48, false}); }
+
+// A light scene with many blocks (the writer publishes as often as it can) whose tuple changes in every block: the
+// limit alternates between 2 and 10 every block, so members are promoted and demoted all the time.
+SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValuesWithAFastWriter) { RunReaders(Scene{"fast writer", 4000, 12, true}); }
