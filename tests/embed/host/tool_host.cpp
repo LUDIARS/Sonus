@@ -23,15 +23,23 @@ int main() {
   offline.Tick();
   if (offline.connection().state() != snd::tool::LinkState::Offline || offline.StartRecording()) return 1;
 
-  // The game, with its live link on a free port near a per-process base.
+  // The game, with its live link on a free port. The tries start at a per-process port
+  // and step 6007 (coprime to 20000) over the whole of 30000-49999: a block of ports
+  // another program holds (Windows keeps thousands of them bound, and netstat does not
+  // list a socket that is bound but not listening) cannot take every try.
   embed::Game* game = nullptr;
   std::uint16_t port = 0;
+  int started = -1;
   for (int i = 0; i < 32 && game == nullptr; ++i) {
-    port = static_cast<std::uint16_t>(30000 + (EMBED_GETPID() * 7 + i * 101) % 20000);
-    if (embed::StartGame(port, &game) != 0) game = nullptr;
+    port = static_cast<std::uint16_t>(30000 + (EMBED_GETPID() * 7 + i * 6007) % 20000);
+    started = embed::StartGame(port, &game);
+    if (started != 0) {
+      std::printf("port %u: snd_create %d\n", static_cast<unsigned>(port), started);
+      game = nullptr;
+    }
   }
   if (game == nullptr) {
-    std::printf("could not start a game with a live link\n");
+    std::printf("could not start a game with a live link (snd_create %d)\n", started);
     return 1;
   }
 

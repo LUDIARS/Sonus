@@ -1249,8 +1249,21 @@ void Select(Conv& fx, float* data, std::uint32_t frames, std::uint32_t start, st
 }
 
 SND_TEST(IndepConvolution, LongCallUsesOnlyEndNumber) {
-  Ir a({{0.5f}}, 64), middle({{8.0f}}, 64), end({{0.0f, 0.25f}}, 64);
-  SND_REQUIRE(middle.slot == a.slot + 1u && end.slot == middle.slot + 1u);
+  // The test needs three consecutive numbers. The registry hands them out only when
+  // no entry on the way still carries a later ticket, and RegistryConcurrency leaves
+  // the cursor and those tickets wherever its threads stopped. Register again until
+  // the three numbers are consecutive.
+  Ir a({{0.5f}}, 64, kRate, 1.0f, kRate, false), middle({{8.0f}}, 64, kRate, 1.0f, kRate, false),
+      end({{0.0f, 0.25f}}, 64, kRate, 1.0f, kRate, false);
+  bool consecutive = false;
+  for (int attempt = 0; attempt < 64 && !consecutive; ++attempt) {
+    for (Ir* r : {&a, &middle, &end}) {
+      if (r->slot != 0u) ConvolutionUnregisterIr(r->slot);
+      r->slot = ConvolutionRegisterIr(r->ir);
+    }
+    consecutive = a.slot != 0u && middle.slot == a.slot + 1u && end.slot == middle.slot + 1u;
+  }
+  SND_REQUIRE(consecutive);
   Opt o;
   o.partition = 64;
   Conv fx(1, a.slot, o);

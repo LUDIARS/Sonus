@@ -241,7 +241,8 @@ SND_TEST(IndepS7Handshake, DeferredSyncDecisionWithBankList) {
     d.deferSyncDecision = true;
     Tool t(f, d);
     SND_REQUIRE(t.c != nullptr);
-    SND_CHECK(!t.c->DecideSync(ll::SyncMode::SendDiffs) || true);  // may or may not wait yet: no assertion
+    // No DecideSync before the client waits for it: if the handshake is already that far,
+    // the call is accepted and the client never waits, so the test would depend on timing.
     SND_REQUIRE(f.StepUntil([&] { return t.c->AwaitingSync(); }));
     SND_CHECK(t.c->State() == ll::ClientState::Handshake);
     SND_CHECK(!f.server->Connected());

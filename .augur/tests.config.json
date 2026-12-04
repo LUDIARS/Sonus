@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "repository": "LUDIARS/Sonus",
+  "defaultBus": "local",
+  "runners": {
+    "command": {}
+  },
+  "timeoutMs": 6900000
+}
