@@ -1099,3 +1099,27 @@ SND_TEST(IndepOutputProfileEditor, ResolveMatrixAndStateText) {
   const std::string plain = snd::tool::OutputStateText(s, nullptr);
   SND_CHECK_MSG(plain.find(hex) != std::string::npos, "%s", plain.c_str());
 }
+
+SND_TEST(IndepOutputProfileEditor, ResolveReadsTheTransitionAsCoreDoes) {
+  // bank-format.md §6 OPRF.transitionMs: below 0 = not authored (the create-time time); STATUS.md §5 (09): +0 and -0
+  // are an authored 0 ms. Resolve takes the rows "read the way core reads them" (output_profile_editor.hpp), so the
+  // winner's transitionSeconds is 0 for -0 and +0, 0.04 for 40 ms, and below 0 when not written.
+  ProjectDocument doc;
+  LoadDoc(doc, {{"outputProfiles/Neg.json", Prof(80, "Neg", "Main", "\"deviceKinds\": [\"hdmi\"], \"transitionMs\": -0")},
+                {"outputProfiles/Pos.json", Prof(81, "Pos", "Main", "\"deviceKinds\": [\"speakers\"], \"transitionMs\": 0")},
+                {"outputProfiles/Forty.json", Prof(82, "Forty", "Main", "\"deviceKinds\": [\"headset\"], \"transitionMs\": 40")},
+                {"outputProfiles/None.json", Prof(83, "None", "Main", "\"deviceKinds\": [\"lineOut\"]")}});
+  const DocBuild b = snd::tool::BuildDocument(doc);
+  INDEP_REQUIRE_MSG(b.ok, "%s", doctest::Dump(b.issues).c_str());
+  OutputProfileEditor ed(doc);
+  auto t = [&](std::uint32_t kind, snd::Id want) {
+    const P::Resolved r = ed.Resolve(b, P::DeviceInput{kind, 0, SND_SPEAKER_LAYOUT_STEREO, 2}, 2, SND_BINAURAL_PATH_VOICE);
+    SND_CHECK_EQ(r.profile, want);
+    return r.fields.transitionSeconds;
+  };
+  const float neg = t(SND_DEVICE_KIND_HDMI, HashId("Neg"));
+  SND_CHECK_MSG(neg == 0.0f, "transitionMs -0: %.9g seconds, expected an authored 0", static_cast<double>(neg));
+  SND_CHECK_EQ(Bits(t(SND_DEVICE_KIND_SPEAKERS, HashId("Pos"))), Bits(0.0f));
+  SND_CHECK(t(SND_DEVICE_KIND_HEADSET, HashId("Forty")) == 40.0f / 1000.0f);
+  SND_CHECK(t(SND_DEVICE_KIND_LINE_OUT, HashId("None")) < 0.0f);
+}
