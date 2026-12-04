@@ -117,3 +117,7 @@ target_include_directories(platform_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_S
 # Independent tests of the same decisions, written from the WP-03 brief (not from the implementation).
 snd_add_test(platform_indep_os_glue_logic_test SOURCES indep_os_glue_logic_test.cpp LINK sonus_platform)
 target_include_directories(platform_indep_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# Independent tests of the WP-03 review fixes (R-1, R-2, the Apple lost state, R-5, windows-1),
+# written from the documents and the recorded decisions (not from the implementation).
+snd_add_test(platform_indep_os_glue_fix_test SOURCES indep_os_glue_fix_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_os_glue_fix_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
