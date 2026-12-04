@@ -186,8 +186,8 @@ Compare CompareCapture(const std::vector<float>& cap, std::uint64_t capFirstFram
   if (first == ~0ull) return r;
   r.started = true;
   r.voiceStart = first / kBlock * kBlock;
-  float src[8];
-  float exp[8];
+  float src[8] = {};
+  float exp[8] = {};
   for (std::uint64_t f = 0; f < frames; ++f) {
     const std::uint64_t clock = f + capFirstFrame;
     if (clock < r.voiceStart) {
@@ -417,8 +417,8 @@ struct Segments {
 };
 bool FrameMatches(const std::vector<float>& cap, std::uint64_t f, std::uint64_t clock, std::uint32_t in,
                   std::uint32_t out, bool downmix, float tol) {
-  float src[8];
-  float exp[8];
+  float src[8] = {};
+  float exp[8] = {};
   for (std::uint32_t i = 0; i < in; ++i) src[i] = Signal(clock, i);
   ExpectedFrame(src, in, out, downmix, exp);
   for (std::uint32_t o = 0; o < out; ++o) {

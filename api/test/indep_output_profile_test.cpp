@@ -1785,7 +1785,7 @@ SND_TEST(IndepOutputProfile, GameFillingTheArenaEveryUpdateStillGetsTheNewDevice
     frame(&full);  // the arena is full before the report as well
     SND_REQUIRE(full);
     const std::size_t before = calls.calls.size();
-    double last = FillArena(r.sys, salt++, &full);
+    (void)FillArena(r.sys, salt++, &full);
     SND_REQUIRE(full);
     SND_REQUIRE_EQ(r.Report(kind), SND_OK);
     r.Tick();  // update k: the arena is full when the input is first recorded
@@ -1794,7 +1794,7 @@ SND_TEST(IndepOutputProfile, GameFillingTheArenaEveryUpdateStillGetsTheNewDevice
                   QueryDevice(r.sys).kind);
     SND_CHECK_MSG(calls.calls.size() == before + 1u && calls.calls.back().kind == kind,
                   "kind %u: callbacks %zu (from %zu)", kind, calls.calls.size(), before);
-    last = frame(&full);  // update k + 1, with the arena full again before it
+    const double last = frame(&full);  // update k + 1, with the arena full again before it
     SND_REQUIRE(full);
     const snd_output_profile_state s = r.State();
     SND_CHECK_MSG(s.device_kind == kind, "kind %u: device_kind %u after update k + 1 (arena full before every update)",
