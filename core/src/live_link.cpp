@@ -494,6 +494,16 @@ std::uint32_t System::LiveTableRows(std::uint32_t bankSlot, std::uint32_t fourcc
 
 snd_result System::LiveWriteCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column, std::uint64_t bits,
                                  std::uint64_t* previous, bool apply) noexcept {
+  return WriteCell(cell, fourcc, column, bits, previous, apply, false);
+}
+
+snd_result System::LiveRestoreCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column,
+                                   std::uint64_t bits) noexcept {
+  return WriteCell(cell, fourcc, column, bits, nullptr, true, true);
+}
+
+snd_result System::WriteCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column, std::uint64_t bits,
+                             std::uint64_t* previous, bool apply, bool restore) noexcept {
   Impl& im = *impl_;
   const BankRecord* r = LiveBank(im, cell.bankSlot);
   if (r == nullptr) return SND_ERR_NOT_FOUND;
@@ -514,8 +524,11 @@ snd_result System::LiveWriteCell(const LiveCell& cell, std::uint32_t fourcc, std
   if ((bits & ~mask) != 0u && wc.elemBytes == 4u) return SND_ERR_INVALID_ARGUMENT;
   if ((bits & mask) == old) return SND_OK;  // unchanged: any column
   if (fourcc == ch::EVNT && column == co::EVNT_priority) return SND_ERR_UNSUPPORTED;  // read by game threads (D-10)
+  // A restore writes back bits the cell held before the first edit (the bank's own value, which the
+  // bank checker accepted): the value range of an edit does not apply, the column must still be
+  // live-editable (CheckEdit's UNSUPPORTED).
   const snd_result ok = CheckEdit(fourcc, column, *info, bits);
-  if (ok != SND_OK || !apply) return ok;
+  if (restore ? ok == SND_ERR_UNSUPPORTED : (ok != SND_OK || !apply)) return ok;
   std::memcpy(at, &bits, wc.elemBytes);
   Refresh(im, *r, cell.bankSlot, fourcc, column, cell.row, bits);
   return SND_OK;

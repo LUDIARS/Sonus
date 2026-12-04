@@ -688,20 +688,31 @@ struct Server::Impl final : FrameReader::Handler {
   }
 
   // 1.2 (D-235): the output-profile state now (core's seqlock read, any thread), answered with
-  // OutputState (frame seq = the query's seq), then the Ack when asked.
+  // OutputState (frame seq = the query's seq), then the Ack when asked. The pair goes into one queue
+  // so that the Ack never overtakes its state: the control queue (the read budget reserves
+  // kFrameReplyRoom per frame read, which covers it), or else the bulk queue, state then Ack, when
+  // both fit there; otherwise SND_ERR_OUT_OF_BUDGET through the control queue and the tool asks again.
   void OnQueryOutput(const FrameHeader& h, bool wantAck) noexcept {
     snd_output_profile_state st{};
     snd_result r = sys->GetOutputProfileState(&st);
     st.struct_size = static_cast<std::uint32_t>(sizeof(st));
     if (r == SND_OK) {
-      bool sent = sender.control().Free() >= kFrameHeaderBytes + sizeof(st) + 2u * kReplyRoom &&
-                  Control(MessageType::OutputState, h.seq, &st, sizeof(st));
-      if (!sent && conn != nullptr &&
+      if (sender.control().Free() >= kFrameHeaderBytes + sizeof(st) + 2u * kFrameReplyRoom &&
+          Control(MessageType::OutputState, h.seq, &st, sizeof(st))) {
+        Reply(h.seq, wantAck, SND_OK, nullptr);
+        return;
+      }
+      const std::uint64_t pair = kFrameHeaderBytes + sizeof(st) + (wantAck ? kFrameHeaderBytes + sizeof(Ack) : 0u);
+      if (conn != nullptr && sender.bulk().Free() >= pair &&
           sender.bulk().Push(static_cast<std::uint16_t>(MessageType::OutputState), 0, h.seq, &st, sizeof(st))) {
         framesOut.Add();
-        sent = true;
+        if (wantAck) {
+          const Ack a{h.seq, SND_OK};
+          if (sender.bulk().Push(static_cast<std::uint16_t>(MessageType::Ack), 0, h.seq, &a, sizeof(a))) framesOut.Add();
+        }
+        return;
       }
-      r = sent ? SND_OK : SND_ERR_OUT_OF_BUDGET;
+      r = SND_ERR_OUT_OF_BUDGET;
     }
     Reply(h.seq, wantAck, r, "OutputState did not fit the send buffer");
   }
@@ -905,6 +916,17 @@ struct Server::Impl final : FrameReader::Handler {
   // answer fits in the control queue; the rest waits in the ring for the next loop, so
   // no Ack is lost and the order is kept.
   static constexpr std::uint64_t kReplyRoom = kFrameHeaderBytes + sizeof(Error);
+  // What one frame read may add to the control queue at once (its immediate answer): the largest
+  // is QueryOutput's OutputState followed by its Ack (1.2). The read budget reserves this much per
+  // 16-byte frame, so the replies of every frame of a read fit (acceptance decision D2).
+  static constexpr std::uint64_t kFrameReplyRoom =
+      2u * kFrameHeaderBytes + sizeof(snd_output_profile_state) + sizeof(Ack);
+  static_assert(kFrameReplyRoom >= kReplyRoom, "an Error (or a refused request's Ack) must fit");
+  static_assert(kFrameReplyRoom >= 2u * kFrameHeaderBytes + sizeof(CellValue) + sizeof(Ack),
+                "ReadCell: CellValue, then Ack");
+  static_assert(kFrameReplyRoom >= kFrameHeaderBytes + sizeof(HelloReply), "Hello: HelloReply");
+  static_assert(kFrameReplyRoom >= kFrameHeaderBytes + sizeof(Pong), "Ping: Pong");
+  static_assert(kFrameReplyRoom == 136u, "16 + 96 + 16 + 8");
   void DrainResults() noexcept {
     ApplyResult ar{};
     for (;;) {
@@ -1185,14 +1207,15 @@ struct Server::Impl final : FrameReader::Handler {
 
   // Bytes that may be read now (acceptance decision D2): every tracked command (>= 32
   // bytes on the wire) needs a slot of the result FIFO, every frame (>= 16 bytes) may
-  // need a reply (<= kReplyRoom bytes) in the control queue. 0: stop reading; the
+  // need a reply (<= kFrameReplyRoom bytes) in the control queue. 0: stop reading; the
   // tool's frames wait in the transport (TCP flow control).
   std::size_t ReadBudget() const noexcept {
     std::uint64_t b = kRecvChunk;
     const std::uint64_t byResults = std::uint64_t{pendingCap - pendingCount} * 32u;
     if (byResults < b) b = byResults;
     const std::uint64_t cf = sender.control().Free();
-    const std::uint64_t byControl = cf > 2u * kReplyRoom ? (cf - 2u * kReplyRoom) * kFrameHeaderBytes / kReplyRoom : 0u;
+    const std::uint64_t byControl =
+        cf > 2u * kFrameReplyRoom ? (cf - 2u * kFrameReplyRoom) * kFrameHeaderBytes / kFrameReplyRoom : 0u;
     if (byControl < b) b = byControl;
     return static_cast<std::size_t>(b);
   }

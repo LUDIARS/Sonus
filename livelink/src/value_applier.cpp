@@ -246,11 +246,18 @@ ApplyOutcome ValueApplier::RevertAll(core::System& sys, std::uint32_t session) n
       kept = true;
       continue;
     }
-    if (e.bankGeneration != 0u && Generation(e.bankSlot) == e.bankGeneration &&
-        sys.LiveWriteCell(core::LiveCell{e.bankSlot, e.row}, e.fourcc, e.column, e.original, nullptr, true) == SND_OK) {
+    if (e.bankGeneration != 0u && Generation(e.bankSlot) == e.bankGeneration) {
+      // The bank's own value back, also one an edit may not write (LiveRestoreCell). A restore that
+      // is still refused keeps its entry and is reported (no silent SND_OK).
+      const snd_result w = sys.LiveRestoreCell(core::LiveCell{e.bankSlot, e.row}, e.fourcc, e.column, e.original);
+      if (w != SND_OK) {
+        if (out.result == SND_OK) out.result = w;
+        kept = true;
+        continue;
+      }
       ++out.cells;
     }
-    e = Edit{};
+    e = Edit{};  // restored, or its bank is gone (nothing to restore)
   }
   if (kept) {
     Rebuild(false);
@@ -286,7 +293,14 @@ ApplyOutcome ValueApplier::RevertCell(core::System& sys, const cmd::LiveSetValue
   for (std::uint32_t i = 0; i < n; ++i) {
     const std::uint32_t k = bankSlots_[i];
     if (k == kInvalidSlot) continue;
-    if (sys.LiveWriteCell(cells_[i], fourcc, column, edits_[k].original, nullptr, true) == SND_OK) ++out.cells;
+    // The bank's own value back, also one an edit may not write (LiveRestoreCell). A restore that is
+    // still refused keeps its entry and is the answer (no silent SND_OK).
+    const snd_result w = sys.LiveRestoreCell(cells_[i], fourcc, column, edits_[k].original);
+    if (w != SND_OK) {
+      if (out.result == SND_OK) out.result = w;
+      continue;
+    }
+    ++out.cells;
     edits_[k].used = 0u;
     removed = true;
   }

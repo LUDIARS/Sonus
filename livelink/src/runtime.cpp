@@ -948,6 +948,12 @@ void LiveRuntime::RecordStartState(core::System& sys) noexcept {
     sys.LiveStats(&st);
     lost += st.playbacks;
   }
+  {  // 1.2: a profile switch still running is state the recording does not carry either (the record
+     // Output holds the inputs only; the replay snaps to the target in its lead blocks). The audio
+     // thread is the only writer of the state's seqlock, so this read succeeds at its first try.
+    snd_output_profile_state ps{};
+    if (sys.GetOutputProfileState(&ps) == SND_OK && (ps.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) ++lost;
+  }
   const RecordBegin b{kRecordBegin,
                       static_cast<std::uint16_t>(arenasSeen_ == 0u ? RecordOrigin::FromCreation : RecordOrigin::MidRun),
                       static_cast<std::uint16_t>(lost < 0xFFFFu ? lost : 0xFFFFu), block_};

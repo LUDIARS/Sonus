@@ -3955,6 +3955,26 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "livelink/src/value_applier.cpp",
+      "standard": "c++20",
+      "includes": [
+        "livelink/include",
+        "livelink/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "platform/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []
