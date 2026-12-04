@@ -111,11 +111,14 @@ SND_TEST(RuntimeCompare, CurveEvaluationIsTheCores) {
   }
   std::uint32_t compared = 0;
   for (const Pair& p : pairs) {
-    for (float x = -5.0f; x <= 60.0f; x += 0.37f) {
+    // The same float accumulation as before, as a while loop (no floating-point for-loop counter).
+    float x = -5.0f;
+    while (x <= 60.0f) {
       const float a = snd::core::EvaluateCurve(v.view, p.row, x);
       const float t = EvaluateCurve(p.points, x);
       SND_CHECK_MSG(std::memcmp(&a, &t, sizeof a) == 0, "row %u x %g: core %.9g tool %.9g", p.row, x, a, t);
       ++compared;
+      x += 0.37f;
     }
   }
   SND_CHECK(compared > 500u);
@@ -219,7 +222,8 @@ SND_TEST(RuntimeCompare, TempoMapIsTheMusicTimeLine) {
   }
   tl.StartAt(0, 0.0);
   std::uint32_t n = 0;
-  for (double tick = 0; tick < 40000; tick += 137.25) {
+  double tick = 0;  // the same accumulation as before, as a while loop (no floating-point for-loop counter)
+  while (tick < 40000) {
     double clock = 0;
     SND_REQUIRE(tl.ClockAtTick(tick, &clock));
     SND_CHECK_MSG(std::fabs(clock / 48000.0 - tool.SecondsAtTick(tick)) < 1e-9, "tick %g", tick);
@@ -235,6 +239,7 @@ SND_TEST(RuntimeCompare, TempoMapIsTheMusicTimeLine) {
     SND_CHECK_NEAR(tl.BarsAfter(tick, 3), tool.BarsAfter(tick, 3), 1e-9);
     for (std::uint32_t div : {4u, 8u, 12u, 16u}) SND_CHECK_NEAR(tl.NextGrid(tick, div), tool.NextGrid(tick, div), 1e-9);
     ++n;
+    tick += 137.25;
   }
   SND_CHECK(n > 200u);
 }
