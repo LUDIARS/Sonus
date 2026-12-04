@@ -3591,6 +3591,153 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "platform/test/os_glue_logic_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "tests/mocks/include",
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/src/windows/wasapi_endpoint_info.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "file": "platform/src/windows/wasapi_output_device.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "file": "platform/src/windows/wasapi_notification_client.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "file": "platform/src/apple/macos_devices.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "macos"
+      ]
+    },
+    {
+      "file": "platform/src/apple/macos_device_watch.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "macos"
+      ]
+    },
+    {
+      "file": "platform/src/apple/coreaudio_output_device.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "macos",
+        "ios"
+      ]
     }
   ],
   "web": []
