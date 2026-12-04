@@ -570,6 +570,10 @@ SND_TEST(ToolReplay, MidRunReplaySettlesTheProfileAfterLoadingTheBanks) {
     settled = st.profile == snd::HashId("Room") && (st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
   }
   SND_REQUIRE(settled);
+  // The recording starts far later than a replay host reaches by loading and settling (about one transition):
+  // with the alignment limited to one block below, the replay is never brought to the recorded block numbers,
+  // whatever the speed of the build (a sanitizer build loads in more blocks).
+  for (int i = 0; i < 600; ++i) engine->Render(1, nullptr);
   // Record through the live link as the tool does (Profiler).
   Connection conn;
   ConnectionDesc cd;
