@@ -90,7 +90,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 01 | 契約 1.3、設定の受け取り、仮の関数、提案書、CONTRACTS.md | — | 完了 | アカウント A | 6ff5b76 ff7fa2e 4cca7d5 c509336 153b94f 191e89d 4caa0b2 055106e 7b373cd（独立テスト 6e0149c 11911b9 459c26b） | なし。MSVC / clang-cl と 32 ビットは未確認 |
 | 02 | platform: 種類への対応表、名前の検査、内部の口、ALSA | 01 | 完了 | アカウント A | 68fa0c2 87384c4 069c26d f3f03ea 989009a ef8adf5（独立テスト 9c8f029 94c89cf 5be2597 fd2862c b9f9ddc） | なし。確かめられなかった定数に UNVERIFIED の印がある（HDMI / DisplayPort の GUID、Windows の列挙子の名前、Core Audio と Android の値の一部、ALSA のドライバの PCM id）。実機のサウンドカード、Windows、Apple、Android では未実行 |
-| 03 | platform: WASAPI、macOS、iOS | 02 | 作業中 | アカウント B | — | 実装の子セッションを 12-04 00:39 UTC に起動した（7 節）。残り: 実装、独立テスト（`prompts/b-tester-WP-03.md`）、反証、MinGW のコンパイル（統括も回す） |
+| 03 | platform: WASAPI、macOS、iOS | 02 | 作業中 | アカウント B | ab1a7b1 b6804cb 540e993 | 実装の子セッションを 12-04 00:39 UTC に起動した（7 節）。実装は push された（統括が d4056ef で確かめた結果は 7 節。MinGW のコンパイルは通った。Apple のファイルはこの環境ではコンパイルできない）。残り: 実装側の報告、独立テスト（`prompts/b-tester-WP-03.md`。子セッションの枠が空いたら起動する）、反証、指摘の反映、完了の確認（MinGW のコンパイルは統括も回す） |
 | 04 | dsp: バイノーラルの計算 | 01 | 完了 | アカウント A | bbadffc b9b12d1 e13e4ef 397dea5 9dcccd7（独立テスト 71d0d96 f80dd31） | なし。聞こえ方と MSVC は未確認 |
 | 05 | api: 機器の照会、通知、ゲームからの報告、遅延の読み直し | 01, 02 | 完了 | アカウント A | f2d3acb 5437cc7 79d3b31 4d484d6 84c5fd8 25bc3ab 58cbd92（独立テスト 326a5e8 b4fb9d2） | なし。実物の OS のバックエンド（ALSA・WASAPI・Core Audio の実機）、Windows・Apple・Android、MSVC は未確認 |
 | 06 | core: バイノーラルの組み込み、間引き、負荷の測定 | 01, 04 | 完了 | アカウント A | a5a8885 c731ee4 9cc0ed2 dad12df ee7c17f 6c6e7c4 b65771e f931a0b 02e6502 0de3c14 8c94f68（独立テスト 41ad9ea 4adc8f3 abf389e） | なし。聞こえ方、ほかの CPU での負荷、MSVC は未確認 |
@@ -439,6 +439,16 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | e9899fc（コードは 11b26c4 と同じ。文書だけが増えた） | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 410`（登録 414 件、無効 4 件） |
 | e9899fc | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | e9899fc | Praesidium | 統括 | passed。指摘 0、単位 140、解析できなかった単位なし |
+| bd1802d（09 の直し 40ab422 と、10 の独立テスト 6e1218c・0c4ba21 が入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 344`（登録 345 件） |
+| bd1802d | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 416`（登録 420 件、無効 4 件） |
+| bd1802d | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| bd1802d | Praesidium | 統括 | passed。指摘 0、単位 148、解析できなかった単位なし |
+| bd1802d | 09 の直しの「直しが無いと落ちる」（統括の作業用の場所、gcc Debug） | 統括 | 直し 1 を戻すと `NegativeSubnormalTransitionIsNotAuthored` が 4 行で落ちる。枠のループを `s + 1 < maxBanks` にすると `TheLastBankSlotOffersItsRows` が 2 か所で落ちる（5 節） |
+| d4056ef（03 の実装 ab1a7b1・b6804cb・540e993 と、10 の独立テストの追加 568db85 が入った時点） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 345`（登録 346 件） |
+| d4056ef | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 417`（登録 421 件、無効 4 件） |
+| d4056ef | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| d4056ef | MinGW（`FINAL.md` 4 節の `[mingw]`、`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0）。警告 2 件は、どちらも 979a121 からある `NotificationClient`（`wasapi_notification_client.hpp:26`）の `-Wnon-virtual-dtor` |
+| d4056ef | Praesidium | 統括 | passed。指摘 0、単位 160。解析できなかった単位 6 本: `ios_audio_session.mm`、`wasapi_output_device.cpp`、`wasapi_notification_client.cpp`、`macos_devices.cpp`、`macos_device_watch.cpp`、`coreaudio_output_device.cpp`（Linux では OS のヘッダが無い）。`wasapi_endpoint_info.cpp` は全体が `#if defined(_WIN32)` で囲まれていて、中身の無いまま解析されて passed になっている（中身は解析されていない）。OS のコードの静的解析は未確認。実装側に、ほかの OS の単位と同じ扱いにするか理由を書くよう頼んだ |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 

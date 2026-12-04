@@ -300,6 +300,19 @@ inline constexpr std::uint32_t kMaxOutputProfileRows = 64;
 inline constexpr float kMaxLatencyOffsetMs = 1000.0f;
 inline constexpr float kMaxTransitionMs = 10000.0f;
 
+// True when the finite value v lies outside [lo, hi] (lo and hi are 0 or normal), decided as without
+// FTZ/DAZ. The checker also runs on workers with DAZ on (ParseBank in a job), where a subnormal
+// compares equal to 0: a subnormal is therefore placed by its sign and the bounds alone (it lies
+// strictly between -FLT_MIN and +FLT_MIN), with no float comparison that involves it.
+inline bool OutsideRangeNoDaz(float v, float lo, float hi) noexcept {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(v);
+  if ((b & 0x7F800000u) == 0u && (b & 0x007FFFFFu) != 0u) {
+    if ((b & 0x80000000u) != 0u) return !(lo < 0.0f) || hi < 0.0f;  // in (-FLT_MIN, 0)
+    return lo > 0.0f || !(hi > 0.0f);                                // in (0, FLT_MIN)
+  }
+  return v < lo || v > hi;
+}
+
 inline snd_result Checker::CheckHeader(const CheckOptions& opt) noexcept {
   if (n_ < sizeof(bf::FileHeader)) {
     return Fail(SND_ERR_CORRUPT, 0, kNoCol, kNoRow, "file is %llu bytes, smaller than the %u-byte header",
@@ -933,7 +946,7 @@ inline snd_result Checker::CheckOutputProfiles() noexcept {
     const Col col = C(ch::OPRF, rg.col);
     for (std::uint32_t r = 0; r < rows; ++r) {
       const float v = std::bit_cast<float>(static_cast<std::uint32_t>(col.Get(r)));
-      if (!std::isfinite(v) || v < rg.lo || v > rg.hi) {
+      if (!std::isfinite(v) || OutsideRangeNoDaz(v, rg.lo, rg.hi)) {
         return Fail(SND_ERR_CORRUPT, ch::OPRF, rg.col, r, "value %g is not finite or outside [%g, %g]",
                     static_cast<double>(v), static_cast<double>(rg.lo), static_cast<double>(rg.hi));
       }
