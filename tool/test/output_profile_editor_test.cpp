@@ -1118,3 +1118,107 @@ SND_TEST(OutputProfileEditor, DazAloneAndFtzAloneDoNotChangeWhatIsWritten) {
     });
   }
 }
+
+// editor-6: "the same value" is decided as the build reads the member. A priority literal the build refuses ("-0",
+// "1e3", "5.0", "1e400") is rewritten (one step) even when its value equals the requested one; a non-finite float
+// member (±1e400) is never "the same" as 0. After each set the document builds.
+SND_TEST(OutputProfileEditor, MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame) {
+  struct Case {
+    const char* literal;
+    std::uint32_t priority;
+    const char* written;
+  };
+  for (const Case& c : {Case{"-0", 0, "0"}, Case{"1e3", 1000, "1000"}, Case{"5.0", 5, "5"}, Case{"1e400", 0, "0"}}) {
+    std::map<std::string, std::string> files = ProfileFiles();
+    files["outputProfiles/HdmiHigh.json"] = File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"priority\": ") + c.literal);
+    ProjectDocument doc;
+    LoadProfiles(doc, files);
+    SND_CHECK_MSG(!BuildDocument(doc).ok, "priority %s builds", c.literal);
+    OutputProfileEditor ed(doc);
+    const std::size_t steps = doc.UndoCount();
+    SND_REQUIRE(ed.SetPriority(G(56), c.priority));
+    SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "priority %s: %zu steps", c.literal, doc.UndoCount() - steps);
+    const json::Value* pv = doc.Find(G(56))->doc.Find("priority");
+    SND_CHECK_MSG(pv != nullptr && pv->text == c.written, "priority %s written as '%s'", c.literal, pv != nullptr ? pv->text.c_str() : "");
+    const DocBuild b = BuildDocument(doc);
+    SND_CHECK_MSG(b.ok, "priority %s: %s", c.literal, Dump(b.issues).c_str());
+  }
+  for (const char* member : {"latencyOffsetMs", "stageAmount", "transitionMs"}) {
+    for (const char* literal : {"1e400", "-1e400"}) {
+      std::map<std::string, std::string> files = ProfileFiles();
+      files["outputProfiles/HdmiHigh.json"] =
+          File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"") + member + "\": " + literal);
+      ProjectDocument doc;
+      LoadProfiles(doc, files);
+      SND_CHECK_MSG(!BuildDocument(doc).ok, "%s %s builds", member, literal);
+      OutputProfileEditor ed(doc);
+      const std::size_t steps = doc.UndoCount();
+      const std::string m = member;
+      const bool ok = m == "latencyOffsetMs"   ? ed.SetLatency(G(56), SND_LATENCY_POLICY_INHERIT, 0.0f)
+                      : m == "stageAmount"     ? ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, 0.0f)
+                                               : ed.SetTransitionMs(G(56), 0.0f);
+      SND_REQUIRE(ok);
+      SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "%s %s -> 0: %zu steps", member, literal, doc.UndoCount() - steps);
+      SND_CHECK_EQ(doc.Find(G(56))->doc.Find(member)->text, std::string("0"));
+      const DocBuild b = BuildDocument(doc);
+      SND_CHECK_MSG(b.ok, "%s %s: %s", member, literal, Dump(b.issues).c_str());
+    }
+  }
+}
+
+// editor-8: the bounds are inclusive and the next float past them is refused; setting the default on an absent
+// member writes nothing; SetBank by GUID and by name.
+SND_TEST(OutputProfileEditor, NextFloatBoundsDefaultsWhenAbsentAndSetBank) {
+  ProjectDocument doc;
+  livetest::LoadLive(doc);
+  OutputProfileEditor ed(doc);
+  const std::string p = ed.AddProfile("P", G(1));
+  SND_REQUIRE(!p.empty());
+  const std::size_t steps = doc.UndoCount();
+  const std::uint64_t rev = doc.revision();
+  SND_CHECK(!ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, std::nextafter(1000.0f, INFINITY)));
+  SND_CHECK(!ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, std::nextafter(-1000.0f, -INFINITY)));
+  SND_CHECK(!ed.SetStage(p, SND_OUTPUT_STAGE_OFF, std::nextafter(1.0f, 2.0f)));
+  SND_CHECK(!ed.SetStage(p, SND_OUTPUT_STAGE_OFF, std::nextafter(-0.0f, -1.0f)));
+  SND_CHECK(!ed.SetTransitionMs(p, std::nextafter(10000.0f, INFINITY)));
+  // The defaults on absent members: nothing written, the members stay absent.
+  SND_CHECK(ed.SetPriority(p, 0));
+  SND_CHECK(ed.SetLatency(p, SND_LATENCY_POLICY_INHERIT, 0.0f));
+  SND_CHECK(ed.SetStage(p, SND_OUTPUT_STAGE_INHERIT, 1.0f));
+  SND_CHECK(ed.SetSpatial(p, SND_SPATIAL_MODE_INHERIT));
+  SND_CHECK(ed.SetTransports(p, {}));
+  SND_CHECK(ed.SetSpeakerLayouts(p, {}));
+  SND_CHECK(ed.SetSnapshot(p, ""));
+  SND_CHECK(ed.SetTransitionMs(p, std::nullopt));
+  SND_CHECK_EQ(doc.UndoCount(), steps);
+  SND_CHECK_EQ(doc.revision(), rev);
+  for (const char* m : {"priority", "latency", "latencyOffsetMs", "stage", "stageAmount", "spatial", "transports",
+                        "speakerLayouts", "snapshot", "transitionMs"}) {
+    SND_CHECK_MSG(doc.Find(p)->doc.Find(m) == nullptr, "%s written", m);
+  }
+  // The inclusive ends are taken.
+  SND_CHECK(ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, 1000.0f));
+  SND_CHECK(ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, -1000.0f));
+  SND_CHECK(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, 1.0f));
+  SND_CHECK(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, 0.0f));
+  SND_CHECK(ed.SetTransitionMs(p, 10000.0f));
+  // SetBank: the same bank by GUID, the same bank written by name (no step, the text stays), a non-bank, another bank.
+  json::Value bank2 = json::MakeObject();
+  const std::string other = doc.Create("bank", "Other", &bank2);
+  SND_REQUIRE(!other.empty());
+  std::size_t s0 = doc.UndoCount();
+  SND_CHECK(ed.SetBank(p, G(1)));
+  SND_CHECK_EQ(doc.UndoCount(), s0);
+  SND_REQUIRE(doc.Set(p, "bank", String("Main")));
+  s0 = doc.UndoCount();
+  SND_CHECK(ed.SetBank(p, G(1)));
+  SND_CHECK_EQ(doc.UndoCount(), s0);
+  SND_CHECK_EQ(StringAt(doc.Find(p)->doc, "bank"), std::string("Main"));
+  SND_CHECK(!ed.SetBank(p, G(10)));  // an event
+  SND_CHECK_EQ(doc.UndoCount(), s0);
+  SND_CHECK(ed.SetBank(p, other));
+  SND_CHECK_EQ(doc.UndoCount(), s0 + 1u);
+  OutputProfileValues v;
+  SND_REQUIRE(ed.Get(p, &v));
+  SND_CHECK_EQ(v.bank, other);
+}

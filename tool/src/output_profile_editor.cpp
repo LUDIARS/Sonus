@@ -79,6 +79,14 @@ float AsFloat(double d) { return ::snd::buildtool::ToFloat(d); }
 
 bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
 
+// A float member as the build reads it (ReadNumber: AsDouble, finite, then ToFloat); NaN when the build refuses
+// it (not a number, not finite), so that it never counts as the same value and a setter rewrites it (editor-6).
+float BuildFloat(const Value& v) {
+  double d = 0.0;
+  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d)) return std::nanf("");
+  return AsFloat(d);
+}
+
 // The JSON number to write for `f`: the shortest decimal whose build conversion gives f back (so the file
 // says "0.1", not "0.10000000149011612"); a subnormal is written as its exact value.
 double NumberFor(float f) {
@@ -248,7 +256,7 @@ namespace {
 // read is the same bits.
 bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def) {
   const Value* v = Present(p.doc, member);
-  const float cur = v == nullptr ? def : v->IsNumber() ? AsFloat(NumberAt(p.doc, member, 0.0)) : std::nanf("");
+  const float cur = v == nullptr ? def : BuildFloat(*v);
   if (SameFloat(cur, value)) return true;  // also a null member when value is the default
   return doc.SetDefaulted(p.guid, member, Number(NumberFor(value)), Number(NumberFor(def)));
 }
@@ -293,7 +301,7 @@ bool OutputProfileEditor::SetTransitionMs(const std::string& profile, std::optio
   if (!ms.has_value()) return Present(p->doc, "transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
   if (!TransitionOk(*ms)) return false;
   const Value* v = Present(p->doc, "transitionMs");
-  if (v != nullptr && v->IsNumber() && SameFloat(AsFloat(NumberAt(p->doc, "transitionMs", 0.0)), *ms)) return true;
+  if (v != nullptr && SameFloat(BuildFloat(*v), *ms)) return true;
   return doc_.Set(p->guid, "transitionMs", Number(NumberFor(*ms)));
 }
 
@@ -301,8 +309,22 @@ bool OutputProfileEditor::SetPriority(const std::string& profile, std::uint32_t 
   const DocObject* p = Profile(profile);
   if (p == nullptr) return false;
   const Value* v = Present(p->doc, "priority");
-  const double cur = v == nullptr ? 0.0 : v->IsNumber() ? NumberAt(p->doc, "priority", 0.0) : -1.0;
-  if (cur == static_cast<double>(priority)) return true;
+  // The value is known only when the build takes it (a non-negative integer literal <= 0xFFFFFFFF): "-0", "1e3",
+  // "5.0" or "1e400" are refused by the build however close their value is (editor-6).
+  std::uint64_t u = 0;
+  const bool known = v == nullptr || (v->AsU64(&u) && u <= 0xFFFFFFFFull);
+  if (known && (v == nullptr ? 0u : u) == priority) return true;
+  if (!known) {
+    // The document keeps a literal of the same value as written (D-177b): replace it in one step.
+    doc_.BeginGroup();
+    const bool ok = doc_.Erase(p->guid, "priority") && doc_.Set(p->guid, "priority", Number(priority));
+    if (ok) {
+      doc_.EndGroup();
+    } else {
+      doc_.AbortGroup();
+    }
+    return ok;
+  }
   return doc_.SetDefaulted(p->guid, "priority", Number(priority), Number(0));
 }
 
@@ -341,10 +363,10 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
   v.spatial = EnumOf(p->doc, "spatial", names::kSpatialModes, SND_SPATIAL_MODE_INHERIT);
   v.latency = EnumOf(p->doc, "latency", names::kLatencyPolicies, SND_LATENCY_POLICY_INHERIT);
   v.stage = EnumOf(p->doc, "stage", names::kOutputStages, SND_OUTPUT_STAGE_INHERIT);
-  if (Present(p->doc, "latencyOffsetMs") != nullptr) v.latencyOffsetMs = AsFloat(NumberAt(p->doc, "latencyOffsetMs", 0.0));
-  if (Present(p->doc, "stageAmount") != nullptr) v.stageAmount = AsFloat(NumberAt(p->doc, "stageAmount", 1.0));
+  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o);
+  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a);
   if (const Value* t = Present(p->doc, "transitionMs"); t != nullptr && t->IsNumber()) {
-    v.transitionMs = AsFloat(NumberAt(p->doc, "transitionMs", 0.0));
+    v.transitionMs = BuildFloat(*t);
   }
   v.priority = U32At(p->doc, "priority", 0);
   *out = std::move(v);
