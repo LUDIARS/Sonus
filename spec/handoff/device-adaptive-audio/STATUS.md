@@ -908,6 +908,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 67c33fd | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 67c33fd | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 67c33fd の参考の写し（416b9e6 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 192。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 4943251（コードは 3fc5693 と同じ。11 の実装側の 2 回目の直しと、テストの分割 57b622e） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 4943251 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 431` |
+| 4943251 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 4943251 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| 4943251 の参考の写し（`tool/ui`、`tool/app/main.cpp`、`ui_buses_screen_test.cpp` を 7ea2f76 に戻し、7ea2f76 に無かった Tela の単位を外した。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 199。解析できなかった単位は OS の 7 本。passed とはみなさない |
 | 0a29535・ebcb8aa・c92376c（11 の直しの子セッションの最後の直しと取り込み。c92376c は 0a29535 に STATUS.md だけを足したもの） | gcc Debug とツール込み（0a29535）、clang 18 と Release（ebcb8aa）、アドレス検査とスレッド検査（c92376c）、全テスト | 直しの子セッション | gcc Debug 352、ほかは 352（clang 18・Release・アドレス検査・スレッド検査）とツール込み 429、どれも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 192）。変えたテスト 2 本の繰り返しは単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
