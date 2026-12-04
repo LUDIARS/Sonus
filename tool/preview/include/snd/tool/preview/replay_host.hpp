@@ -55,6 +55,10 @@ struct ReplayOptions {
   // (ReplayRun::blockNumbersKept = false, as C-21 describes).
   std::uint64_t maxBlocks = 0;
   std::uint64_t maxAlignBlocks = 0;
+  // false: start right after loading the banks (and settling, see Replay), never rendering up to the recorded
+  // block numbers (ReplayRun::blockNumbersKept = false). For listening at once, and for tests that need the
+  // unaligned case whatever number of blocks the bank load took (it waits in real time).
+  bool alignBlockNumbers = true;
 };
 
 // The banks of a build as report banks (files, ids, content hashes, bytes).
