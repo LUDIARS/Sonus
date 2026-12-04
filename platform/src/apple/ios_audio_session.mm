@@ -74,6 +74,7 @@ std::uint8_t IosPortType(NSString* type) {
 
 // currentRoute.outputs -> IosRouteRaw (inside the caller's @autoreleasepool). portCount is the real
 // number of outputs (MapIosRoute gives UNKNOWN above four); only four ports are filled.
+// UNVERIFIED(not built: no Apple SDK here): FillRoute is only reviewed.
 void FillRoute(AVAudioSession* s, snd::platform::detail::IosRouteRaw* route) {
   NSArray<AVAudioSessionPortDescription*>* outputs = s.currentRoute.outputs;
   const NSUInteger count = outputs != nil ? outputs.count : 0u;
@@ -87,6 +88,8 @@ void FillRoute(AVAudioSession* s, snd::platform::detail::IosRouteRaw* route) {
     const std::uint8_t labels = IosLabelCount(channels != nil ? channels.count : 0u);
     raw.labelCount = labels;
     for (std::uint32_t c = 0; c < labels; ++c) {
+      // UNVERIFIED(AVAudioSessionChannelDescription.channelLabel is a Core Audio AudioChannelLabel):
+      // no iOS SDK here.
       raw.labels[c] = static_cast<std::uint32_t>(channels[c].channelLabel);
     }
   }

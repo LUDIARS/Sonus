@@ -100,6 +100,7 @@ static_assert(kAudioChannelBit_TopBackRight == (1u << 17), "AudioChannelBitmap b
 constexpr std::size_t kLayoutBytes = 512;  // fixed buffers, no heap; a larger layout names no labels
 constexpr std::size_t kLayoutHeaderBytes = offsetof(AudioChannelLayout, mChannelDescriptions);
 
+// UNVERIFIED(not built: no Apple SDK here): LayoutLabels / PreferredLayoutLabels are only reviewed.
 // Labels of a layout of `bytes` bytes at `data` (aligned buffer). Tags other than
 // UseChannelDescriptions / UseChannelBitmap are expanded once through
 // kAudioFormatProperty_ChannelLayoutForTag (`expand`). 0 = no labels known.
@@ -226,6 +227,7 @@ bool MacDeviceName(AudioObjectID dev, char* out, std::uint32_t bytes) noexcept {
   return CopyCfString(dev, kAudioObjectPropertyName, out, bytes);
 }
 
+// UNVERIFIED(not built: no Apple SDK here): MacQueryEndpoint is only reviewed.
 bool MacQueryEndpoint(AudioObjectID dev, MacEndpointRaw* out) noexcept {
   MacEndpointRaw raw;
   if (dev == 0) {
