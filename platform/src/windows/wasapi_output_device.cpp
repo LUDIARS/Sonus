@@ -12,6 +12,8 @@
 #include "snd/platform/cpu.hpp"
 #include "snd/types.h"
 #include "windows/com_scope.hpp"
+#include "windows/wasapi_endpoint_info.hpp"
+#include "windows/wasapi_endpoint_logic.hpp"
 #include "windows/wasapi_format.hpp"
 #include "windows/wasapi_guids.hpp"
 #include "windows/wide_string.hpp"
@@ -306,6 +308,13 @@ bool WasapiOutputDevice::OpenStream() noexcept {
       }
     }
   }
+  // Endpoint info (WP-03): only here, after the last failure exit, so a LOST never carries the
+  // facts of a device that did not open (FINAL.md S2); before the CHANGED of Reopen() and before
+  // Run() answers the Open command. The id hash is stored first: a property change that arrives
+  // while the store is read is then re-read later instead of being missed.
+  notify_.SetEndpointIdHash(EndpointIdHash(device_.Get()));
+  ReadEndpointRaw(device_.Get(), true, &endpointRaw_);
+  PublishDeviceInfo(MapWindowsEndpoint(endpointRaw_));
   return true;
 }
 
@@ -415,11 +424,36 @@ void WasapiOutputDevice::Reopen() noexcept {
     return;
   }
   lost_ = false;
+  propertyPending_ = false;  // OpenStream() has just read every property
   statReopens_.fetch_add(1, std::memory_order_relaxed);
   // CHANGED before the first callback in the (possibly) new format (D-61).
   PostEvent(DeviceEventKind::Changed, channels_.load(std::memory_order_relaxed), rate_.load(std::memory_order_relaxed),
             period_.load(std::memory_order_relaxed));
   if (wantRunning_) StartStream();
+}
+
+void WasapiOutputDevice::MaybeRefreshEndpoint() noexcept {
+  // Device thread, which is also the render thread: called right after RenderAvailable() (the
+  // most headroom before the next refill) or with no stream running, outside any RT scope.
+  if (!propertyPending_) return;
+  const std::uint64_t t0 = MonotonicNanoseconds();
+  const EndpointRefreshStep step =
+      DecideEndpointRefresh(propertyPending_, static_cast<bool>(device_), lost_, t0, lastRefreshNs_);
+  propertyPending_ = step.pendingAfter;  // stays set while lost / rate limited: never dropped
+  if (!step.read) return;
+  lastRefreshNs_ = t0;
+  ReadEndpointRaw(device_.Get(), false, &endpointRaw_);  // property-store fields only; topology kept
+  const bool changed = PublishDeviceInfo(MapWindowsEndpoint(endpointRaw_));
+  // UNVERIFIED(duration of the registry-backed property-store read on the render thread): the stat
+  // is for the hardware check; if it is not far below one period, move the read to a helper thread.
+  const std::uint64_t dt = MonotonicNanoseconds() - t0;
+  if (dt > statInfoRefreshMaxNs_.load(std::memory_order_relaxed)) {
+    statInfoRefreshMaxNs_.store(dt, std::memory_order_relaxed);
+  }
+  if (changed) {
+    PostEvent(DeviceEventKind::Changed, channels_.load(std::memory_order_relaxed), rate_.load(std::memory_order_relaxed),
+              period_.load(std::memory_order_relaxed));
+  }
 }
 
 void WasapiOutputDevice::CheckDeviceState() noexcept {
@@ -481,6 +515,11 @@ void WasapiOutputDevice::Run() noexcept {
     DWORD timeout = INFINITE;
     if (wantRunning_ && lost_ && (reopenOnLoss_ || followDefault_)) timeout = 50;
     else if (streamRunning_) timeout = 2000;
+    if (propertyPending_) {  // a re-read held back by the rate limit with no refill to retry it
+      const std::uint32_t wait = EndpointRefreshWaitMs(propertyPending_, static_cast<bool>(device_), lost_,
+                                                       streamRunning_, MonotonicNanoseconds(), lastRefreshNs_);
+      if (static_cast<DWORD>(wait) < timeout) timeout = static_cast<DWORD>(wait);
+    }
     const DWORD r = WaitForMultipleObjects(count, handles, FALSE, timeout);
     if (r == WAIT_OBJECT_0) {
       const bool quitting = command_.load(std::memory_order_acquire) == static_cast<std::uint32_t>(Command::Quit);
@@ -489,8 +528,13 @@ void WasapiOutputDevice::Run() noexcept {
     } else if (r == WAIT_OBJECT_0 + 1u) {
       if (notify_.TakeDefaultChanged() && followDefault_) Reopen();  // follow the new default (D-63)
       if (notify_.TakeStateChanged()) CheckDeviceState();
+      if (notify_.TakePropertyChanged()) propertyPending_ = true;  // only remembered here
+      if (!streamRunning_) MaybeRefreshEndpoint();                // nothing to refill: do it now
     } else if (r == WAIT_OBJECT_0 + 2u) {
       RenderAvailable();
+      MaybeRefreshEndpoint();  // right after a refill: the most headroom
+    } else if (r == WAIT_TIMEOUT && !streamRunning_) {
+      MaybeRefreshEndpoint();  // the rate limit's timed retry (EndpointRefreshWaitMs)
     }
     if (!quit && wantRunning_ && lost_ && (reopenOnLoss_ || followDefault_) &&
         MonotonicNanoseconds() >= nextReopenNs_) {

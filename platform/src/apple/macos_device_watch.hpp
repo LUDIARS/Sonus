@@ -1,11 +1,16 @@
 // macOS device-change listeners (D-63). AudioObjectAddPropertyListener on
 // the system object (default output device, device list) and on the current
-// device (alive, nominal rate, buffer size). The HAL calls the listener on
+// device (alive, nominal rate, buffer size, and - for the device info, WP-03 -
+// the output data source and the preferred channel layout). The HAL calls the listener on
 // its notification thread; it only forwards a bit to the device (which
 // dispatches the work to its serial queue) under a short lock that Stop()
 // also takes, so no forward starts after Stop() returns.
 #ifndef SND_PLATFORM_SRC_APPLE_MACOS_DEVICE_WATCH_HPP
 #define SND_PLATFORM_SRC_APPLE_MACOS_DEVICE_WATCH_HPP
+
+// Apple only (whole file): the header is never compiled elsewhere, and a header check on
+// another OS sees an empty file.
+#if defined(__APPLE__)
 
 #include <CoreAudio/CoreAudio.h>
 
@@ -20,6 +25,7 @@ enum MacWatchBits : std::uint32_t {
   kMacDevicesChanged = 1u << 1,  // kAudioHardwarePropertyDevices
   kMacDeviceDied = 1u << 2,      // kAudioDevicePropertyDeviceIsAlive
   kMacDeviceFormat = 1u << 3,    // kAudioDevicePropertyNominalSampleRate / BufferFrameSize
+  kMacDeviceEndpoint = 1u << 4,  // kAudioDevicePropertyDataSource / PreferredChannelLayout (output scope)
 };
 
 using MacWatchFn = void (*)(void* user, std::uint32_t bits);
@@ -49,5 +55,7 @@ class MacDeviceWatch {
 };
 
 }  // namespace snd::platform::detail::coreaudio
+
+#endif  // defined(__APPLE__)
 
 #endif  // SND_PLATFORM_SRC_APPLE_MACOS_DEVICE_WATCH_HPP

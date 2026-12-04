@@ -1,6 +1,7 @@
 #include "windows/wasapi_notification_client.hpp"
 
 #include "windows/wasapi_guids.hpp"
+#include "windows/windows_headers.hpp"  // HRESULT, PROPERTYKEY, SetEvent (the headers above are _WIN32-only)
 
 namespace snd::platform::detail::wasapi {
 
@@ -54,9 +55,17 @@ HRESULT STDMETHODCALLTYPE NotificationClient::OnDefaultDeviceChanged(EDataFlow f
   return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE NotificationClient::OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) {
+HRESULT STDMETHODCALLTYPE NotificationClient::OnPropertyValueChanged(LPCWSTR deviceId, const PROPERTYKEY key) {
   // Format changes in the control panel invalidate the stream
-  // (AUDCLNT_E_DEVICE_INVALIDATED), which the device thread handles.
+  // (AUDCLNT_E_DEVICE_INVALIDATED), which the device thread handles. A change of
+  // a property the device info is built from (a kind can change without a
+  // format change: "Configure speakers", a re-tasked jack) is only remembered
+  // here; the device thread re-reads the store (MaybeRefreshEndpoint).
+  if (!PropertyKeyConcernsEndpointInfo(FromGuid(key.fmtid), static_cast<std::uint32_t>(key.pid))) return S_OK;
+  const std::uint64_t open = endpointIdHash_.load(std::memory_order_acquire);
+  if (!PropertyChangeIsForEndpoint(HashEndpointId(deviceId), open)) return S_OK;
+  propertyChanged_.store(true, std::memory_order_release);
+  Signal();
   return S_OK;
 }
 
