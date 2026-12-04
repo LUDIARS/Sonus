@@ -954,6 +954,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | ee73acd の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 201。解析できなかった単位は OS の 7 本。passed とはみなさない |
 | 24e8e2c（11 の独立テスト側の直しのあとのテスト 4a09d20 と 539c587） | gcc Debug（352）、ツール込み・clang 18・アドレス検査・スレッド検査（どれもツール込みで 433）、全テスト | 独立テストの子セッション | どれも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 201） |
 | 24e8e2c | gcc Release（ツール込み）、全テスト | 独立テストの子セッション | `99% tests passed, 1 tests failed out of 433`。`livelink_indep_s7_live_test`（`:84`）。f367d3b でも 2 回同じ。単独では 5 回中 5 回と 10 回中 10 回通る。5 節 |
+| aebc5e8・ee73acd（11 の 19b。ee73acd は aebc5e8 に STATUS.md だけを足したもの） | gcc Debug（352）とツール込み（433）は aebc5e8、clang 18・アドレス検査・スレッド検査・Release（どれもツール込みで 433）は ee73acd、全テスト | 実装の子セッション | どれも `100% tests passed`。ツール込みの 1 回目は `livelink_indep_s7_live_test`（`indep_s7_live_test.cpp:245`、`IndepS7Handshake.DeferredSyncDecisionWithBankList`。5 節の一覧にあるテスト）が 1 回落ち、単独では 5 回中 5 回通り、2 回目は全部通った。Praesidium は error（Tela の単位）、参考の写し 43ba6d9 は passed（単位 201）。CI の条件で、エディタ・ルーター・値・実行時の比較のバイナリを gcc で 100 回、アドレス検査とスレッド検査で 30 回ずつ、どれも失敗 0。報告は 2b3dd31 の `reports/WP-11.md` |
 | 0a29535・ebcb8aa・c92376c（11 の直しの子セッションの最後の直しと取り込み。c92376c は 0a29535 に STATUS.md だけを足したもの） | gcc Debug とツール込み（0a29535）、clang 18 と Release（ebcb8aa）、アドレス検査とスレッド検査（c92376c）、全テスト | 直しの子セッション | gcc Debug 352、ほかは 352（clang 18・Release・アドレス検査・スレッド検査）とツール込み 429、どれも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 192）。変えたテスト 2 本の繰り返しは単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
