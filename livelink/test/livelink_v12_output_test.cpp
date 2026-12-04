@@ -880,6 +880,55 @@ SND_TEST(LivelinkV12Live, OprfCellsAreLiveEditable) {
   SND_CHECK_EQ(g.Ack(g.client->SetValue(OprfU32(HashId("NoRow"), co::OPRF_priority, 1u))), SND_ERR_NOT_FOUND);
 }
 
+// W3 (§9.6): the id column of OPRF is not editable. A different id is refused with SND_ERR_UNSUPPORTED: no
+// cell is written (ReadCell still answers the bank's id, not overridden), the selection does not change, and no
+// entry is kept (RevertValue restores nothing). The same id is an unchanged write, accepted as for every
+// column (§5: the same value is allowed), and changes nothing either.
+SND_TEST(LivelinkV12Live, OprfIdIsNotEditable) {
+  Game g(Config(), true);
+  SND_REQUIRE_EQ(g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)),
+                 SND_OK);
+  SND_REQUIRE(g.Until([](const snd_output_profile_state& s) {
+    return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }));
+  const snd_output_profile_state before = g.State();
+  auto read = [&](ll::CellValue* cv) {
+    const std::uint32_t seq = g.client->ReadCell(Cell(kHpRow, bf::chunk::OPRF, co::OPRF_id));
+    return seq != 0u && g.f.StepUntil([&] { return g.client->TakeCell(seq, cv); });
+  };
+  for (const std::uint32_t other : {kHpRow ^ 1u, 99u, 0u}) {
+    SND_CHECK_MSG(g.Ack(g.client->SetValue(OprfU32(kHpRow, co::OPRF_id, other))) == SND_ERR_UNSUPPORTED, "id %08x", other);
+    g.f.Steps(4);
+    ll::CellValue cv{};
+    SND_REQUIRE(read(&cv));
+    SND_CHECK_EQ(cv.result, static_cast<std::int32_t>(SND_OK));
+    SND_CHECK_EQ(cv.cells, 1u);
+    SND_CHECK_EQ(cv.current, std::uint64_t{kHpRow});
+    SND_CHECK_EQ(cv.original, std::uint64_t{kHpRow});
+    SND_CHECK_EQ(cv.flags & ll::kCellOverridden, 0u);
+    const snd_output_profile_state s = g.State();
+    SND_CHECK_EQ(s.profile, kHpRow);
+    SND_CHECK_EQ(s.change_count, before.change_count);
+    SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+  }
+  // The same id: accepted, nothing written, nothing kept.
+  SND_CHECK_EQ(g.Ack(g.client->SetValue(OprfU32(kHpRow, co::OPRF_id, kHpRow))), SND_OK);
+  g.f.Steps(4);
+  ll::CellValue cv{};
+  SND_REQUIRE(read(&cv));
+  SND_CHECK_EQ(cv.current, std::uint64_t{kHpRow});
+  SND_CHECK_EQ(cv.flags & ll::kCellOverridden, 0u);
+  SND_CHECK_EQ(g.State().change_count, before.change_count);
+  // RevertValue: nothing to revert (no entry), the cell and the selection stay.
+  SND_CHECK_EQ(g.Ack(g.client->RevertValue(Cell(kHpRow, bf::chunk::OPRF, co::OPRF_id))), SND_OK);
+  g.f.Steps(4);
+  SND_REQUIRE(read(&cv));
+  SND_CHECK_EQ(cv.current, std::uint64_t{kHpRow});
+  SND_CHECK_EQ(cv.flags & ll::kCellOverridden, 0u);
+  SND_CHECK_EQ(g.State().profile, kHpRow);
+  SND_CHECK_EQ(g.State().change_count, before.change_count);
+}
+
 // EventLog: OutputProfile events go out as entries of type 10; a consumer that only knows the 1.1
 // types sees every entry it knows as before (the Play entry is there) and can skip the new one.
 SND_TEST(LivelinkV12Live, EventLogCarriesProfileEventsWithoutBreakingOlderConsumers) {

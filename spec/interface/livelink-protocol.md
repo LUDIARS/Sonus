@@ -468,7 +468,7 @@ SND_ERR_OUT_OF_BUDGET（"OutputState did not fit the send buffer"）で答え、
 `transitionMs` の 0 以上の値（−0 も）は、ほかの切り替えと同じく core の決まり（07）で [最短のフェード `shortFadeFrames` /
 レート、10 秒] に収まる（負の値は「書かれていない」で、作成時やスナップショットの時間を使う。`bank-format.md`）。記録と再生で
 同じに効く。
-`id` は書けない（SND_ERR_UNSUPPORTED）。範囲の外の u32 と有限でない f32 は SND_ERR_INVALID_ARGUMENT。`RevertValue` と
+`id` は書けない（SND_ERR_UNSUPPORTED。セルは変わらず、戻す項目も残らない）。今と同じ値の書き込みは、ほかの列と同じく SND_OK で何も変えない（§5 の「同じ値なら可」）。範囲の外の u32 と有限でない f32 は SND_ERR_INVALID_ARGUMENT。`RevertValue` と
 `revertOnDisconnect` の切断での戻しは、最初の書き込みの前にセルが持っていた値（バンクの値）を、この表の範囲にかかわらず書き戻す
 （バンクの検査は知らない列挙の値も通し、選択はそれを INHERIT と読むので、たとえば `spatialMode` 3 のバンクの値も戻る）。
 書き戻しが断られたときは、その答え（エラー）を返し、戻す項目を残す（バンクが外れた項目は従来どおり捨てる）。core は `OPRF` を写して
