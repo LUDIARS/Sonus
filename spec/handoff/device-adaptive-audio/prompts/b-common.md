@@ -43,10 +43,11 @@ They are unverified. Apply with `git apply --3way`, then build, run the whole su
 ```
 apt-get update && apt-get install -y --no-install-recommends ccache libasound2-dev g++-mingw-w64-x86-64 clang-18
 git submodule update --init third_party/opus
-git fetch origin main || git fetch --depth=50 origin main:refs/remotes/origin/main    # Praesidium needs origin/main (979a121)
+git cat-file -e 979a121^{commit} || git fetch --unshallow origin claude/review-and-implement-ane3jd    # Praesidium needs the base commit 979a121
 git clone https://github.com/LUDIARS/Revisor /home/user/Revisor-praesidium && git -C /home/user/Revisor-praesidium checkout 89ebdab
-(cd /tmp && node /home/user/Revisor-praesidium/src/praesidium/cli.mjs --repo <checkout> --base origin/main)
+(cd /tmp && node /home/user/Revisor-praesidium/src/praesidium/cli.mjs --repo <checkout> --base 979a121)
 ```
+- The base is the commit 979a121, not `origin/main`: main moved past 979a121 on 2026-12-04 (608b615), and `--base origin/main` now returns `error` (native.configuration-required) for changes that are not ours. Do not merge or fetch main into the branch.
 - Praesidium writes `logs/` where it is run: run it from outside the checkout and never commit `logs/`. A new or changed `.c/.cpp` without a unit in `praesidium.json` makes it return `error` for everyone on the branch: register a pre-existing file before you modify it and a new file in the commit that adds it (append at the end; copy the shape of a neighbouring unit). It runs the clang static analyzer: own every allocation with RAII (a raw `new` followed by an early-returning check macro is reported as a leak), no floating-point loop counters, no `alloca`, no unbounded string functions. If you cannot run the tool, say so.
 - Build configurations: `FINAL.md` section 4 (gcc Debug, clang 18, address+undefined sanitizer, thread sanitizer, Release = gcc `-O3`, tool-core `-DSND_BUILD_TOOL_CORE=ON`; one build directory per configuration, outside or under `build-*`). Build with **clang 18 and gcc Release before every push**, not only gcc Debug: clang's `-Wshadow` and gcc's `-Werror=maybe-uninitialized` at `-O3` have each broken the shared branch once (value-initialise local arrays and structs that a loop fills).
 - Code follows the MSVC `/W4 /WX` rules of `FINAL.md` section 3. `spec/**/*.md` outside the handoff directory is written in Japanese, plain and concrete; code comments are in English like the surrounding files.

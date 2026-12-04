@@ -1106,3 +1106,39 @@ SND_TEST(IndepOutputProfileBuild, BuildBytesDoNotDependOnDaz) {
     SND_CHECK_MSG(off[i].bytes == on[i].bytes, "%s differs with DAZ on", off[i].path.c_str());
   }
 }
+SND_TEST(IndepOutputProfileBuild, DoubleSubnormalBelowZeroDoesNotDependOnDaz) {
+  // project-format.md: stageAmount 0..1, transitionMs 0..10000, read as real numbers (STATUS.md 5, 09: a value
+  // below 0 is below 0, whatever the calling thread's FTZ/DAZ). -4.9e-324 is the smallest negative double
+  // (a double subnormal): below 0, so an error with DAZ on as with DAZ off.
+  const std::string k = "\"deviceKinds\": [\"hdmi\"], ";
+  for (bool daz : {false, true}) {
+    const bool ran = WithDaz(daz, [&] {
+      ExpectError(k + "\"stageAmount\": -4.9e-324");
+      ExpectError(k + "\"transitionMs\": -4.9e-324");
+      ExpectError(k + "\"stageAmount\": -2.2250738585072009e-308");  // the largest negative double subnormal
+    });
+    if (!ran) snd::test::Note("no MXCSR / DAZ on this CPU: the DAZ half is not run");
+  }
+}
+
+SND_TEST(IndepOutputProfileBuild, SubnormalBytesDoNotDependOnFtz) {
+  // The bytes a build writes do not depend on the calling thread's FTZ/DAZ (STATUS.md 5, 09). A value in a
+  // binary32 subnormal is written as its correctly rounded binary32 value: 1e-40 / 2^-149 = 71362.38...,
+  // so 1e-40 -> 71362 * 2^-149 = 0x000116C2 and -1e-40 -> 0x800116C2 (checked with FTZ off and on).
+  const std::string body =
+      "\"deviceKinds\": [\"hdmi\"], \"stageAmount\": 1e-40, \"transitionMs\": 1e-40, \"latencyOffsetMs\": -1e-40";
+  for (bool daz : {false, true}) {
+    const bool ran = WithDaz(daz, [&] {
+      Row x{};
+      if (!BuildOne(body, &x)) {
+        SND_CHECK_MSG(false, "build failed (FTZ/DAZ %s)", daz ? "on" : "off");
+        return;
+      }
+      SND_CHECK_MSG(Bits(x.stageAmount) == 0x000116C2u, "FTZ %s: stageAmount 0x%08x", daz ? "on" : "off", Bits(x.stageAmount));
+      SND_CHECK_MSG(Bits(x.transitionMs) == 0x000116C2u, "FTZ %s: transitionMs 0x%08x", daz ? "on" : "off", Bits(x.transitionMs));
+      SND_CHECK_MSG(Bits(x.latencyOffsetMs) == 0x800116C2u, "FTZ %s: latencyOffsetMs 0x%08x", daz ? "on" : "off",
+                    Bits(x.latencyOffsetMs));
+    });
+    if (!ran) snd::test::Note("no MXCSR / DAZ on this CPU: the DAZ half is not run");
+  }
+}
