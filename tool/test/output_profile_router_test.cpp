@@ -775,7 +775,7 @@ SND_TEST(OutputProfileEditor, AReconnectDuringTheBarrierEndsTheRefreshAndTheStat
 }
 
 // 19b: a game that renders nothing while the barrier is out (paused, device stopped): its ReadCell is recorded
-// but not handled. The refresh still ends (kMaxRefreshes Ticks), and once the game renders again the periodic
+// but not handled. The refresh still ends (at its time bound, set short here), and once the game renders again the periodic
 // queries show the override.
 SND_TEST(OutputProfileEditor, AGameThatDoesNotRenderDoesNotHoldTheRefreshForever) {
   ProfileRig rig;
@@ -786,9 +786,11 @@ SND_TEST(OutputProfileEditor, AGameThatDoesNotRenderDoesNotHoldTheRefreshForever
   router.Bind(&rig.conn, rig.engine.get());
   router.SetTarget(AuditionTarget::Game);
   SND_REQUIRE(RefreshEnds(rig, router));
+  router.SetRefreshTimeout(300);
   SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);
   bool ended = false;
-  for (std::uint32_t i = 0; i < 4u * AuditionRouter::kMaxRefreshes && !ended; ++i) {  // no Render
+  const auto cap = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (!ended && std::chrono::steady_clock::now() < cap) {  // no Render
     const ConnectionEvents ev = rig.conn.Poll();
     rig.sync->Tick(rig.conn, ev, livetest::Now());
     router.Tick();
@@ -802,4 +804,106 @@ SND_TEST(OutputProfileEditor, AGameThatDoesNotRenderDoesNotHoldTheRefreshForever
     return router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u &&
            s.device_kind == static_cast<std::uint32_t>(SND_DEVICE_KIND_HDMI);
   }));
+}
+
+// 19c-1: a command after a reconnect that Tick has not seen: the old client's barrier seqs must not be taken from
+// the new client (a new Client numbers from 1 again). Every ReadCell of another component on the new client keeps
+// its answer, and the refresh ends promptly.
+SND_TEST(OutputProfileEditor, ACommandAfterAnUnseenReconnectDropsTheOldClientsBarriers) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  ll::SetValue probe{};
+  probe.chunk = bf::chunk::OPRF;
+  probe.column = bf::col::OPRF_id;
+  probe.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+  // Raise the old client's seqs well above what the new client will have used before the loop below, so that the
+  // old barrier's seq is one the new client issues again.
+  std::vector<std::uint32_t> raise;
+  for (int i = 0; i < 150; ++i) raise.push_back(rig.conn.client()->ReadCell(probe, false));
+  SND_REQUIRE(rig.Run([&] {
+    for (std::size_t i = 0; i < raise.size();) {
+      ll::CellValue cv{};
+      if (rig.conn.client()->TakeCell(raise[i], &cv)) {
+        raise.erase(raise.begin() + static_cast<std::ptrdiff_t>(i));
+      } else {
+        ++i;
+      }
+    }
+    return raise.empty();
+  }));
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);  // its barrier stays out: nothing renders, no Tick
+  const std::uint32_t oldSeq = rig.conn.client()->ReadCell(probe, false);  // above the old barrier's seq
+  SND_REQUIRE(oldSeq != 0u);
+  rig.conn.Close();
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Run([&] { return rig.conn.state() == LinkState::Online; }));  // the router is not ticked
+  SND_REQUIRE(router.SetOutputDevice(kPhones, 0).ok);
+  std::vector<std::uint32_t> mine;
+  for (;;) {  // the new client's seqs up to past the old client's
+    const std::uint32_t seq = rig.conn.client()->ReadCell(probe, false);
+    SND_REQUIRE(seq != 0u);
+    mine.push_back(seq);
+    if (seq > oldSeq) break;
+  }
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return !router.refreshing();
+  }, 10000));
+  std::uint32_t lost = 0;
+  for (std::uint32_t seq : mine) {
+    ll::CellValue cv{};
+    if (!rig.conn.client()->WaitCell(seq, 5000, &cv)) ++lost;
+  }
+  SND_CHECK_MSG(lost == 0u, "%u of %zu ReadCell answers taken by the router", lost, mine.size());
+}
+
+// 19c-2: the bound does not depend on the host's frame rate: many Ticks per rendered block (no sleep) and a
+// 3 s transition; the refresh ends only once the game no longer answers TRANSITIONING.
+SND_TEST(OutputProfileEditor, ManyTicksPerBlockDoNotEndTheRefreshDuringALongTransition) {
+  std::map<std::string, std::string> files = ProfileFiles();
+  files["outputProfiles/Slow.json"] = File("Slow", G(61), "\"deviceKinds\": [\"virtual\"], \"transitionMs\": 3000");
+  ProfileRig rig(files);
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  SND_REQUIRE(rig.Settle());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_VIRTUAL, 0, kStereo, 2}, 0).ok);
+  bool sawTransition = false;
+  SND_REQUIRE(rig.Run([&] {
+    for (int i = 0; i < 20; ++i) router.Tick();  // a fast host: 20 Ticks per block
+    sawTransition = sawTransition || (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+    return !router.refreshing();
+  }));
+  SND_CHECK(sawTransition);
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK_EQ(s.profile, snd::HashId("Slow"));
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+}
+
+// 19c-3: a refresh ends when the link goes offline (e.g. a release before a disconnect).
+SND_TEST(OutputProfileEditor, ARefreshEndsWhenTheLinkGoesOffline) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);
+  SND_REQUIRE(router.refreshing());
+  rig.conn.Close();
+  router.Tick();
+  SND_CHECK(!router.refreshing());
 }

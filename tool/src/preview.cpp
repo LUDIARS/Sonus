@@ -367,7 +367,15 @@ void AuditionRouter::Refresh(bool active, const core::profile::DeviceInput& devi
   expectActive_ = active;
   expectDevice_ = device;
   expectProfile_ = profile;
-  refreshLeft_ = kMaxRefreshes;
+  refreshing_ = true;
+  refreshEnd_ = std::chrono::steady_clock::now() + refreshTimeout_;
+  if (game_->sessions() != queriedSessions_ || game_->opens() != queriedOpens_) {
+    // 19c-1: a session Tick has not seen yet (the connection reopened since the last Tick): the old barrier and the
+    // remembered ReadCells belong to the old session (a new Client numbers its messages from 1 again), so they are
+    // dropped here, as Tick's new-session branch would have, before this command's barrier goes out.
+    barrier_ = 0;
+    staleBarriers_.clear();
+  }
   // The command's session (its query below is that session's first one if Tick has not asked yet): only a session
   // that starts after the command ends this refresh (19b).
   queriedSessions_ = game_->sessions();
@@ -397,7 +405,16 @@ bool AuditionRouter::SendBarrier() {
 }
 
 void AuditionRouter::Tick() {
-  if (game_ == nullptr || game_->client() == nullptr || game_->state() != LinkState::Online) return;
+  if (game_ == nullptr || game_->client() == nullptr || game_->state() != LinkState::Online) {
+    // 19c-3: the link is not online: a refresh ends (its ReadCells and queries are not answered in this session);
+    // the next session is asked for its state when it is online.
+    if (refreshing_) {
+      refreshing_ = false;
+      barrier_ = 0;
+      staleBarriers_.clear();
+    }
+    return;
+  }
   ll::Client* c = game_->client();
   if (!c->Supports(ll::MessageType::QueryOutput) || c->PeerMinor() < 2u) return;
   if (game_->sessions() != queriedSessions_ || game_->opens() != queriedOpens_) {
@@ -406,7 +423,7 @@ void AuditionRouter::Tick() {
     // 19b: a new session ends a refresh of the old one: the old session's ReadCells are not answered (protocol
     // §8.2) and whether its command reached the game is not known. The new session's first answer (asked here)
     // and the periodic queries follow the game from now on.
-    refreshLeft_ = 0;
+    refreshing_ = false;
     barrier_ = 0;
     staleBarriers_.clear();
     lastPeriodic_ = std::chrono::steady_clock::now();
@@ -424,7 +441,7 @@ void AuditionRouter::Tick() {
   }
   snd_output_profile_state s{};
   const bool answered = lastQuery_ == 0u || c->WaitOutputState(lastQuery_, 0, &s);
-  if (refreshLeft_ == 0u) {
+  if (!refreshing_) {
     // live-3: keep the copy fresh while bound to an online 1.2 game (live edits, hot reloads and the game's own
     // changes switch profiles too): one query every kPeriodMs, one in flight.
     const auto now = std::chrono::steady_clock::now();
@@ -435,9 +452,10 @@ void AuditionRouter::Tick() {
     }
     return;
   }
-  // 19b: every Tick of a refresh counts against the bound (waiting for a ReadCell or a state answer, or asking),
-  // so a game that does not render (its ReadCells are recorded but not handled) or does not answer ends it too.
-  if (--refreshLeft_ == 0u) {
+  // 19b / 19c-2: a refresh ends at its time bound whatever it waits for (a ReadCell or a state answer), so a game
+  // that does not render (its ReadCells are recorded but not handled) or does not answer ends it too.
+  if (std::chrono::steady_clock::now() >= refreshEnd_) {
+    refreshing_ = false;
     if (barrier_ != 0u && barrierSeq_ != 0u && staleBarriers_.size() < kStaleBarriers) staleBarriers_.push_back(barrierSeq_);
     barrier_ = 0;
     lastPeriodic_ = std::chrono::steady_clock::now();
@@ -471,7 +489,7 @@ void AuditionRouter::Tick() {
                      (!expectActive_ ||
                       (device && (expectProfile_ == 0u || s.profile == expectProfile_ || notFound)));
   if (shown) {
-    refreshLeft_ = 0;
+    refreshing_ = false;
     lastPeriodic_ = std::chrono::steady_clock::now();
     return;
   }

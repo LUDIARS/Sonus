@@ -213,16 +213,25 @@ class AuditionRouter {
   // in flight, at most one per Tick) until an answer to a query sent after the second ReadCell's answer shows
   // the command: a set with LIVE_OVERRIDE, the command's device kind, transport, layout and channels, and the
   // forced profile (or MANUAL_NOT_FOUND when the game has no row with that id; with profile 0, any); a release
-  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then. Bounds: every
-  // Tick of a refresh counts (waiting for a ReadCell or a state answer, or asking), and the refresh ends after
-  // kMaxRefreshes such Ticks (a game that does not render handles no ReadCell); a new session of the connection
-  // (sessions() / opens() changed) ends it at once (the old session's ReadCells are not answered, §8.2), and the
-  // new session's first answer is asked for. The answer of a ReadCell that a newer command replaced is still taken
-  // when it comes (at most kStaleBarriers are remembered; older ones are left to the client's limit). Otherwise,
-  // and as soon as a refresh ends, Tick asks every kPeriodMs while bound to an online 1.2 game (one query in
-  // flight), so the state follows live edits, hot reloads and the game's own changes.
+  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then. Bounds: the refresh
+  // ends at the latest refreshTimeout() after the command (steady_clock; default kRefreshTimeoutMs, whatever the
+  // host's frame rate), and at once when the link is not online at a Tick (its ReadCells and queries are not
+  // answered; e.g. after ReleaseForDisconnect and the disconnect) or when a session that started after the command is
+  // seen (sessions() / opens() changed; the old session's ReadCells are not answered, §8.2); in that case the new
+  // session's first answer is asked for. A command that finds a session Tick has not seen yet drops the old
+  // session's barrier and remembered ReadCells (a new Client numbers its messages from 1 again). The answer of a
+  // ReadCell that a newer command replaced in the same session is still taken when it comes (at most
+  // kStaleBarriers are remembered; older ones are left to the client's limit). Otherwise, and as soon as a refresh
+  // ends, Tick asks every kPeriodMs while bound to an online 1.2 game (one query in flight), so the state follows
+  // live edits, hot reloads and the game's own changes. refreshing() is for callers that wait for the copied state
+  // (tests); the UI shows OutputState() as it is.
   void Tick();
-  static constexpr std::uint32_t kMaxRefreshes = 2000;  // Ticks of one refresh
+  // The default time bound of a refresh: the longest transition core applies (10 s, output_profile.cpp
+  // TransitionFrames clamps a switch to [short fade, 10 s]) plus 10 s for the ordering ReadCells and the query
+  // round trips of a slow or busy game.
+  static constexpr std::uint32_t kRefreshTimeoutMs = 20000;
+  void SetRefreshTimeout(std::uint32_t ms) { refreshTimeout_ = std::chrono::milliseconds(ms); }
+  std::uint32_t refreshTimeout() const { return static_cast<std::uint32_t>(refreshTimeout_.count()); }
   static constexpr std::size_t kStaleBarriers = 16;
   // The latest output-profile state of the destination (game: the last OutputState received, false before
   // the first; engine: its core now).
@@ -233,7 +242,7 @@ class AuditionRouter {
   // its Release button with it.
   bool ReleaseAvailable() const;
   // A device-preview command is not yet shown in the game's answered state (Tick keeps asking).
-  bool refreshing() const { return refreshLeft_ != 0u; }
+  bool refreshing() const { return refreshing_; }
   static constexpr std::uint32_t kPeriodMs = 500;      // periodic state query while bound to an online 1.2 game
   static constexpr std::uint32_t kReleaseWaitMs = 250;  // SetTarget: wait for the game to drop a released override
   // Orderly disconnect: releases the game's device preview and waits up to `waitMs` for its Ack.
@@ -256,7 +265,9 @@ class AuditionRouter {
   std::uint32_t queriedOpens_ = 0;
   std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game)
   std::chrono::steady_clock::time_point lastPeriodic_{};  // the last periodic query
-  std::uint32_t refreshLeft_ = 0;         // queries left until the state shows the last device command
+  bool refreshing_ = false;               // the state does not yet show the last device command
+  std::chrono::steady_clock::time_point refreshEnd_{};  // its time bound
+  std::chrono::milliseconds refreshTimeout_{kRefreshTimeoutMs};
   bool expectActive_ = false;             // ... with the override on (expectDevice_) or off
   core::profile::DeviceInput expectDevice_{};  // the device of a set
   Id expectProfile_ = 0;                  // a forced profile (0: any)
