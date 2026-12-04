@@ -132,7 +132,8 @@ endforeach()
 # Independent tests of WP-11 (output profiles: the editor, Resolve against the runtime, live edits, the device
 # preview, replay config and bug report; written from the specs before reading the code).
 foreach(_t indep_output_profile_resolve_test indep_output_profile_editor_test indep_output_profile_live_test
-        indep_output_profile_replay_test)
+        indep_output_profile_replay_test indep_output_profile_order_test
+        indep_output_profile_fixes_test)
   _snd_tool_test(${_t} "${_tool_live_link}")
   target_include_directories(tool_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/livelink/test)
 endforeach()
