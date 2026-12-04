@@ -870,6 +870,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a05e9d9 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | a05e9d9 | Praesidium（基準 979a121） | 統括 | error（`"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json"`。画面の Tela の単位） |
 | a05e9d9 の参考の写し（27cf536 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 190。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 416b9e6（11 の実装側の 1 回目の直し e6ad66c・06ba409・526065f と、独立テスト側の f4a51e1・416b9e6） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 416b9e6 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 429` |
+| 416b9e6 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 416b9e6 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| 416b9e6 の参考の写し（同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 192。解析できなかった単位は OS の 7 本。passed とはみなさない |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
