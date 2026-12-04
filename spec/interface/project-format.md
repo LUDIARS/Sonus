@@ -309,7 +309,8 @@ event の `music`:
 - 変えていないファイルは書き直さない。変えたファイルは 2 スペースの字下げ・メンバは元の順・末尾に改行の形で書く。
   ツールが足すメンバは本書の表の順で、その前に来るべきメンバの後ろに入れる。数値は値が往復で変わらない最短の表記。
 - 新しいオブジェクトのファイル: `<種類のフォルダ>/<名前>.json`（`events`, `buses`, `categories`, `parameters`, `snapshots`,
-  `voiceLimitGroups`, `duckings`, `assets`, `segments`, `playlists`, `materials`, `patches`, `banks`、project は `project.json`）。
+  `voiceLimitGroups`, `duckings`, `assets`, `segments`, `playlists`, `materials`, `patches`, `outputProfiles`, `banks`、project は
+  `project.json`）。
   名前の `/` はサブフォルダ、ファイル名に使えない文字は `_`、`.` で始まる部分は先頭に `_`、Windows の予約名（`CON`、`PRN`、`AUX`、
   `NUL`、`COM1`〜`COM9`、`LPT1`〜`LPT9`。大文字小文字を問わず、最初の `.` より前の部分）は先頭に `_`、重なれば `_2`, `_3` …
   （大文字小文字を区別しない。比べるのは ASCII の英字だけで、Unicode の大文字小文字の同一視はしない）。

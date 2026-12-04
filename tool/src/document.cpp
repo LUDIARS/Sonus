@@ -41,6 +41,8 @@ SND_ORDER(kSegmentO, SND_COMMON_KEYS, "asset", "bars", "tempo", "entryFrame", "e
 SND_ORDER(kPlaylistO, SND_COMMON_KEYS, "mode", "loopCount", "entries")
 SND_ORDER(kMaterialO, SND_COMMON_KEYS, "materials", "single", "pairs", "footsteps", "defaults", "curves")
 SND_ORDER(kPatchO, SND_COMMON_KEYS, "nodes", "connections", "output")
+SND_ORDER(kOutputProfileO, SND_COMMON_KEYS, "deviceKinds", "transports", "speakerLayouts", "snapshot", "spatial", "latency",
+          "latencyOffsetMs", "stage", "stageAmount", "transitionMs", "priority")
 #undef SND_COMMON_KEYS
 SND_ORDER(kSendO, "bus", "levelDb", "preFader")
 SND_ORDER(kEffectO, "type", "params", "blob", "flags")
@@ -91,6 +93,7 @@ const OrderEntry kOrders[] = {
     {"playlist", "", kPlaylistO},
     {"materialTable", "", kMaterialO},
     {"patch", "", kPatchO},
+    {"outputProfile", "", kOutputProfileO},
     {"bus", "sends[]", kSendO},
     {"bus", "effects[]", kEffectO},
     {"snapshot", "values[]", kSnapValueO},
@@ -279,6 +282,7 @@ const RefRule kRefRules[] = {
     {"materialTable", "footsteps.*", "event"},
     {"materialTable", "defaults.*", "event"},
     {"patch", "nodes[].params.parameter", "parameter"},
+    {"outputProfile", "snapshot", "snapshot"},
 };
 
 // Walks `v` along pattern segments, calling fn(path, value, parentObject) at the end.
@@ -333,8 +337,8 @@ int HexDigit(char c) {
 }
 
 const std::vector<std::string> kKinds = {"project", "bank",  "bus",   "category", "parameter", "snapshot",
-                                         "voiceLimitGroup", "ducking", "asset", "event", "segment", "playlist",
-                                         "materialTable", "patch"};
+                                         "voiceLimitGroup", "ducking", "outputProfile", "asset", "event", "segment",
+                                         "playlist", "materialTable", "patch"};
 
 std::uint64_t SplitMix(std::uint64_t& s) {
   std::uint64_t z = (s += 0x9E3779B97F4A7C15ull);
@@ -591,6 +595,7 @@ const char* KindFolder(std::string_view kind) {
   if (kind == "playlist") return "playlists";
   if (kind == "materialTable") return "materials";
   if (kind == "patch") return "patches";
+  if (kind == "outputProfile") return "outputProfiles";
   return "objects";
 }
 
