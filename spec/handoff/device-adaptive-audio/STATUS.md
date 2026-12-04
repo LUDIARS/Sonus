@@ -943,6 +943,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 24e8e2c | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 24e8e2c | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 24e8e2c の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 201。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| ee73acd（11 の 19b aebc5e8 と実装側の報告 4b8ebbd） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| ee73acd | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 433` |
+| ee73acd | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| ee73acd | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| ee73acd の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 201。解析できなかった単位は OS の 7 本。passed とはみなさない |
 | 0a29535・ebcb8aa・c92376c（11 の直しの子セッションの最後の直しと取り込み。c92376c は 0a29535 に STATUS.md だけを足したもの） | gcc Debug とツール込み（0a29535）、clang 18 と Release（ebcb8aa）、アドレス検査とスレッド検査（c92376c）、全テスト | 直しの子セッション | gcc Debug 352、ほかは 352（clang 18・Release・アドレス検査・スレッド検査）とツール込み 429、どれも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 192）。変えたテスト 2 本の繰り返しは単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
