@@ -72,17 +72,18 @@ std::uint32_t EnumOf(const Value& o, const char* key, const names::NameValue (&t
   return def;
 }
 
-// The float the build writes for a JSON number (normal values: the C conversion, as the build tool's
-// ToFloat for magnitudes >= FLT_MIN; the editor only writes values it reads back exactly).
-float AsFloat(double d) { return static_cast<float>(d); }
+// The float the build writes for a JSON number (document.hpp NumberToFloat: the build tool's rounding,
+// independent of FTZ / DAZ).
+float AsFloat(double d) { return NumberToFloat(d); }
 
 bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
 
 // The JSON number to write for `f`: the shortest decimal whose build conversion gives f back (so the file
 // says "0.1", not "0.10000000149011612"); a subnormal is written as its exact value.
 double NumberFor(float f) {
-  const double exact = static_cast<double>(f);
-  if (f == 0.0f || !(std::fabs(f) >= FLT_MIN)) return exact;
+  // Decided on the bits: with DAZ on, a subnormal compares equal to 0 and converts to 0.
+  const double exact = FloatToNumber(f);
+  if ((std::bit_cast<std::uint32_t>(f) & 0x7F800000u) == 0u) return exact;  // +-0 and subnormals: exactly
   char b[48];
   for (int p = 1; p <= 9; ++p) {
     std::snprintf(b, sizeof b, "%.*g", p, exact);
@@ -202,7 +203,6 @@ bool OutputProfileEditor::SetList(const std::string& profile, const char* member
                              : transports ? NameText(names::kTransports, v)
                                           : NameText(names::kSpeakerLayouts, v)));
   }
-  if (mask == 0u && p->doc.Find(member) != nullptr && p->doc.Find(member)->IsNull()) return doc_.Erase(p->guid, member);
   return doc_.SetDefaulted(p->guid, member, std::move(a), json::MakeArray());
 }
 
@@ -224,8 +224,7 @@ bool SetEnum(ProjectDocument& doc, const DocObject& p, const char* member, std::
   std::uint32_t cur = 0;
   const Value* v = Present(p.doc, member);
   const bool known = v == nullptr || (v->IsString() && names::FindValue(t, v->text, &cur));
-  if (known && cur == value) return true;
-  if (v == nullptr && p.doc.Find(member) != nullptr && value == 0u) return doc.Erase(p.guid, member);
+  if (known && cur == value) return true;  // absent / null = inherit (0): nothing to write
   return doc.SetDefaulted(p.guid, member, String(NameText(t, value)), String(NameText(t, 0)));
 }
 }  // namespace
@@ -289,7 +288,8 @@ bool OutputProfileEditor::SetStage(const std::string& profile, std::uint32_t pre
 bool OutputProfileEditor::SetTransitionMs(const std::string& profile, std::optional<float> ms) {
   const DocObject* p = Profile(profile);
   if (p == nullptr) return false;
-  if (!ms.has_value()) return p->doc.Find("transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
+  // Not authored: absent or null already means it (D-177: nothing to write).
+  if (!ms.has_value()) return Present(p->doc, "transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
   if (!TransitionOk(*ms)) return false;
   const Value* v = Present(p->doc, "transitionMs");
   if (v != nullptr && v->IsNumber() && SameFloat(AsFloat(NumberAt(p->doc, "transitionMs", 0.0)), *ms)) return true;
@@ -308,7 +308,8 @@ bool OutputProfileEditor::SetPriority(const std::string& profile, std::uint32_t 
 bool OutputProfileEditor::SetSnapshot(const std::string& profile, const std::string& snapshotGuid) {
   const DocObject* p = Profile(profile);
   if (p == nullptr) return false;
-  if (snapshotGuid.empty()) return p->doc.Find("snapshot") == nullptr || doc_.Erase(p->guid, "snapshot");
+  // None: absent or null already means it (D-177: nothing to write).
+  if (snapshotGuid.empty()) return Present(p->doc, "snapshot") == nullptr || doc_.Erase(p->guid, "snapshot");
   const DocObject* s = doc_.Find(snapshotGuid);
   if (s == nullptr || s->kind() != "snapshot") return false;
   // project-format.md: a snapshot in no bank is in no bank's id space (a build error) - refused here.

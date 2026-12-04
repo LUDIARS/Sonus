@@ -929,3 +929,142 @@ SND_TEST(OutputProfileEditor, EventLogDecodesAProfileSwitchAndKeepsUnknownKindsR
   SND_CHECK_EQ(LogEntryText(u), std::string("event 999  id 00000012  slot 3  detail 4"));
   SND_CHECK_EQ(LogEntryKindName(999), std::string("event 999"));
 }
+
+// --- fixes after the independent tests (W1, W2, W4) ---------------------------------------------------------
+
+// W1: a member that is null reads as absent; setting its default (none / not authored / inherit / any) writes
+// nothing (D-177), it does not remove the null in a step of its own.
+SND_TEST(OutputProfileEditor, NullMembersTakeTheirDefaultWithoutAStep) {
+  std::map<std::string, std::string> files = ProfileFiles();
+  files["outputProfiles/Nulls.json"] =
+      File("Nulls", G(61),
+           "\"deviceKinds\": [\"spdif\"], \"transports\": null, \"speakerLayouts\": null, \"snapshot\": null, \"spatial\": null, "
+           "\"latency\": null, \"latencyOffsetMs\": null, \"stage\": null, \"stageAmount\": null, \"transitionMs\": null, "
+           "\"priority\": null");
+  ProjectDocument doc;
+  LoadProfiles(doc, files);
+  OutputProfileEditor ed(doc);
+  const std::string p = G(61);
+  const std::uint64_t rev = doc.revision();
+  const std::size_t steps = doc.UndoCount();
+  SND_CHECK(ed.SetTransitionMs(p, std::nullopt));
+  SND_CHECK(ed.SetSnapshot(p, ""));
+  SND_CHECK(ed.SetTransports(p, {}));
+  SND_CHECK(ed.SetSpeakerLayouts(p, {}));
+  SND_CHECK(ed.SetSpatial(p, SND_SPATIAL_MODE_INHERIT));
+  SND_CHECK(ed.SetLatency(p, SND_LATENCY_POLICY_INHERIT, 0.0f));
+  SND_CHECK(ed.SetStage(p, SND_OUTPUT_STAGE_INHERIT, 1.0f));
+  SND_CHECK(ed.SetPriority(p, 0));
+  SND_CHECK_EQ(doc.revision(), rev);
+  SND_CHECK_EQ(doc.UndoCount(), steps);
+  // The members are still there as null (the file is not rewritten).
+  SND_CHECK(doc.Find(p)->doc.Find("transitionMs") != nullptr && doc.Find(p)->doc.Find("transitionMs")->IsNull());
+  SND_CHECK(doc.Find(p)->doc.Find("snapshot") != nullptr && doc.Find(p)->doc.Find("snapshot")->IsNull());
+  // Another value replaces the null (one step).
+  SND_REQUIRE(ed.SetTransitionMs(p, 40.0f));
+  SND_CHECK_EQ(doc.UndoCount(), steps + 1u);
+  SND_CHECK_EQ(NumberAt(doc.Find(p)->doc, "transitionMs", -1.0), 40.0);
+}
+
+// W2: subnormal amounts are written as the build reads them, whatever the thread's FTZ / DAZ: the bank holds the
+// float the setter was given (bit for bit), Get reads it back, and the same value again writes nothing.
+SND_TEST(OutputProfileEditor, SubnormalValuesAreWrittenTheSameWithAndWithoutDaz) {
+  const std::uint32_t amountBits = 0x00000001u, transitionBits = 0x007FFFFFu, offsetBits = 0x80000001u;
+  for (int daz = 0; daz < 2; ++daz) {
+    ProjectDocument doc;
+    LoadProfiles(doc);
+    OutputProfileEditor ed(doc);
+    const std::string p = G(50);
+    WithDaz(daz == 1, [&] {
+      SND_REQUIRE(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, FromBits(amountBits)));
+      SND_REQUIRE(ed.SetTransitionMs(p, FromBits(transitionBits)));
+      SND_REQUIRE(ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, FromBits(offsetBits)));
+      OutputProfileValues v;
+      SND_REQUIRE(ed.Get(p, &v));
+      SND_CHECK_MSG(Bits(v.stageAmount) == amountBits, "stageAmount %08x (DAZ %d)", Bits(v.stageAmount), daz);
+      SND_CHECK_MSG(v.transitionMs.has_value() && Bits(*v.transitionMs) == transitionBits, "transitionMs (DAZ %d)", daz);
+      SND_CHECK_MSG(Bits(v.latencyOffsetMs) == offsetBits, "latencyOffsetMs %08x (DAZ %d)", Bits(v.latencyOffsetMs), daz);
+      const std::size_t steps = doc.UndoCount();
+      SND_CHECK(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, FromBits(amountBits)));
+      SND_CHECK(ed.SetTransitionMs(p, FromBits(transitionBits)));
+      SND_CHECK(ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, FromBits(offsetBits)));
+      SND_CHECK_EQ(doc.UndoCount(), steps);
+    });
+    // The build (DAZ off) reads the same bits.
+    const DocBuild b = BuildDocument(doc);
+    SND_REQUIRE_MSG(b.ok, "%s", Dump(b.issues).c_str());
+    const ParsedBank* v = b.FindBank("Main")->view();
+    const std::uint32_t row = v->FindId(bf::chunk::OPRF, snd::HashId("Phones"));
+    SND_REQUIRE(row != bf::kNone);
+    SND_CHECK_MSG(Bits(v->F32(bf::chunk::OPRF, bf::col::OPRF_stageAmount, row)) == amountBits, "bank stageAmount (DAZ %d)", daz);
+    SND_CHECK_MSG(Bits(v->F32(bf::chunk::OPRF, bf::col::OPRF_transitionMs, row)) == transitionBits, "bank transitionMs (DAZ %d)",
+                  daz);
+    SND_CHECK_MSG(Bits(v->F32(bf::chunk::OPRF, bf::col::OPRF_latencyOffsetMs, row)) == offsetBits,
+                  "bank latencyOffsetMs (DAZ %d)", daz);
+  }
+}
+
+// W2 (document.cpp, from 979a121): the number text and the float conversions are decided on the bits. Expected
+// texts are the shortest decimals that read back as the double (C strtod); expected float bits from the rounding
+// rule (2^-149 units, nearest, ties to even): 1e-40 / 2^-149 = 71362.38... -> 71362 = 0x116C2.
+SND_TEST(OutputProfileEditor, NumberTextAndFloatConversionsDoNotDependOnDaz) {
+  for (int daz = 0; daz < 2; ++daz) {
+    WithDaz(daz == 1, [&] {
+      SND_CHECK_EQ(FormatNumber(-4.9e-324), std::string("-5e-324"));
+      SND_CHECK_EQ(FormatNumber(4.9e-324), std::string("5e-324"));
+      SND_CHECK_EQ(FormatNumber(1e-310), std::string("1e-310"));
+      SND_CHECK_EQ(FormatNumber(-0.0), std::string("-0"));
+      SND_CHECK_EQ(FormatNumber(0.0), std::string("0"));
+      SND_CHECK_EQ(FormatNumber(0.1), std::string("0.1"));
+      SND_CHECK_EQ(FormatNumber(-1000.0), std::string("-1000"));
+      SND_CHECK_EQ(Bits(NumberToFloat(1e-40)), 0x000116C2u);
+      SND_CHECK_EQ(Bits(NumberToFloat(-1e-40)), 0x800116C2u);
+      SND_CHECK_EQ(Bits(NumberToFloat(-4.9e-324)), 0x80000000u);
+      SND_CHECK_EQ(Bits(NumberToFloat(0.1)), Bits(0.1f));
+      SND_CHECK(FloatToNumber(FromBits(0x00000001u)) == 0x1p-149);
+      SND_CHECK(FloatToNumber(FromBits(0x807FFFFFu)) == -0x0.fffffep-126);
+      SND_CHECK(FloatToNumber(0.1f) == 0.100000001490116119384765625);
+    });
+  }
+}
+
+namespace {
+// An engine that implements only the pure functions (no device preview).
+class PlainEngine final : public IPreviewEngine {
+ public:
+  bool LoadBuild(const DocBuild&, std::string*) override { return true; }
+  bool PutFile(const std::string&, const std::vector<std::uint8_t>&) override { return true; }
+  std::string PutRebuiltBank(const std::string& f, const std::vector<std::uint8_t>&) override { return f; }
+  ll::IConnector* connector() override { return nullptr; }
+  std::uint64_t projectBuildHash() const override { return 0; }
+  std::uint64_t Play(snd::Id, const EmitterPose*) override { return 0; }
+  bool MoveEmitter(std::uint64_t, const EmitterPose&) override { return false; }
+  bool SetListener(const ListenerPose&) override { return false; }
+  bool SetParam(snd::Id, float) override { return false; }
+  bool SetMusicState(std::uint64_t, snd::Id, std::uint64_t) override { return false; }
+  bool Stop(std::uint64_t) override { return false; }
+  std::uint32_t StopAll() override { return 0; }
+  std::uint64_t NextBlock() const override { return 0; }
+  std::uint32_t Render(std::uint32_t, std::vector<float>*) override { return 0; }
+  void Pump() override {}
+  PreviewStatus Status() const override { return PreviewStatus{}; }
+  double StreamPrimeMs() const override { return 0.0; }
+};
+}  // namespace
+
+// W4: an engine without the device-preview functions is not offered (the reason is said); the preview engine is.
+SND_TEST(OutputProfileEditor, DevicePreviewIsNotOfferedByAnEngineWithoutIt) {
+  PlainEngine plain;
+  AuditionRouter router;
+  router.Bind(nullptr, &plain);
+  router.SetTarget(AuditionTarget::Preview);
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK_EQ(why, std::string("the preview engine has no device preview"));
+  SND_CHECK(!router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 0).ok);
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  router.Bind(nullptr, rig.engine.get());
+  SND_CHECK(router.DevicePreviewAvailable(&why));
+  SND_CHECK(why.empty());
+}

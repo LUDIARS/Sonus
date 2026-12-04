@@ -259,6 +259,8 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 - `platform_indep_driver_core_test`（`IndepDriverCore.LoadLevelReachesRenderer`、`indep_driver_core_test.cpp:801` と `:802`、負荷の段階が 0 に戻らず 1）: 2026-12-04 に 10 の直しのあとの独立テスト側がスレッド検査で全テストを 4 並列で回したとき（923921f）に 1 回落ちた。単独では 10 回中 10 回通った（子セッションの報告）。試験は描画の時間を実時間で測る（1 ブロック 1 ms、予算 0.6 ms、9 ブロックで 0 に戻るはず）ので、スレッド検査と並列の負荷で 1 ブロックでも予算を超えると戻りきらない。テストのファイルも `DriverCore` のコードも 979a121 から変わっていない（統括が `git log` と `git diff 979a121` で確かめた）。今回の変更が起こしたものではない。検査は緩めない。
 
+- `platform_indep_driver_resume_test`（`IndepDriverResume.RetryAfterTimeoutSucceeds`、`indep_driver_resume_test.cpp:368` の `!driver.Resume()`、続けて `:372`・`:375`。遅い描画（1 ブロック 30 ms）で `Resume` が 150 ms で時間切れになることを、実時間で確かめる検査）: 2026-12-04 に 11 の実装側がツール込みの構成で全テストを回したとき（526065f。Praesidium が 4 コアを使っていた）に 1 回落ちた。単独では 5 回中 5 回通った（子セッションの報告）。この一覧に無かったもの。テストのファイルも `platform/src/audio_driver.cpp` も 979a121 から変わっていない（統括が確かめた）。同じとき gcc Debug で `io_adv_stress_test`（一覧にある、`:194`）も 1 回落ちた（単独では 5 回中 5 回）。
+
 落ちたら、そのテストだけを 5 回回して回数を記録する。ほかの失敗は無視しない。
 
 ### 06（core へのバイノーラルの組み込み）の反証の結果
@@ -534,6 +536,7 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - W2（ツール、編集と文書）: 呼ぶスレッドで FTZ と DAZ が有効のとき、非正規化数の量（`stageAmount` 0x00000001、`transitionMs` 0x007FFFFF、`latencyOffsetMs` 0x80000001）を受け付けるが、0 / 0 / -0 として書く（DAZ が無効なら非正規化数のまま）。バンクのバイトが DAZ で変わる。ヘッダーと 11 の指示（「非正規化数が 0 にされるかで結果が変わらない」）に反する。
 - W4（ツール、プレビューの振り分け）: `SetOutputDevice` を実装していないプレビューエンジンでも、`AuditionRouter::DevicePreviewAvailable()` が true を返す。`preview.hpp` は「その場合は false と理由」と言う。`SetOutputDevice` 自体は正しく断る。
 - W3（ライブリンクと core。11 の範囲の外）: OPRF の列 `id`（0）への `SetValue` を、違う値で送ると `SND_OK` の Ack が返るが、セルは変わらない。`livelink-protocol.md` 9.6 節は `SND_ERR_UNSUPPORTED` と言う。直す子セッションは反証の結果を見てから決める。
+  - **取り下げ（12-04 16:13 UTC、独立テスト側）**: 違う id は `SND_ERR_UNSUPPORTED`（-15）で断られる（core の `CheckEdit`、`core/src/live_link.cpp`）。最初の確かめは同じ id を書いていて（変わらないセルへの書き込みは、どの列でも `SND_OK`）、デバッグの実行でその Ack を取り違えた。直しの子セッションも a05e9d9 で再現しなかった（20 回、CI の条件で 10 回）。残るのは文書だけ: §9.6 に「同じ値の書き込みは SND_OK で何も変えない」が無い。直しの子セッションが一文と実装側のテスト（変異で落ちることを示す）を足す。コードは変えない。
 - W5（979a121 の前からある。11 ではない）: `ConfigText` は `FLT_MAX` を `3.40282347e+38` と書き、`ParseConfigLine` はその行を断る（`tuning.short_fade_ms` のような前からあるメンバーでも）。
 
 ### 11（オーサリングツール）の反証の結果
@@ -636,7 +639,7 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 
 直しの子セッション（`prompts/b-fixer-WP-11.md`）へ渡すもの:
 - 上の 15〜17。再生ホストと記録の説明はツールだが、実装の子セッションの量が多いので、こちらへ渡す。
-- W3: OPRF の `id` 列に違う値を `SetValue` すると、`SND_OK` が返る。§9.6 どおり `SND_ERR_UNSUPPORTED` にする。同じ値のときの扱いは、ほかの表の構造の列の決まり（§5）に合わせ、§9.6 に書く。
+- W3: OPRF の `id` 列に違う値を `SetValue` すると、`SND_OK` が返る。§9.6 どおり `SND_ERR_UNSUPPORTED` にする。同じ値のときの扱いは、ほかの表の構造の列の決まり（§5）に合わせ、§9.6 に書く。（あとで取り下げられた。上の W3。コードは変えず、§9.6 の一文とテストだけ）
 - core の候補の読み（`ForEachOutputProfileRow` の、ミリ秒から秒への割り算）は、FTZ で結果が変わる。`output_profile_select.cpp` 21〜24 行のコメントは比較についてのもので、割り算はその外。選択が描画のスレッド（`ScopedFlushDenormals` の中）だけで走るかを確かめ、そうならコメントにそう書く。振る舞いは変えない。07 の完了のあとの変更なので、報告に書く。描画のスレッドの外で選択が走る経路があれば、知らせてもらう。
 
 ## 6. この環境では確かめられないこと
@@ -704,6 +707,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 10 | 独立テスト（直しのあと） | `session_01K4Pd9QAzQFi6j7qLbyKxpi` | 12-04 09:14 | 完了（12:39 UTC に報告。テスト 8c164eb、取り込み 923921f、報告 4db9be6、取り込み cc46d25）（`prompts/b-tester-WP-10-followup.md`）。待機 |
 | 11 | 実装 | `session_01K4Pd9SKWBhLfKATHuZoQuX` | 12-04 12:41 | 作業中（`prompts/b-implementer-WP-11.md`） |
 | 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 作業中（`prompts/b-tester-WP-11.md`） |
+| 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 作業中（`prompts/b-fixer-WP-11.md`。報告は `reports/WP-11-fixer.md`） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
 | 03 | 反証の指摘の直し | `session_01K4Pd9SCdBf712n2QFzDamL` | 12-04 08:38 | 完了（報告 9495e19。直し ffb5c14、報告の直し 8c26b44）（`prompts/b-fixer-WP-03.md`）。独立テスト側の追いの指摘のために待機 |
@@ -861,6 +865,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 27cf536 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 27cf536 | Praesidium（基準 979a121） | 統括 | error（inspection incomplete。画面の Tela の単位。bf53967 と同じ文） |
 | 27cf536 の参考の写し（`tool/ui` と `ui_buses_screen_test.cpp` を 7ea2f76 に戻し、画面の単位 3 本を外した。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 190。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| a05e9d9（独立テストの追加 1347c93 と、11 の反証の結果の文書） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| a05e9d9 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 429` |
+| a05e9d9 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| a05e9d9 | Praesidium（基準 979a121） | 統括 | error（`"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json"`。画面の Tela の単位） |
+| a05e9d9 の参考の写し（27cf536 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 190。解析できなかった単位は OS の 7 本。passed とはみなさない |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 

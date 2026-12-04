@@ -17,6 +17,7 @@
 #include "snd/internal/commands.hpp"
 #include "snd/livelink/record_format.hpp"
 #include "snd/livelink/runtime.hpp"
+#include "snd/tool/document.hpp"
 #include "snd/tool/profiler_streams.hpp"
 
 namespace snd::tool {
@@ -63,10 +64,13 @@ bool ParseF32(const std::string& s, float* out) {
   if (s.empty() || s[0] == ' ') return false;
   char* end = nullptr;
   const double v = std::strtod(s.c_str(), &end);
-  if (end == nullptr || *end != '\0' || !std::isfinite(v) || v > 3.4028234663852886e38 || v < -3.4028234663852886e38) {
-    return false;
-  }
-  *out = static_cast<float>(v);
+  // Every double that rounds to a finite float is taken: ConfigText writes 9 significant digits, so FLT_MAX is
+  // "3.40282347e+38", a little above FLT_MAX as a double (979a121 refused it). FLT_MAX + half an ulp (2^104
+  // above it) rounds to infinity (ties to even): refused, as is anything non-finite. The float is rounded on the
+  // bits (document.hpp NumberToFloat), so a subnormal reads back exactly whatever the thread's FTZ / DAZ.
+  constexpr double kRoundsToInfinity = 0x1.ffffffp+127;  // 3.4028235677973366e38
+  if (end == nullptr || *end != '\0' || !std::isfinite(v) || !(std::fabs(v) < kRoundsToInfinity)) return false;
+  *out = NumberToFloat(v);
   return true;
 }
 
@@ -100,7 +104,10 @@ void EmitField(std::string& out, const std::string& name, const T& v) {
     (void)v;
   } else if constexpr (std::is_floating_point_v<T>) {
     char b[64];
-    std::snprintf(b, sizeof b, "%.9g", static_cast<double>(v));
+    // The exact value of the float (a subnormal one too: FloatToNumber decides on the bits, DAZ does not flush it).
+    double d = static_cast<double>(v);
+    if constexpr (std::is_same_v<T, float>) d = FloatToNumber(v);
+    std::snprintf(b, sizeof b, "%.9g", d);
     out += name + " = " + b + "\n";
   } else {
     out += name + " = " + std::to_string(static_cast<unsigned long long>(v)) + "\n";
