@@ -763,6 +763,37 @@
       ]
     },
     {
+      "file": "tool/preview/src/preview_engine.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/preview/include",
+        "tool/preview/src",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "tool/ui/src/image_file.cpp",
       "standard": "c++20",
       "includes": [
@@ -798,37 +829,6 @@
         "core/include",
         "base/include",
         "platform/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "tool/preview/src/preview_engine.cpp",
-      "standard": "c++20",
-      "includes": [
-        "tool/preview/include",
-        "tool/preview/src",
-        "livelink/include",
-        "buildtool/include",
-        "tool/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include"
       ],
       "defines": [
         "NOMINMAX",
