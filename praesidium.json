@@ -4599,6 +4599,29 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "tool/src/session.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/include",
+        "tool/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "dsp/include",
+        "base/include",
+        "platform/include",
+        "core/include",
+        "livelink/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []

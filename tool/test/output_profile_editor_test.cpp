@@ -4,6 +4,7 @@
 // through the audition router (game and preview engine), the event-log line of a profile switch.
 // Expected winners come from the selection rule of project-format.md "outputProfile" (specificity:
 // transports 2 + speakerLayouts 1, then priority, then the later bank, then the row = name order).
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -29,6 +30,7 @@
 #include "snd/tool/output_profile_editor.hpp"
 #include "snd/tool/preview.hpp"
 #include "snd/tool/profiler_streams.hpp"
+#include "snd/tool/session.hpp"
 
 using namespace snd::tool;
 using namespace doctest;
@@ -1301,4 +1303,51 @@ SND_TEST(OutputProfileEditor, TiesAcrossBanksFollowTheLiveRegistrationOrder) {
   // A bank the order does not name is not registered there: it offers nothing.
   SND_CHECK_EQ(ed.Resolve(rig.sync->current(), unknown, 2, SND_BINAURAL_PATH_VOICE, {snd::HashId("Main")}).profile,
                snd::HashId("RoomMain"));
+}
+
+// live-1: a disconnect through the session releases the game's device preview first (its before-disconnect hook),
+// so the game does not keep it (the in-process game does not revert on disconnect).
+SND_TEST(OutputProfileEditor, SessionDisconnectReleasesTheDevicePreview) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  Session session;
+  ConnectionDesc d;
+  d.connector = rig.engine->connector();
+  d.name = "session-test";
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  d.projectBuildHash = rig.gameBuild.buildHash;
+  SND_REQUIRE(session.Connect(d) == SND_OK);
+  AuditionRouter router;
+  router.Bind(&session.connection(), rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  session.SetBeforeDisconnect([&router] { router.ReleaseForDisconnect(20000); });
+  auto frame = [&] {
+    rig.engine->Render(1, nullptr);
+    session.Tick(livetest::Now());
+    router.Tick();
+  };
+  auto run = [&](auto pred) {
+    for (int i = 0; i < 20000 && !pred(); ++i) {
+      frame();
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return pred();
+  };
+  SND_REQUIRE(run([&] { return session.connection().state() == LinkState::Online; }));
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  std::atomic<bool> stop{false};
+  std::thread renderer([&] {
+    while (!stop.load()) {
+      rig.engine->Render(1, nullptr);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  session.Disconnect();
+  stop.store(true);
+  renderer.join();
+  SND_CHECK(!session.connection().IsOpen());
+  SND_CHECK(run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  SND_CHECK(!router.devicePreviewActive());
 }
