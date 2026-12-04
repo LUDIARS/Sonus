@@ -526,6 +526,8 @@ fileBytes     終端
 | 1 | stringOffset | U32 | 必須 | — | within STRS |
 | 2 | kind | U32 | 任意 | 0 | NameKind; aliases use kind Alias |
 
+別名の行（kind = Alias）は、ほかの行と同じく**現在の** ID を持ち、文字列は旧名（10.1）。旧 ID は `ALIS` の `oldId` にだけ現れる。
+
 #### `GUID`
 
 | id | 列 | 型 | 必須 | 既定値 | 備考 |

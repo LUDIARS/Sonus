@@ -71,7 +71,8 @@ snd_add_test(buildtool_output_profile_test
   SOURCES output_profile_build_test.cpp
   LINK sonus_buildtool sonus_bank sonus_mocks)
 target_compile_definitions(buildtool_output_profile_test PRIVATE
-  SND_BUILDTOOL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+  SND_BUILDTOOL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
+  SND_OP_TYPES_H="${PROJECT_SOURCE_DIR}/contract/public/include/snd/types.h")
 
 # WP-09 independent tests: project kind outputProfile -> OPRF (project-format.md, bank-format.md §6).
 snd_add_test(buildtool_indep_output_profile_test

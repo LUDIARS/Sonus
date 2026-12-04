@@ -10,6 +10,8 @@
 //               block, so the first sample of block k + 1 carries the gain of the end clock of block k
 //               (the pattern of core_output_profile_test / core_mix_test);
 //   conversion  OPRF latencyOffsetMs / transitionMs are milliseconds, the state reports seconds.
+#include <bit>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -137,6 +139,32 @@ void Select(Harness& h, const pf::DeviceInput& d) {
 
 double Clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
 double Gain(double w) { return std::pow(10.0, -12.0 * w / 20.0); }
+
+// A bank with only an OPRF chunk, written by the low-level writer (the build tool cannot write every
+// bit pattern, e.g. a negative transitionMs). One row per entry: {id, kind, snapshot, transitionMs bits}.
+struct RawRow {
+  snd::Id id;
+  std::uint32_t kind;
+  snd::Id snapshot;
+  std::uint32_t transitionBits;
+  std::uint32_t priority;
+};
+std::vector<std::uint8_t> RawProfileBank(snd::Id bankId, const std::vector<RawRow>& rows) {
+  bt::TableBuilder oprf(bf::chunk::OPRF);
+  for (const RawRow& x : rows) {
+    const std::uint32_t r = oprf.AddRow();
+    oprf.U32(bf::col::OPRF_id, r, x.id);
+    oprf.U32(bf::col::OPRF_kindMask, r, 1u << x.kind);
+    oprf.U32(bf::col::OPRF_snapshot, r, x.snapshot);
+    oprf.F32(bf::col::OPRF_transitionMs, r, std::bit_cast<float>(x.transitionBits));
+    oprf.U32(bf::col::OPRF_priority, r, x.priority);
+  }
+  bt::BankWriter w;
+  w.AddTable(oprf);
+  bt::BankHeaderInfo info;
+  info.bankId = bankId;
+  return w.Finish(info);
+}
 
 }  // namespace
 
@@ -411,4 +439,87 @@ SND_TEST(CoreOutputProfileBank, ManyRowsUnderTheRtHooks) {
   SND_CHECK_EQ(snd::test::rt::UnexpectedTotal(), 0u);
   // Highest priority for lineOut is row 63 (63 % 4 == 3); the bank registered last wins the tie.
   SND_CHECK_EQ(State(h).profile, HashId("Many3_163"));
+}
+
+// OPRF.transitionMs below 0 = not authored (bank-format.md §6 OPRF); +0 and -0 are an authored 0 ms.
+// The reader runs on the audio thread with FTZ/DAZ on (design.md; frame.cpp), where a negative
+// subnormal compares equal to -0: the decision must not depend on that. Expected lengths
+// (FINAL §1.5 / WP-07 §4.1): not authored -> the snapshot's action fade if the row's snapshot has one
+// (300 ms here), otherwise the create-time output_profile_transition_ms (250 ms, snd_config default);
+// an authored 0 -> the shortest fade, tuning.short_fade_ms = 5 ms (240 frames at 48 kHz).
+SND_TEST(CoreOutputProfileBank, NegativeSubnormalTransitionIsNotAuthored) {
+  const std::uint32_t kNegSub1 = 0x80000001u;     // -denorm_min
+  const std::uint32_t kNegSubMax = 0x807FFFFFu;   // the largest negative subnormal
+  const std::uint32_t kMinusZero = 0x80000000u;
+  const std::uint32_t kPlusZero = 0x00000000u;
+  const std::uint32_t kMinusFltMin = std::bit_cast<std::uint32_t>(-FLT_MIN);
+  const std::uint32_t kMinusFltMax = std::bit_cast<std::uint32_t>(-FLT_MAX);
+  const double kConfig = 0.25, kAction = 0.3, kShortest = 240.0 / kRate;
+  const struct {
+    const char* name;
+    std::uint32_t kind;
+    bool snapshot;
+    std::uint32_t bits;
+    double expected;
+  } cases[] = {
+      {"SubSnap", SND_DEVICE_KIND_BUILTIN_SPEAKER, true, kNegSub1, kAction},
+      {"SubMaxSnap", SND_DEVICE_KIND_BUILTIN_EARPIECE, true, kNegSubMax, kAction},
+      {"Sub", SND_DEVICE_KIND_SPEAKERS, false, kNegSub1, kConfig},
+      {"SubMax", SND_DEVICE_KIND_HEADPHONES, false, kNegSubMax, kConfig},
+      {"MinusZero", SND_DEVICE_KIND_HEADSET, false, kMinusZero, kShortest},
+      {"PlusZero", SND_DEVICE_KIND_LINE_OUT, false, kPlusZero, kShortest},
+      {"MinusFltMin", SND_DEVICE_KIND_HDMI, false, kMinusFltMin, kConfig},
+      {"MinusFltMax", SND_DEVICE_KIND_SPDIF, false, kMinusFltMax, kConfig},
+      {"MinusZeroSnap", SND_DEVICE_KIND_BLUETOOTH, true, kMinusZero, kShortest},
+      {"MinusFltMinSnap", SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, true, kMinusFltMin, kAction},
+  };
+  std::vector<RawRow> rows;
+  for (const auto& c : cases) rows.push_back(RawRow{HashId(c.name), c.kind, c.snapshot ? kQuiet : 0u, c.bits, 0u});
+  const std::vector<std::uint8_t> prof = RawProfileBank(HashId("Prof"), rows);
+  auto banks = Build({}, {});
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("Main.sndb", banks["Main.sndb"])), SND_BANK_STATE_LOADED);
+  // The real load path (LoadBankAsync -> ParseBank -> registration): the checker accepts every row.
+  SND_REQUIRE_EQ(h.sys->GetBankState(h.Load("Prof.sndb", prof)), SND_BANK_STATE_LOADED);
+  SND_REQUIRE_EQ(h.sys->SetSnapshotActionTransition(kQuiet, static_cast<float>(kAction)), SND_OK);
+  h.Step();
+  for (const auto& c : cases) {
+    Select(h, Dev(c.kind));
+    const snd_output_profile_state s = State(h);
+    SND_CHECK_MSG(s.profile == HashId(c.name), "%s: profile %08x", c.name, s.profile);
+    SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+    SND_CHECK_MSG(std::fabs(static_cast<double>(s.transition_seconds) - c.expected) < 1e-6,
+                  "%s (transitionMs bits %08x): transition_seconds %.9g, expected %.9g", c.name, c.bits,
+                  static_cast<double>(s.transition_seconds), c.expected);
+    SND_CHECK_MSG(!std::signbit(s.transition_seconds), "%s: a negative length was published", c.name);
+  }
+}
+
+// Every bank slot offers its rows, the last one (maxBanks - 1) too. BankManager hands out the lowest
+// free slot, so with every slot filled the bank loaded last sits in the last slot; it holds the
+// highest priority and must win. Unloaded, the next one wins; loaded again, it takes the last slot
+// again and wins again.
+SND_TEST(CoreOutputProfileBank, TheLastBankSlotOffersItsRows) {
+  snd_config cfg = Config();
+  SND_REQUIRE_EQ(cfg.max_banks, 8u);
+  Harness h(cfg);
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  std::vector<std::vector<std::uint8_t>> bytes;
+  std::vector<snd_bank_handle> handles;
+  for (std::uint32_t i = 0; i < cfg.max_banks; ++i) {
+    const std::string n = "Slot" + std::to_string(i);
+    bytes.push_back(RawProfileBank(HashId(n.c_str()), {RawRow{HashId(n.c_str()), SND_DEVICE_KIND_SPEAKERS, 0u,
+                                                              std::bit_cast<std::uint32_t>(-1.0f), 10u + i}}));
+    handles.push_back(h.Load(n + ".sndb", bytes.back()));
+    SND_REQUIRE_EQ(h.sys->GetBankState(handles.back()), SND_BANK_STATE_LOADED);
+  }
+  Select(h, Dev(SND_DEVICE_KIND_SPEAKERS));
+  SND_CHECK_EQ(State(h).profile, HashId("Slot7"));
+  SND_REQUIRE_EQ(h.sys->UnloadBank(handles.back(), SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  h.Steps(8);
+  SND_CHECK_EQ(State(h).profile, HashId("Slot6"));
+  handles.back() = h.Load("Slot7.sndb", bytes.back());
+  SND_REQUIRE_EQ(h.sys->GetBankState(handles.back()), SND_BANK_STATE_LOADED);
+  SND_CHECK_EQ(State(h).profile, HashId("Slot7"));
 }
