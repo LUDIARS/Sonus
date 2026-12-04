@@ -152,3 +152,51 @@ SND_TEST(ToolUiBuses, DuckingCategoriesGroupsAndWriteBack) {
   SND_CHECK_EQ(t.doc.UndoCount(), undo0 + 1u);
   SND_CHECK(t.s.mixer().Overrides().empty());
 }
+
+// The fifth tab (WP-11): output profiles through OutputProfileEditor, the matrix from the document's build, the
+// device preview's controls (greyed without a destination, with the reason).
+SND_TEST(ToolUiBuses, OutputProfilesTab) {
+  Editor t(ui::Screen::Buses);
+  SND_REQUIRE(t.Click("mx.tab.4"));
+  SND_CHECK_EQ(t.app.view().buses.tab, 4u);
+  SND_REQUIRE(t.Click("op.list.new"));
+  const std::string p = t.app.view().buses.outputProfile;
+  SND_REQUIRE(t.doc.Find(p) != nullptr);
+  SND_CHECK_EQ(t.doc.Find(p)->kind(), std::string("outputProfile"));
+  SND_CHECK_EQ(t.doc.Find(p)->file.rfind("outputProfiles/", 0), 0u);
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "deviceKinds[0]"), std::string("headphones"));
+  // Kinds as toggles: speakers on, then headphones off; the last kind cannot be removed (refused, unchanged).
+  const std::size_t undo0 = t.doc.UndoCount();
+  SND_REQUIRE(t.Click("op.kind.3"));
+  SND_CHECK_EQ(t.doc.UndoCount(), undo0 + 1u);
+  SND_REQUIRE(t.Click("op.kind.4"));
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "deviceKinds[0]"), std::string("speakers"));
+  SND_REQUIRE(t.Click("op.kind.3"));
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "deviceKinds[0]"), std::string("speakers"));
+  SND_REQUIRE(t.Click("op.kind.4"));  // headphones again
+  // Members.
+  SND_REQUIRE(t.Pick("op.spatial", "binaural"));
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "spatial"), std::string("binaural"));
+  SND_REQUIRE(t.Pick("op.snapshot", "Quiet"));
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "snapshot"), kQuiet);
+  SND_REQUIRE(t.Pick("op.stage", "television"));
+  SND_CHECK_EQ(StringAt(t.doc.Find(p)->doc, "stage"), std::string("television"));
+  SND_REQUIRE(t.Click("op.transition.on"));
+  SND_CHECK_EQ(NumberAt(t.doc.Find(p)->doc, "transitionMs", -1.0), 250.0);
+  SND_REQUIRE(t.Click("op.priority.inc"));
+  SND_CHECK_EQ(NumberAt(t.doc.Find(p)->doc, "priority", 0.0), 1.0);
+  t.Frame();
+  // The matrix: headphones and speakers pick the new profile, the selected one is marked.
+  const std::string name = t.doc.Find(p)->name();
+  SND_CHECK(t.Label("op.matrix.4").find(name) != std::string::npos);
+  SND_CHECK(t.Label("op.matrix.4").rfind("> ", 0) == 0u);
+  SND_CHECK(t.Label("op.matrix.7").find("built-in") != std::string::npos);  // hdmi
+  // No audition destination: the device preview says why.
+  SND_CHECK(t.Has("op.dp.why"));
+  SND_CHECK(t.Label("op.dp.state").find("not known") != std::string::npos);
+  // Remove (one undo step back).
+  SND_REQUIRE(t.Click("op.list.remove"));
+  SND_CHECK(t.doc.Find(p) == nullptr);
+  SND_REQUIRE(t.doc.Undo());
+  SND_CHECK(t.doc.Find(p) != nullptr);
+}

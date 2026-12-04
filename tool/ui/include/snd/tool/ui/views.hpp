@@ -18,11 +18,13 @@
 #include "snd/tool/material_editor.hpp"
 #include "snd/tool/music_editor.hpp"
 #include "snd/tool/session.hpp"
+#include "snd/types.h"
 #include "snd/tool/ui/palette.hpp"
 #include "snd/tool/ui/pointer_router.hpp"
 
 namespace snd::tool {
 struct ReplayRun;  // recording_report.hpp
+struct DocBuild;   // doc_build.hpp
 }
 
 namespace snd::tool::ui {
@@ -33,7 +35,7 @@ class App;
 enum class Screen : std::uint8_t {
   Mixer = 0,
   Profiler = 1,
-  Buses = 2,     // mixer structure: buses, sends, effects, snapshots, ducking, categories
+  Buses = 2,     // mixer structure: buses, sends, effects, snapshots, ducking, categories, output profiles
   Event = 3,
   Params = 4,    // parameters and curves
   Spatial = 5,   // 3D attenuation preview
@@ -67,10 +69,18 @@ struct EventView {
   std::string addAsset;       // asset GUID the "+ clip" button adds
 };
 struct BusesView {
-  std::uint32_t tab = 0;      // 0 buses, 1 snapshots, 2 ducking, 3 categories
+  std::uint32_t tab = 0;      // 0 buses, 1 snapshots, 2 ducking, 3 categories, 4 output profiles
   std::string bus, snapshot, ducking, category, group;
   std::uint32_t listPage = 0, effectPage = 0, valuePage = 0, resultPage = 0;
   std::map<std::string, double> weights;  // snapshot GUID -> preview weight
+  // Output profiles (WP-11): the selected profile, the device preview's choice, the build the matrix reads.
+  std::string outputProfile;  // GUID
+  std::uint32_t profileDiagPage = 0;
+  std::uint32_t previewKind = SND_DEVICE_KIND_HEADPHONES, previewTransport = SND_DEVICE_TRANSPORT_UNKNOWN,
+                previewLayout = SND_SPEAKER_LAYOUT_STEREO, previewChannels = 2;
+  std::string previewProfile;  // GUID of a profile to force ("" = by the device)
+  std::shared_ptr<DocBuild> profileBuild;  // when no live link build of this revision exists
+  std::uint64_t profileBuildRevision = ~0ull;
 };
 struct ParamsView {
   std::string parameter;      // GUID
@@ -192,6 +202,8 @@ void DeclareMixer(tela::Document& doc, ViewContext& ctx, float width, float heig
 void DeclareProfiler(tela::Document& doc, ViewContext& ctx, float width, float height);
 // Stage 5 screens (each needs ctx.app; without a document they say so).
 void DeclareBuses(tela::Document& doc, ViewContext& ctx, float width, float height);
+// The output-profile tab of the Buses screen (output_profiles_view.cpp).
+void DeclareOutputProfiles(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareEvent(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareParams(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareSpatial(tela::Document& doc, ViewContext& ctx, float width, float height);

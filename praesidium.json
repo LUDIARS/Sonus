@@ -4372,6 +4372,97 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "tool/ui/src/output_profiles_view.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/ui/include",
+        "tool/preview/include",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "dsp/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
+    },
+    {
+      "file": "tool/ui/src/buses_view.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/ui/include",
+        "tool/preview/include",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "dsp/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
+    },
+    {
+      "file": "tool/test/ui_buses_screen_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/test",
+        "tests/integration",
+        "tool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "tool/include",
+        "tool/preview/include",
+        "livelink/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "buildtool/include",
+        "bank/include",
+        "codec/include",
+        "dsp/include",
+        "io/include",
+        "jobs/include",
+        "tests/mocks/include",
+        "buildtool/test",
+        "tool/ui/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
     }
   ],
   "web": []

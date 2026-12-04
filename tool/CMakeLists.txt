@@ -69,6 +69,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/editor_draw.cpp
   ui/src/event_view.cpp
   ui/src/buses_view.cpp
+  ui/src/output_profiles_view.cpp
   ui/src/params_view.cpp
   ui/src/spatial_view.cpp
   ui/src/music_view.cpp
