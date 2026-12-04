@@ -33,7 +33,8 @@ snd_add_module(tool
     src/profiler_streams.cpp
     src/recording_report.cpp
     src/preview.cpp
-    src/live_sync.cpp)
+    src/live_sync.cpp
+    src/output_profile_editor.cpp)
 # The public headers use C++20 (defaulted operator== in edit_history / project /
 # recording_file.hpp): a C++17 host gets cxx_std_20 for the files that include them.
 target_compile_features(sonus_tool INTERFACE cxx_std_20)

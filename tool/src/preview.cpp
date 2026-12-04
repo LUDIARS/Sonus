@@ -204,4 +204,173 @@ AuditionResult AuditionRouter::StopAll() {
   return r;
 }
 
+// --- device preview ------------------------------------------------------------------------------
+namespace {
+constexpr const char* kNeeds12 = "device preview needs a live link 1.2 game";
+}  // namespace
+
+void AuditionRouter::SetTarget(AuditionTarget t) {
+  if (t != target_ && outputActive_) {
+    // The preview leaves the old destination: release it there (a game that went away keeps nothing to
+    // release on this side; the protocol's own rules apply to it).
+    const AuditionTarget now = target_;
+    target_ = outputTarget_;
+    ReleaseOutputDevice();
+    target_ = now;
+    outputActive_ = false;
+  }
+  target_ = t;
+}
+
+bool AuditionRouter::DevicePreviewAvailable(std::string* why) const {
+  std::string w;
+  bool ok = Ready(&w);
+  if (ok && target_ == AuditionTarget::Game) {
+    const ll::Client* c = game_->client();
+    ok = c->Supports(ll::MessageType::OverrideOutput) && c->PeerMinor() >= 2u;
+    if (!ok) w = kNeeds12;
+  }
+  if (why != nullptr) *why = ok ? std::string() : w;
+  return ok;
+}
+
+AuditionResult AuditionRouter::SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
+  AuditionResult r = Begin();
+  if (!r.error.empty()) return r;
+  if (target_ == AuditionTarget::Preview) {
+    r.ok = preview_->SetOutputDevice(device, profile);
+    if (!r.ok) r.error = "the preview engine refused the device";
+  } else {
+    ll::Client* c = game_->client();
+    if (!c->Supports(ll::MessageType::OverrideOutput) || c->PeerMinor() < 2u) {
+      r.error = kNeeds12;
+      r.unsupported.push_back(kNeeds12);
+      return r;
+    }
+    ll::OverrideOutput m{};
+    m.enable = 1;
+    m.deviceKind = device.kind;
+    m.transport = device.transport;
+    m.layout = device.layout;
+    m.channels = device.channels;
+    m.profile = profile;
+    r.seq = c->OverrideOutput(m, true);
+    r.ok = r.seq != 0u;
+    if (!r.ok) r.error = "could not send the device preview";
+    if (r.ok) Refresh(true, device.kind, profile);
+  }
+  if (r.ok) {
+    outputActive_ = true;
+    outputTarget_ = target_;
+  }
+  return r;
+}
+
+AuditionResult AuditionRouter::ReleaseOutputDevice() {
+  AuditionResult r = Begin();
+  if (!r.error.empty()) return r;
+  if (target_ == AuditionTarget::Preview) {
+    r.ok = preview_->ReleaseOutputDevice();
+    if (!r.ok) r.error = "the preview engine refused the release";
+  } else {
+    ll::Client* c = game_->client();
+    if (!c->Supports(ll::MessageType::OverrideOutput) || c->PeerMinor() < 2u) {
+      r.error = kNeeds12;
+      r.unsupported.push_back(kNeeds12);
+      return r;
+    }
+    ll::OverrideOutput m{};  // enable = 0 removes the device override whatever profile it forced
+    r.seq = c->OverrideOutput(m, true);
+    r.ok = r.seq != 0u;
+    if (!r.ok) r.error = "could not send the release";
+    if (r.ok) Refresh(false, 0, 0);
+  }
+  if (r.ok && outputTarget_ == target_) outputActive_ = false;
+  return r;
+}
+
+AuditionResult AuditionRouter::ReleaseForDisconnect(std::uint32_t waitMs) {
+  AuditionResult r;
+  r.target = AuditionTarget::Game;
+  if (!outputActive_ || outputTarget_ != AuditionTarget::Game) {
+    r.ok = true;
+    return r;
+  }
+  const AuditionTarget now = target_;
+  target_ = AuditionTarget::Game;
+  r = ReleaseOutputDevice();
+  target_ = now;
+  std::int32_t result = 0;
+  if (r.ok && waitMs != 0u && !game_->client()->WaitAck(r.seq, waitMs, &result)) {
+    r.unsupported.push_back("the game did not acknowledge the release before the disconnect");
+  }
+  outputActive_ = false;
+  return r;
+}
+
+AuditionResult AuditionRouter::QueryOutputState() {
+  AuditionResult r = Begin();
+  if (!r.error.empty()) return r;
+  if (target_ == AuditionTarget::Preview) {
+    snd_output_profile_state s{};
+    r.ok = preview_->OutputState(&s);
+    if (!r.ok) r.error = "the preview engine has no output-profile state";
+    return r;
+  }
+  ll::Client* c = game_->client();
+  if (!c->Supports(ll::MessageType::QueryOutput) || c->PeerMinor() < 2u) {
+    r.error = kNeeds12;
+    r.unsupported.push_back(kNeeds12);
+    return r;
+  }
+  r.seq = c->QueryOutput(false);
+  r.ok = r.seq != 0u;
+  if (!r.ok) r.error = "could not send the query";
+  if (r.ok) lastQuery_ = r.seq;
+  return r;
+}
+
+void AuditionRouter::Refresh(bool active, std::uint32_t kind, Id profile) {
+  expectActive_ = active;
+  expectKind_ = kind;
+  expectProfile_ = profile;
+  refreshLeft_ = kMaxRefreshes;
+  const std::uint32_t seq = game_->client()->QueryOutput(false);
+  if (seq != 0u) lastQuery_ = seq;
+}
+
+void AuditionRouter::Tick() {
+  if (game_ == nullptr || game_->client() == nullptr || game_->state() != LinkState::Online) return;
+  ll::Client* c = game_->client();
+  if (!c->Supports(ll::MessageType::QueryOutput) || c->PeerMinor() < 2u) return;
+  if (game_->sessions() != queriedSessions_ || game_->opens() != queriedOpens_) {
+    queriedSessions_ = game_->sessions();
+    queriedOpens_ = game_->opens();
+    const std::uint32_t seq = c->QueryOutput(false);
+    if (seq != 0u) lastQuery_ = seq;
+    return;
+  }
+  if (refreshLeft_ == 0u) return;
+  snd_output_profile_state s{};
+  if (lastQuery_ != 0u && !c->WaitOutputState(lastQuery_, 0, &s)) return;  // the last query is not answered yet
+  const bool active = (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u;
+  const bool shown = lastQuery_ != 0u && active == expectActive_ &&
+                     (!expectActive_ || (s.device_kind == expectKind_ && (expectProfile_ == 0u || s.profile == expectProfile_))) &&
+                     (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  if (shown) {
+    refreshLeft_ = 0;
+    return;
+  }
+  --refreshLeft_;
+  const std::uint32_t seq = c->QueryOutput(false);
+  if (seq != 0u) lastQuery_ = seq;
+}
+
+bool AuditionRouter::OutputState(snd_output_profile_state* out) const {
+  if (out == nullptr) return false;
+  if (target_ == AuditionTarget::Preview) return preview_ != nullptr && preview_->OutputState(out);
+  if (game_ == nullptr || game_->client() == nullptr) return false;
+  return game_->client()->LatestOutputState(out);
+}
+
 }  // namespace snd::tool

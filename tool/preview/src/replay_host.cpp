@@ -168,6 +168,23 @@ bool Replay(const Recording& rec, const std::vector<ReportBank>& banks, const Re
   if (host.Create(hd, &err) != SND_OK) return fail(SND_ERR_INVALID_ARGUMENT, "runtime: " + err);
   if (!LoadBanks(host, banks, o.bankTimeoutMs, &err)) return fail(SND_ERR_IO, err);
   const ll::ReplayInfo info = r->Info();
+  // livelink-protocol.md §7: a mid-run recording reproduces the recorded run only from the same core state.
+  // Loading the banks may itself switch the output profile (a row that matches this System's device, the
+  // unknown device included); the recorded run had settled. Wait for the observable (the published state
+  // no longer TRANSITIONING; registration and selection run in the same block). The alignment below often
+  // renders enough blocks by itself, but not when the recording starts early or is not aligned. Bounded by
+  // the longest transition core makes (10 s, livelink-protocol.md §9.6) and one more second.
+  if (info.origin == static_cast<std::uint32_t>(ll::RecordOrigin::MidRun)) {
+    std::vector<float> settle(std::size_t{host.BlockFrames()} * host.Channels());
+    const std::uint64_t maxSettle = std::uint64_t{11} * replayCfg.sample_rate / bf + 1u;
+    snd_output_profile_state st{};
+    for (std::uint64_t i = 0;; ++i) {
+      if (host.core_system()->GetOutputProfileState(&st) != SND_OK) break;
+      if ((st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u) break;
+      if (i >= maxSettle) return fail(SND_ERR_NOT_READY, "the output profile did not settle after loading the banks");
+      host.Step(settle.data());
+    }
+  }
   // Keep the recorded block numbers: the recorded first block is rendered `lead` blocks after
   // Start, as the n-th block of this runtime.
   const std::uint64_t lead = info.leadBlocks;

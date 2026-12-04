@@ -2,9 +2,15 @@
 #include "snd/tool/profiler_streams.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <string>
 
+#include "snd/internal/notify.hpp"
 #include "snd/livelink/client.hpp"
 #include "snd/livelink/runtime.hpp"
+#include "snd/tool/names.hpp"
+#include "snd/tool/output_profile_editor.hpp"
+#include "snd/types.h"
 
 namespace snd::tool {
 namespace ll = livelink;
@@ -37,6 +43,42 @@ bool LogFilter::Matches(const ll::LogEntry& e) const {
 std::string LogEntryKindName(std::uint32_t kind) {
   if (kind == ll::kLogPlaybackEnded) return "playback ended";
   return LogKindName(kind);
+}
+
+std::string LogEntryText(const ll::LogEntry& e) {
+  char b[160];
+  if (e.kind == static_cast<std::uint32_t>(notify::EventType::OutputProfile)) {
+    // cmd::PackOutputDevice: kind | transport << 8 | layout << 16 | channels << 24.
+    const std::uint32_t kind = e.detail & 0xFFu, transport = (e.detail >> 8) & 0xFFu, layout = (e.detail >> 16) & 0xFFu,
+                        channels = e.detail >> 24;
+    auto named = [](const std::string& n, std::uint32_t v) { return n.empty() ? std::to_string(v) : n; };
+    std::string flags;
+    static const struct {
+      std::uint32_t bit;
+      const char* text;
+    } kFlags[] = {{SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, "device preview"},
+                  {SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, "transitioning"},
+                  {SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING, "snapshot missing"},
+                  {SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE, "surround"},
+                  {SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK, "surround fallback"},
+                  {SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK, "binaural fallback"},
+                  {SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, "manual profile not found"}};
+    std::uint32_t rest = e.id;
+    for (const auto& f : kFlags) {
+      if ((e.id & f.bit) == 0u) continue;
+      flags += (flags.empty() ? "" : ", ") + std::string(f.text);
+      rest &= ~f.bit;
+    }
+    if (rest != 0u) flags += (flags.empty() ? "" : ", ") + ("0x" + Hex32(rest));
+    std::snprintf(b, sizeof b, "%s  profile %s  device %s/%s/%s/%uch  flags %s", LogEntryKindName(e.kind).c_str(),
+                  e.handleSlot == 0u ? "built-in" : Hex32(e.handleSlot).c_str(), named(DeviceKindName(kind), kind).c_str(),
+                  named(TransportName(transport), transport).c_str(), named(SpeakerLayoutName(layout), layout).c_str(),
+                  channels, flags.empty() ? "-" : flags.c_str());
+    return b;
+  }
+  std::snprintf(b, sizeof b, "%s  id %s  slot %u  detail %u", LogEntryKindName(e.kind).c_str(), Hex32(e.id).c_str(),
+                e.handleSlot, e.detail);
+  return b;
 }
 
 bool ProfilerStreams::Available(std::uint32_t view, std::string* why) const {

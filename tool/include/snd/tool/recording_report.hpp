@@ -86,6 +86,10 @@ struct RecordingDescription {
   // The fallback capacities the recorded runtime used (FallbackHeader of the first arena that
   // has one; all 0 if none): a replay needs the same max_playbacks ... max_banks.
   std::uint32_t capPlaybacks = 0, capEmitters = 0, capTransports = 0, capUserBuffers = 0, capBanks = 0;
+  // 1.2 (seam S13): the recording's Output record (the four create-time config values the output-profile
+  // selection depends on and the profile inputs at the start); false for a recording made before 1.3.
+  bool hasOutput = false;
+  livelink::RecordOutput output{};
   std::string Text() const;  // a summary in words (one item per line)
 };
 RecordingDescription DescribeRecording(const std::uint8_t* data, std::uint64_t bytes);
@@ -96,11 +100,16 @@ inline RecordingDescription DescribeRecording(const Recording& r) {
 // A runtime Config to replay `r` with when the recorded one is unknown (a game's recording):
 // snd_config_init, the file's rate and block size, the fallback capacities the recording shows
 // (DescribeRecording), LOD off (2.5), no real-time workers (one thread renders), the live link
-// off. A preview recording carries its Config in the bug report instead.
+// off, and the recorded output-profile config (livelink::ApplyRecordedOutputConfig: the Output
+// record's four values; a recording made before 1.3: mode OFF, no binaural voices). A preview
+// recording carries its Config in the bug report instead.
 snd_config ReplayConfigFor(const Recording& r);
 
 // Every numeric member of snd_config as "name = value" lines (dotted for the nested ones:
-// "memory.stream_pool_bytes"); pointers are left out. ParseConfigLine sets one member from
+// "memory.stream_pool_bytes"); pointers are left out. The stage-3 and contract 1.3 members
+// (max_voice_effects ... speed_of_sound, output_profile_mode ... output_downmix) are included: a
+// report written by an older tool lacks their lines (the defaults apply), and an older tool refuses a
+// report that has them ("bad config line"). ParseConfigLine sets one member from
 // such a line (false: unknown name or a malformed value; D-185: integers are digits only (or
 // 0x + hex), no sign, and must fit the member's type; floats must be finite; nothing wraps).
 std::string ConfigText(const snd_config& c);

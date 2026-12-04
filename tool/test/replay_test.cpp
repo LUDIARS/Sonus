@@ -11,7 +11,9 @@
 #include <fstream>
 
 #include "live_fixture.hpp"
+#include "runtime_host.hpp"
 #include "snd/internal/commands.hpp"
+#include "snd/tool/output_profile_editor.hpp"
 #include "snd/livelink/runtime.hpp"
 #include "snd/tool/preview/replay_host.hpp"
 #include "snd/tool/profiler.hpp"
@@ -282,7 +284,8 @@ SND_TEST(ToolReplay, BrokenInputIsRefusedWithoutCrashing) {
       refused += !ParseConfigLine(name, "1 2", &t) ? 1u : 0u;
       refused += !ParseConfigLine(name, "nan", &t) ? 1u : 0u;
       SND_CHECK_MSG(std::memcmp(&t, &d0, sizeof t) == 0 || name.find("_ms") != std::string::npos ||
-                        name.find("ratio") != std::string::npos || name.find("hysteresis") != std::string::npos,
+                        name.find("ratio") != std::string::npos || name.find("hysteresis") != std::string::npos ||
+                        name == "doppler_factor" || name == "speed_of_sound",
                     "%s changed by a refused value", name.c_str());
     }
     // Floats take -1 (a finite number); every integer member refuses all four.
@@ -347,4 +350,370 @@ SND_TEST(ToolReplay, HugeBlockNumbersAreBounded) {
   SND_CHECK(!run.blockNumbersKept);
   SND_CHECK(run.finished);
   SND_CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60));
+}
+
+// --- WP-11 (seam S13): the output-profile config of a replay and of a bug report -------------------
+
+namespace {
+
+std::uint32_t F32Bits(float f) {
+  std::uint32_t b = 0;
+  std::memcpy(&b, &f, 4);
+  return b;
+}
+
+// The banks of the live project with one profile that the unknown device matches (a preview engine or a replay
+// host has no compose layer: its device stays unknown) and a long transition: loading the bank switches.
+std::map<std::string, std::string> SlowProfileFiles() {
+  std::map<std::string, std::string> f = livetest::LiveFiles();
+  f["outputProfiles/Room.json"] = "{\"type\": \"outputProfile\", \"guid\": \"" + doctest::G(60) +
+                                  "\", \"name\": \"Room\", \"bank\": \"Main\", \"deviceKinds\": [\"unknown\", \"headphones\"], "
+                                  "\"spatial\": \"pan\", \"stage\": \"compactSpeaker\", \"transitionMs\": 1000}";
+  return f;
+}
+
+// A recording from creation on a runtime host (live hooks, no server: the test drains the record ring), with
+// `cfg`; the device input is headphones. Keeps the output of every recorded block (by block number).
+struct FromCreation {
+  Recording rec;
+  std::vector<ReportBank> banks;
+  std::map<std::uint64_t, std::vector<float>> audio;  // block number -> interleaved output
+  bool ok = false;
+};
+void RecordFromCreation(const snd_config& cfg, FromCreation* out) {
+  ProjectDocument doc;
+  doc.LoadFiles(SlowProfileFiles());
+  doc.SetBinaryFile("audio/dc.wav", doctest::ToneWav(4800, 48000, 1, livetest::kDc));
+  const DocBuild build = BuildDocument(doc);
+  SND_REQUIRE(build.ok);
+  RuntimeHost host;
+  RuntimeHostDesc hd;
+  hd.config = cfg;
+  hd.hooks = HostHooks::Live;
+  hd.output = HostOutput::Manual;
+  std::string err;
+  SND_REQUIRE_MSG(host.Create(hd, &err) == SND_OK, "%s", err.c_str());
+  std::vector<std::uint8_t> bytes;
+  auto drain = [&] {
+    std::uint32_t n = 0;
+    while (host.live()->records().Next(&n)) {
+      std::vector<std::uint8_t> m(n);
+      host.live()->records().Copy(0, m.data(), n);
+      host.live()->records().Pop();
+      std::uint32_t kind = 0;
+      if (n >= 4u) std::memcpy(&kind, m.data(), 4);
+      if (kind != ll::kRecordEndMarker) bytes.insert(bytes.end(), m.begin(), m.end());
+    }
+  };
+  std::vector<float> block(std::size_t{host.BlockFrames()} * host.Channels());
+  auto step = [&] {
+    const std::uint64_t n = host.BlocksRendered();
+    host.Step(block.data());
+    out->audio[n] = block;
+    drain();
+  };
+  host.live()->RequestRecording(true);  // before any command: a recording from creation
+  step();
+  SND_REQUIRE(host.live()->Recording());
+  snd::core::System* sys = host.core_system();
+  SND_REQUIRE(sys->SetOutputDevice(snd::core::profile::DeviceInput{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB,
+                                                                    SND_SPEAKER_LAYOUT_STEREO, 2}) == SND_OK);
+  step();
+  const BankImage* main = build.FindBank("Main");
+  SND_REQUIRE(main != nullptr);
+  host.fs().Put("Main.sndb", main->bytes);
+  const snd_bank_handle bank = sys->LoadBankAsync("Main.sndb");
+  SND_REQUIRE(bank.value != 0u);
+  for (int i = 0; i < 4000 && sys->GetBankState(bank) != SND_BANK_STATE_LOADED; ++i) step();
+  SND_REQUIRE(sys->GetBankState(bank) == SND_BANK_STATE_LOADED);
+  SND_REQUIRE(sys->Play(snd::HashId("Tone"), snd_emitter_handle{0}, nullptr).value != 0u);
+  for (int i = 0; i < 40; ++i) step();
+  host.live()->RequestRecording(false);
+  for (int i = 0; i < 400 && host.live()->Recording(); ++i) step();
+  SND_REQUIRE(!host.live()->Recording());
+  step();
+  out->rec.records = bytes;
+  out->rec.info.sampleRate = host.SampleRate();
+  out->rec.info.blockSize = host.BlockFrames();
+  out->rec.info.projectBuildHash = build.buildHash;
+  out->banks = BanksOf(build);
+  out->ok = true;
+}
+
+// The config a game would run with: the defaults, mode OFF and the other three profile values not at their
+// defaults; the rest as ReplayConfigFor sets it (so that only the profile values can differ).
+snd_config GameConfig() {
+  snd_config c;
+  snd_config_init(&c);
+  c.output_profile_mode = SND_OUTPUT_PROFILE_OFF;
+  c.output_profile_transition_ms = 40.0f;
+  c.max_binaural_voices = 3;
+  c.binaural_quality = SND_BINAURAL_QUALITY_BASIC;
+  c.tuning.lod_down_blocks = 0;
+  c.jobs.realtime_workers = 0;
+  return c;
+}
+
+// The output of the recorded blocks [first, first + count) as one interleaved vector.
+std::vector<float> RecordedAudio(const FromCreation& r, std::uint64_t first, std::uint64_t count) {
+  std::vector<float> a;
+  for (std::uint64_t b = first; b < first + count; ++b) {
+    auto it = r.audio.find(b);
+    if (it == r.audio.end()) return {};
+    a.insert(a.end(), it->second.begin(), it->second.end());
+  }
+  return a;
+}
+
+}  // namespace
+
+SND_TEST(ToolReplay, ReplayConfigCarriesTheRecordedOutputProfileConfig) {
+  FromCreation rec;
+  RecordFromCreation(GameConfig(), &rec);
+  SND_REQUIRE(rec.ok);
+  const RecordingDescription d = DescribeRecording(rec.rec);
+  SND_REQUIRE(d.summary.valid);
+  SND_CHECK_EQ(d.origin, static_cast<std::uint32_t>(ll::RecordOrigin::FromCreation));
+  SND_REQUIRE(d.hasOutput);
+  SND_CHECK_EQ(d.output.configMode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(d.output.maxBinauralVoices, 3u);
+  SND_CHECK_EQ(d.output.binauralQuality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(F32Bits(d.output.transitionMs), F32Bits(40.0f));
+  const std::string text = d.Text();
+  SND_CHECK_MSG(text.find("output profiles: config mode off, binaural voices 3, quality basic, transition 40 ms") !=
+                    std::string::npos,
+                "%s", text.c_str());
+  // ReplayConfigFor: the recorded four values.
+  const snd_config c = ReplayConfigFor(rec.rec);
+  SND_CHECK_EQ(c.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(c.max_binaural_voices, 3u);
+  SND_CHECK_EQ(c.binaural_quality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(F32Bits(c.output_profile_transition_ms), F32Bits(40.0f));
+  // Replayed with it: the recorded run, bit for bit, twice.
+  ReplayOptions o;
+  o.keepOutput = true;
+  ReplayRun a, b;
+  SND_REQUIRE(Replay(rec.rec, rec.banks, o, &a));
+  SND_REQUIRE(Replay(rec.rec, rec.banks, o, &b));
+  SND_REQUIRE_MSG(a.ok, "%s", a.error.c_str());
+  SND_CHECK_EQ(a.info.conditions & ll::kReplayOutputConfig, 0u);
+  // The bank was loaded inside the recording: outside 2.5 (bank changes, the registration commands are left
+  // out), so the replay does not promise the recorded run; nothing else breaks it (no profile-config condition).
+  SND_CHECK((a.info.conditions & ll::kReplayBankChanges) != 0u);
+  SND_CHECK_EQ(a.info.conditions & ~(ll::kReplayBankChanges | ll::kReplaySkipped), 0u);
+  SND_CHECK_EQ(a.digest, b.digest);
+  const std::vector<float> recorded = RecordedAudio(rec, a.info.firstBlock, a.output.size() / (std::size_t{a.channels} * 256u));
+  SND_REQUIRE(!recorded.empty());
+  SND_CHECK(recorded.size() == a.output.size());
+  SND_CHECK_MSG(recorded == a.output, "the replay's output differs from the recorded run's");
+  float peak = 0.0f;
+  for (float x : recorded) peak = std::max(peak, std::fabs(x));
+  SND_CHECK(peak > 0.1f);  // the tone is in the recorded blocks
+  // A plain snd_config_init config: the profile config differs; two replays still agree, the recorded run is not
+  // reproduced, and the reason is said.
+  ReplayOptions plain;
+  plain.haveConfig = true;
+  snd_config_init(&plain.config);
+  plain.config.tuning.lod_down_blocks = 0;
+  plain.config.jobs.realtime_workers = 0;
+  ReplayRun p;
+  SND_REQUIRE(Replay(rec.rec, rec.banks, plain, &p));
+  SND_REQUIRE(p.ok);
+  SND_CHECK_EQ(p.info.conditions & ~(ll::kReplayBankChanges | ll::kReplaySkipped), static_cast<std::uint32_t>(ll::kReplayOutputConfig));
+  SND_CHECK(!p.reproducesRecordedRun);
+  bool said = false;
+  for (const std::string& r : ConditionReasons(p.info.conditions)) said = said || r.find("output-profile config") != std::string::npos;
+  SND_CHECK(said);
+  // A recording made before 1.3 (no Output record): profiles off, no binaural voices.
+  Recording old = rec.rec;
+  {
+    ll::RecordReader reader(old.records.data(), old.records.size());
+    ll::RecordItem item;
+    std::uint64_t at = ~0ull;
+    while (reader.Next(&item)) {
+      if (ll::IsKind(item, ll::kRecordOutput)) at = item.offset;
+    }
+    SND_REQUIRE(at != ~0ull);
+    old.records.erase(old.records.begin() + static_cast<std::ptrdiff_t>(at),
+                      old.records.begin() + static_cast<std::ptrdiff_t>(at + sizeof(ll::RecordOutput)));
+  }
+  const RecordingDescription od = DescribeRecording(old);
+  SND_CHECK(od.summary.valid);
+  SND_CHECK(!od.hasOutput);
+  SND_CHECK(od.Text().find("no Output record") != std::string::npos);
+  const snd_config oc = ReplayConfigFor(old);
+  SND_CHECK_EQ(oc.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(oc.max_binaural_voices, 0u);
+}
+
+// A mid-run recording whose bank row matches the replaying System's (unknown) device: loading the bank switches
+// the profile with a long transition. The recorded run had settled; the replay host waits for the same state
+// before Start, so the replay reproduces the recorded blocks.
+SND_TEST(ToolReplay, MidRunReplaySettlesTheProfileAfterLoadingTheBanks) {
+  ProjectDocument doc;
+  doc.LoadFiles(SlowProfileFiles());
+  doc.SetBinaryFile("audio/dc.wav", doctest::ToneWav(4800, 48000, 1, livetest::kDc));
+  const DocBuild build = BuildDocument(doc);
+  SND_REQUIRE(build.ok);
+  std::string err;
+  PreviewEngineDesc ed;
+  ed.liveLink = true;
+  std::unique_ptr<PreviewEngine> engine = PreviewEngine::Create(ed, &err);
+  SND_REQUIRE_MSG(engine != nullptr && engine->LoadBuild(build, &err), "%s", err.c_str());
+  snd_output_profile_state st{};
+  std::vector<float> out;
+  // Settle: the bank's row matches the unknown device; 1000 ms of transition.
+  bool settled = false;
+  for (int i = 0; i < 4000 && !settled; ++i) {
+    engine->Render(1, nullptr);
+    SND_REQUIRE(engine->OutputState(&st));
+    settled = st.profile == snd::HashId("Room") && (st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }
+  SND_REQUIRE(settled);
+  // Record through the live link as the tool does (Profiler).
+  Connection conn;
+  ConnectionDesc cd;
+  cd.connector = engine->connector();
+  cd.profilerMask = 0;
+  cd.projectBuildHash = build.buildHash;
+  SND_REQUIRE(conn.Open(cd) == SND_OK);
+  Profiler prof;
+  std::map<std::uint64_t, std::vector<float>> audio;
+  auto frame = [&] {
+    const std::uint64_t n = engine->NextBlock();
+    out.clear();
+    engine->Render(1, &out);
+    audio[n] = out;
+    conn.Poll();
+    prof.Poll(conn.client(), livetest::Now());
+  };
+  auto run = [&](auto pred) {
+    for (int i = 0; i < 20000 && !pred(); ++i) {
+      frame();
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return pred();
+  };
+  SND_REQUIRE(run([&] { return conn.state() == LinkState::Online; }));
+  SND_REQUIRE(prof.StartRecording(conn.client()));
+  SND_REQUIRE(run([&] { return prof.recordingState() == RecordingState::Recording; }));
+  for (int i = 0; i < 4; ++i) frame();
+  SND_REQUIRE(engine->Play(snd::HashId("Tone"), nullptr) != 0u);
+  for (int i = 0; i < 30; ++i) frame();
+  SND_REQUIRE(prof.StopRecording(conn.client()));
+  SND_REQUIRE(run([&] { return prof.recordingState() == RecordingState::Ready; }));
+  RecordingInfo info;
+  info.sampleRate = conn.hello().sampleRate;
+  info.blockSize = conn.hello().blockSize;
+  info.projectBuildHash = build.buildHash;
+  Recording rec;
+  SND_REQUIRE(prof.TakeRecording(conn.client(), info, &rec));
+  conn.Close();
+  const RecordingDescription d = DescribeRecording(rec);
+  SND_REQUIRE(d.hasBegin);
+  SND_CHECK_EQ(d.origin, static_cast<std::uint32_t>(ll::RecordOrigin::MidRun));
+  // ReplayConfigFor carries the engine's four values (the defaults of snd_config_init).
+  const snd_config rc = ReplayConfigFor(rec);
+  SND_CHECK_EQ(rc.output_profile_mode, engine->config().output_profile_mode);
+  SND_CHECK_EQ(rc.max_binaural_voices, engine->config().max_binaural_voices);
+  SND_CHECK_EQ(rc.binaural_quality, engine->config().binaural_quality);
+  SND_CHECK_EQ(F32Bits(rc.output_profile_transition_ms), F32Bits(engine->config().output_profile_transition_ms));
+  ReplayOptions o;
+  o.haveConfig = true;
+  o.config = engine->config();
+  o.keepOutput = true;
+  // Not aligned to the recorded block numbers (the recording starts far later than this limit): without the
+  // settling the replay would start inside the 1000 ms transition the bank load starts.
+  o.maxAlignBlocks = 1;
+  ReplayRun a;
+  SND_REQUIRE(Replay(rec, BanksOf(build), o, &a));
+  SND_REQUIRE_MSG(a.ok, "%s", a.error.c_str());
+  SND_CHECK(!a.blockNumbersKept);
+  SND_CHECK(a.reproducesRecordedRun);
+  std::vector<float> recorded;
+  const std::uint64_t blocks = a.output.size() / (std::size_t{a.channels} * 256u);
+  for (std::uint64_t b = a.info.firstBlock; b < a.info.firstBlock + blocks; ++b) {
+    auto it = audio.find(b);
+    SND_REQUIRE(it != audio.end());
+    recorded.insert(recorded.end(), it->second.begin(), it->second.end());
+  }
+  float peak = 0.0f;
+  for (float x : recorded) peak = std::max(peak, std::fabs(x));
+  SND_CHECK(peak > 0.1f);
+  SND_CHECK_MSG(recorded == a.output, "the replay does not reproduce the recorded blocks (%zu samples)", recorded.size());
+}
+
+// The bug-report config: every stage-3 and contract 1.3 member survives ConfigText -> ParseConfigLine and a
+// written and read bug report; malformed and out-of-range values of the new names are refused like the others.
+SND_TEST(ToolReplay, BugReportConfigKeepsTheStage3And13Members) {
+  snd_config c;
+  snd_config_init(&c);
+  c.output_profile_mode = SND_OUTPUT_PROFILE_OFF;
+  c.output_profile_transition_ms = 40.0f;
+  c.max_binaural_voices = 3;
+  c.binaural_quality = SND_BINAURAL_QUALITY_BASIC;
+  c.output_downmix = 0;
+  c.max_voice_effects = 9;
+  c.voice_effect_chain = 3;
+  c.voice_effect_bytes = 4096;
+  c.voice_effect_settings = 17;
+  c.doppler_factor = 0.5f;
+  c.speed_of_sound = 300.25f;
+  const std::string text = ConfigText(c);
+  for (const char* name : {"output_profile_mode", "output_profile_transition_ms", "max_binaural_voices", "binaural_quality",
+                           "output_downmix", "max_voice_effects", "voice_effect_chain", "voice_effect_bytes",
+                           "voice_effect_settings", "doppler_factor", "speed_of_sound"}) {
+    SND_CHECK_MSG(text.find(std::string("\n") + name + " = ") != std::string::npos, "%s not written", name);
+  }
+  snd_config r;
+  snd_config_init(&r);
+  std::size_t at = 0;
+  while (at < text.size()) {
+    const std::size_t nl = text.find('\n', at);
+    const std::string line = text.substr(at, nl - at);
+    at = nl + 1;
+    const std::size_t eq = line.find(" = ");
+    SND_REQUIRE(eq != std::string::npos);
+    SND_CHECK_MSG(ParseConfigLine(line.substr(0, eq), line.substr(eq + 3), &r), "%s", line.c_str());
+  }
+  SND_CHECK_EQ(ConfigText(r), text);
+  SND_CHECK_EQ(r.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(F32Bits(r.output_profile_transition_ms), F32Bits(40.0f));
+  SND_CHECK_EQ(r.max_binaural_voices, 3u);
+  SND_CHECK_EQ(r.binaural_quality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(r.output_downmix, 0u);
+  SND_CHECK_EQ(r.max_voice_effects, 9u);
+  SND_CHECK_EQ(r.voice_effect_chain, 3u);
+  SND_CHECK_EQ(r.voice_effect_bytes, 4096u);
+  SND_CHECK_EQ(r.voice_effect_settings, 17u);
+  SND_CHECK_EQ(F32Bits(r.doppler_factor), F32Bits(0.5f));
+  SND_CHECK_EQ(F32Bits(r.speed_of_sound), F32Bits(300.25f));
+  // Refused like the existing members (D-185): no sign, no wrap, finite floats only.
+  snd_config t = r;
+  SND_CHECK(!ParseConfigLine("max_binaural_voices", "-1", &t));
+  SND_CHECK(!ParseConfigLine("max_binaural_voices", "4294967296", &t));
+  SND_CHECK(!ParseConfigLine("output_profile_mode", "1 2", &t));
+  SND_CHECK(!ParseConfigLine("output_downmix", "x", &t));
+  SND_CHECK(!ParseConfigLine("doppler_factor", "nan", &t));
+  SND_CHECK(!ParseConfigLine("output_profile_transition_ms", "inf", &t));
+  SND_CHECK(!ParseConfigLine("speed_of_sound", "", &t));
+  SND_CHECK(std::memcmp(&t, &r, sizeof t) == 0);
+  // Through a bug report written and read back.
+  FromCreation rec;
+  RecordFromCreation(GameConfig(), &rec);
+  SND_REQUIRE(rec.ok);
+  const BugReport rep = MakeBugReport(rec.rec, rec.banks, &c, "profiles", "notes", false, nullptr);
+  const fs::path dir = fs::temp_directory_path() / ("sonus-profile-report-" + std::to_string(::getpid()));
+  std::string err;
+  SND_REQUIRE_MSG(WriteBugReport(dir.string(), rep, &err), "%s", err.c_str());
+  BugReport back;
+  SND_REQUIRE_MSG(ReadBugReport(dir.string(), &back, &err), "%s", err.c_str());
+  SND_CHECK(back.configKnown);
+  SND_CHECK_EQ(ConfigText(back.config), text);
+  // A report whose config is derived (configKnown false) carries the recorded profile config.
+  const BugReport derived = MakeBugReport(rec.rec, rec.banks, nullptr, "derived", "", false, nullptr);
+  SND_CHECK_EQ(derived.config.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(derived.config.max_binaural_voices, 3u);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }

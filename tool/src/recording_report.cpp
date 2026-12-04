@@ -136,6 +136,9 @@ std::string ConfigText(const snd_config& c) {
   SND_CONFIG_TOP_1_1(SND_EMIT_TOP)
   SND_CONFIG_TOP_1_2(SND_EMIT_TOP)
   EmitField(out, "output_kind", c.output_kind);
+  SND_CONFIG_TOP_S3_VOICE_FX(SND_EMIT_TOP)
+  SND_CONFIG_TOP_S3_SPATIAL(SND_EMIT_TOP)
+  SND_CONFIG_TOP_1_3(SND_EMIT_TOP)
 #define SND_EMIT_MEMORY(cn, cpp, ct, cppt, d) EmitField(out, "memory." #cn, c.memory.cn);
 #define SND_EMIT_COMMANDS(cn, cpp, ct, cppt, d) EmitField(out, "commands." #cn, c.commands.cn);
 #define SND_EMIT_JOBS(cn, cpp, ct, cppt, d) EmitField(out, "jobs." #cn, c.jobs.cn);
@@ -177,6 +180,9 @@ bool ParseConfigLine(const std::string& name, const std::string& value, snd_conf
   SND_CONFIG_TOP_1_1(SND_PARSE_TOP)
   SND_CONFIG_TOP_1_2(SND_PARSE_TOP)
   if (name == "output_kind") return SetField(value, &c->output_kind);
+  SND_CONFIG_TOP_S3_VOICE_FX(SND_PARSE_TOP)
+  SND_CONFIG_TOP_S3_SPATIAL(SND_PARSE_TOP)
+  SND_CONFIG_TOP_1_3(SND_PARSE_TOP)
   SND_CONFIG_MEMORY(SND_PARSE_MEMORY)
   SND_CONFIG_COMMANDS(SND_PARSE_COMMANDS)
   SND_CONFIG_JOBS(SND_PARSE_JOBS)
@@ -237,6 +243,9 @@ RecordingDescription DescribeRecording(const std::uint8_t* data, std::uint64_t b
       d.origin = item.begin.origin;
       d.lostState = item.begin.lostState;
       d.beginBlock = item.begin.block;
+    } else if (kind == ll::kRecordOutput) {
+      d.hasOutput = true;
+      d.output = item.output;
     } else if (kind == ll::kRecordCell) {
       ++d.startCells;
     } else if (kind == ll::kRecordOverride) {
@@ -268,6 +277,30 @@ std::string RecordingDescription::Text() const {
     o << "\n";
   } else {
     o << "start: unknown (protocol 1.0 recording, no Begin record)\n";
+  }
+  if (hasOutput) {
+    // modeWord = cmd::OutputModeReserved(mode, manual kind, flags): variant | mode << 8 | kind << 16 | flags << 24.
+    const std::uint32_t mode = (output.modeWord >> 8) & 0xFFu, kind = (output.modeWord >> 16) & 0xFFu,
+                        flags = output.modeWord >> 24;
+    auto modeName = [](std::uint32_t m) {
+      return m == SND_OUTPUT_PROFILE_AUTO ? "auto" : m == SND_OUTPUT_PROFILE_MANUAL ? "manual" : m == SND_OUTPUT_PROFILE_OFF ? "off" : "?";
+    };
+    const std::uint32_t dk = output.device & 0xFFu, dt = (output.device >> 8) & 0xFFu, dl = (output.device >> 16) & 0xFFu,
+                        dc = output.device >> 24;
+    char t[32];
+    std::snprintf(t, sizeof t, "%.9g", static_cast<double>(output.transitionMs));
+    o << "output profiles: config mode " << modeName(output.configMode) << ", binaural voices " << output.maxBinauralVoices
+      << ", quality " << (output.binauralQuality == SND_BINAURAL_QUALITY_BASIC ? "basic" : output.binauralQuality == SND_BINAURAL_QUALITY_PINNA ? "pinna" : "?")
+      << ", transition " << t << " ms; at the start: device kind " << dk << " transport " << dt << " layout " << dl
+      << " channels " << dc << ", mode " << modeName(mode);
+    if ((flags & cmd::kOutputModeFlagSelect) != 0u) {
+      o << ", manual choice kind " << kind << " profile " << Hex(output.manualProfile).substr(8);
+      if ((flags & cmd::kOutputModeFlagNeutral) != 0u) o << " (neutral)";
+    }
+    std::snprintf(t, sizeof t, "%.17g", output.playerOffsetSeconds);
+    o << ", player offset " << t << " s\n";
+  } else if (hasBegin) {
+    o << "output profiles: no Output record (recorded before contract 1.3: replayed with profiles off)\n";
   }
   o << "arenas: " << summary.arenas << ", commands: " << commands;
   if (fallbacks != 0u) o << ", overflow fallbacks: " << fallbacks;
@@ -307,6 +340,8 @@ snd_config ReplayConfigFor(const Recording& r) {
   c.tuning.lod_down_blocks = 0;  // 2.5: LOD disabled
   c.jobs.realtime_workers = 0;
   c.livelink.enabled = 0;
+  // FINAL F5 / seam S13: the selection depends on four create-time values the commands do not carry.
+  ll::ApplyRecordedOutputConfig(d.hasOutput ? &d.output : nullptr, &c);
   return c;
 }
 
@@ -324,6 +359,9 @@ std::vector<std::string> ConditionReasons(std::uint32_t c) {
   if ((c & ll::kReplayLodInReplay) != 0u) r.push_back("the replay changed its LOD level");
   if ((c & ll::kReplayStallInReplay) != 0u) r.push_back("the replay stalled");
   if ((c & ll::kReplayStartStateFailed) != 0u) r.push_back("a starting cell could not be written in the replay");
+  if ((c & ll::kReplayOutputConfig) != 0u) {
+    r.push_back("the replay's output-profile config (mode, binaural voices, quality, transition) differs from the recorded one");
+  }
   return r;
 }
 

@@ -31,8 +31,10 @@
 #include <string>
 #include <vector>
 
+#include "snd/core/output_profile.hpp"
 #include "snd/id.hpp"
 #include "snd/tool/music_editor.hpp"
+#include "snd/types.h"
 #include "snd/tool/spatial_preview.hpp"
 
 namespace snd::livelink {
@@ -106,6 +108,23 @@ class IPreviewEngine {
   // it (the source module's stream kind: about two IO rounds, rate / 10, plus the codec's pre-roll
   // for the codecs that have one). MusicSettingsOf gives MusicEditor the engine's own values.
   virtual double StreamPrimeMs() const = 0;
+
+  // --- device preview (WP-11; owner) -------------------------------------------------------
+  // The engine has no compose layer: it never detects a device kind, so its state shows the unknown
+  // device until the author picks one here. SetOutputDevice: the engine's core behaves as if `device`
+  // were connected (selection AUTO for it, state flag LIVE_OVERRIDE), with `profile` forced when not 0
+  // (an OPRF id), like a game's OverrideOutput (livelink-protocol.md §9). ReleaseOutputDevice removes it.
+  // OutputState: the core's snd_output_profile_state. Not pure: an engine without them says false.
+  virtual bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
+    (void)device;
+    (void)profile;
+    return false;
+  }
+  virtual bool ReleaseOutputDevice() { return false; }
+  virtual bool OutputState(snd_output_profile_state* out) const {
+    (void)out;
+    return false;
+  }
 };
 
 // The settings MusicEditor computes with (MinimumLookahead, Preview) for this engine: its rate,
@@ -141,7 +160,7 @@ class AuditionRouter {
     game_ = game;
     preview_ = preview;
   }
-  void SetTarget(AuditionTarget t) { target_ = t; }
+  void SetTarget(AuditionTarget t);
   AuditionTarget target() const { return target_; }
   // The destination can take requests now (connected game / an engine).
   bool Ready(std::string* why = nullptr) const;
@@ -162,6 +181,32 @@ class AuditionRouter {
   // Stops every audition this router started on its destination.
   AuditionResult StopAll();
 
+  // Device preview ("pretend the device is X", WP-11): the game (live link 1.2 OverrideOutput; a 1.1 game
+  // cannot: ok = false, "device preview needs a live link 1.2 game", nothing sent) or the preview engine
+  // (IPreviewEngine::SetOutputDevice). `profile` != 0 forces that OPRF profile. After each command the game is
+  // asked for its state (QueryOutput); OutputState gives the latest answer. Release sends enable = 0 / clears
+  // the engine's override. SetTarget releases an active device preview on the old destination first; call
+  // ReleaseForDisconnect before closing the connection in order (the protocol keeps a device override after a
+  // disconnect unless the session asked for the revert).
+  AuditionResult SetOutputDevice(const core::profile::DeviceInput& device, Id profile);
+  AuditionResult ReleaseOutputDevice();
+  // Asks the destination for its output-profile state now (game: QueryOutput; the engine answers at once).
+  AuditionResult QueryOutputState();
+  // Whether the destination can take a device preview (false + why: no 1.2 game, an engine without it).
+  bool DevicePreviewAvailable(std::string* why = nullptr) const;
+  // UI thread, once per frame: asks a newly connected 1.2 game for its state (once per session) and, after a
+  // device-preview command, keeps asking (one query in flight, at most one per Tick, at most kMaxRefreshes) until
+  // the answer shows the command applied and no transition: the game answers QueryOutput at once on its live
+  // link thread, before the audio thread applied a command sent just before it.
+  void Tick();
+  static constexpr std::uint32_t kMaxRefreshes = 2000;
+  // The latest output-profile state of the destination (game: the last OutputState received, false before
+  // the first; engine: its core now).
+  bool OutputState(snd_output_profile_state* out) const;
+  bool devicePreviewActive() const { return outputActive_; }
+  // Orderly disconnect: releases the game's device preview and waits up to `waitMs` for its Ack.
+  AuditionResult ReleaseForDisconnect(std::uint32_t waitMs = 250);
+
   std::uint64_t moving() const { return moving_; }  // the 3D audition being moved (Preview)
   const std::vector<std::uint64_t>& playing() const { return playing_; }  // Preview handles
 
@@ -173,6 +218,16 @@ class AuditionRouter {
   std::uint64_t moving_ = 0;
   std::vector<std::uint64_t> playing_;
   std::vector<std::pair<Id, std::uint64_t>> musicPlaybacks_;  // music event -> playback (Preview)
+  bool outputActive_ = false;             // a device preview is set on outputTarget_
+  AuditionTarget outputTarget_ = AuditionTarget::Preview;
+  std::uint32_t queriedSessions_ = 0;     // Connection::sessions() / opens() of the last state query
+  std::uint32_t queriedOpens_ = 0;
+  std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game)
+  std::uint32_t refreshLeft_ = 0;         // queries left until the state shows the last device command
+  bool expectActive_ = false;             // ... with the override on (and expectKind_) or off
+  std::uint32_t expectKind_ = 0;
+  Id expectProfile_ = 0;                  // a forced profile (0: any)
+  void Refresh(bool active, std::uint32_t kind, Id profile);
 };
 
 }  // namespace snd::tool

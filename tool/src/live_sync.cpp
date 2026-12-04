@@ -47,9 +47,6 @@ LiveSupport LiveSupportOf(std::uint32_t fourcc, std::uint32_t column, std::uint6
       s.supported = false;
       s.reason = "curve target: the runtime does not apply this target yet (stage 3, D-179)";
     }
-  } else if (fourcc == ch::SNPV && column == co::SNPV_targetKind && haveBits && bits != 0u) {
-    s.supported = false;
-    s.reason = "snapshot value: the runtime applies bus volumes only (effect parameters and send levels later)";
   }
   return s;
 }
@@ -1274,6 +1271,8 @@ std::vector<LiveFeature> LiveSync::features() const {
       LiveFeature{"item revert (RevertValue)", v11, why},
       LiveFeature{"read-back (ReadCell)", v11, why},
       LiveFeature{"stop all auditions", v11, why},
+      LiveFeature{"device preview (OverrideOutput)", peerMinor_ >= 2u,
+                  peerMinor_ >= 2u ? std::string() : "device preview needs a live link 1.2 game"},
   };
 }
 
