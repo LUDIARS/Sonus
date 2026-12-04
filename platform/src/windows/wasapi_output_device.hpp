@@ -34,12 +34,27 @@
 // device thread re-opens every reopenIntervalMs (and at once when a device
 // is added) and posts CHANGED when it succeeds. An empty buffer at a wake-up
 // (padding 0 while running) is counted as an xrun.
+//
+// Endpoint info (WP-03, D-226): after every successful open / re-open the
+// device thread reads the endpoint's raw facts (ReadEndpointRaw, with the
+// KSJACK topology) and publishes MapWindowsEndpoint of them before the CHANGED
+// that announces the (re-)open. A property the info is built from can change
+// without a format change ("Configure speakers", a re-tasked jack): the
+// notification client then only signals; the device thread re-reads the
+// property store in MaybeRefreshEndpoint - right after a buffer refill, or at
+// once with no stream running, at most once per 250 ms, the time kept in
+// Stats().infoRefreshMaxNs - and posts CHANGED when the published info changed.
 #ifndef SND_PLATFORM_SRC_WINDOWS_WASAPI_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_SRC_WINDOWS_WASAPI_OUTPUT_DEVICE_HPP
+
+// Windows only (whole file): the header is never compiled elsewhere, and a header check on
+// another OS sees an empty file.
+#if defined(_WIN32)
 
 #include <atomic>
 #include <cstdint>
 
+#include "common/device_kind.hpp"
 #include "common/owned_string.hpp"
 #include "common/sample_format.hpp"
 #include "common/stream_policy.hpp"
@@ -90,6 +105,7 @@ class WasapiOutputDevice final : public PlatformOutputDevice {
   void Reopen() noexcept;
   void CheckDeviceState() noexcept;
   bool ResolveDeviceId() noexcept;  // device_index -> id (fixed device)
+  void MaybeRefreshEndpoint() noexcept;  // rate-limited property re-read (WP-03)
 
   IAllocator& allocator_;
   OwnedString optionName_;
@@ -123,6 +139,9 @@ class WasapiOutputDevice final : public PlatformOutputDevice {
   bool wantRunning_ = false;     // owner asked Start (survives re-opens)
   bool lost_ = false;
   std::uint64_t nextReopenNs_ = 0;
+  WindowsEndpointRaw endpointRaw_{};  // facts of the open endpoint (topology fields from the last open)
+  bool propertyPending_ = false;      // a property change waits for MaybeRefreshEndpoint
+  std::uint64_t lastRefreshNs_ = 0;   // MonotonicNanoseconds of the last property re-read
   HANDLE audioEvent_ = nullptr;  // SetEventHandle (auto-reset)
   HANDLE notifyEvent_ = nullptr; // NotificationClient (auto-reset)
   HANDLE commandEvent_ = nullptr;
@@ -143,5 +162,7 @@ class WasapiOutputDevice final : public PlatformOutputDevice {
 };
 
 }  // namespace snd::platform::detail::wasapi
+
+#endif  // defined(_WIN32)
 
 #endif  // SND_PLATFORM_SRC_WINDOWS_WASAPI_OUTPUT_DEVICE_HPP

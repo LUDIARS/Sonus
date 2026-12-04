@@ -1451,9 +1451,17 @@ SND_TEST(IndepOutputDevice, ReportersQueryAndOwnerRaceWithoutTearing) {
   std::atomic<bool> stopQuery{false};
   std::atomic<std::uint32_t> queries{0};
   std::atomic<std::uint32_t> tornQueries{0};
+  // Every thread provably does a stated minimum of work, whatever the scheduler does (the test once ended
+  // before the query thread had run at all: queries 0): the reporters start only after the query thread has
+  // made its first query, the owner updates at least once after releasing them, and before the end the query
+  // thread has made at least kMinQueries queries. Each wait is bounded and fails by name.
+  constexpr std::uint32_t kMinQueries = 64;
+  constexpr std::uint32_t kWaitSteps = 400000;  // x 50 us: a bound for a named failure, not a pacing
+  std::atomic<bool> go{false};
   std::vector<std::thread> reporters;
   for (std::uint32_t t = 0; t < kThreads; ++t) {
     reporters.emplace_back([&, t] {
+      while (!go.load()) std::this_thread::yield();
       for (std::uint32_t i = 0; i < kReports; ++i) {
         const snd_output_device_report rep = ThreadReport(t, i);
         if (snd_report_output_device(r.sys, &rep) != SND_OK) reportErrors.fetch_add(1);
@@ -1474,13 +1482,26 @@ SND_TEST(IndepOutputDevice, ReportersQueryAndOwnerRaceWithoutTearing) {
       queries.fetch_add(1);
     }
   });
+  bool querierStarted = false;
+  for (std::uint32_t i = 0; i < kWaitSteps && !querierStarted; ++i) {
+    querierStarted = queries.load() >= 1u;
+    if (!querierStarted) std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  SND_CHECK_MSG(querierStarted, "the query thread made no query before the reporters were to start");
+  go.store(true);
   std::uint64_t updates = 0;
-  while (running.load() != 0u) {
+  do {
     snd_update(r.sys);  // returns while reporters spin: the owner never waits for them
     ++updates;
-  }
+  } while (running.load() != 0u);
   for (std::thread& th : reporters) th.join();
   snd_update(r.sys);
+  bool enoughQueries = false;
+  for (std::uint32_t i = 0; i < kWaitSteps && !enoughQueries; ++i) {
+    enoughQueries = queries.load() >= kMinQueries;
+    if (!enoughQueries) std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  SND_CHECK_MSG(enoughQueries, "the query thread made %u queries, at least %u expected", queries.load(), kMinQueries);
   stopQuery.store(true);
   querier.join();
   SND_CHECK_EQ(reportErrors.load(), 0u);
@@ -1489,7 +1510,7 @@ SND_TEST(IndepOutputDevice, ReportersQueryAndOwnerRaceWithoutTearing) {
   SND_CHECK_EQ(rec.countJumps, 0u);
   SND_CHECK(rec.calls >= 1u);
   SND_CHECK(updates >= 1u);
-  SND_CHECK(queries.load() >= 1u);
+  SND_CHECK(queries.load() >= kMinQueries);
   // The final state is the last report of one of the threads.
   const snd_output_device_info fin = Query(r.sys);
   SND_CHECK(ConsistentWithItsName(fin));

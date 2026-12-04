@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "common/device_kind.hpp"
 #include "snd/platform/platform_output_device.hpp"
 
 namespace snd::platform::detail::coreaudio {
@@ -34,6 +35,9 @@ struct IosSessionInfo {
   std::uint32_t outputChannels = 0;  // outputNumberOfChannels
   std::uint32_t ioBufferFrames = 0;  // IOBufferDuration x sampleRate
   double outputLatency = 0.0;        // outputLatency (s)
+  // currentRoute.outputs for the device-info table (WP-03, MapIosRoute): the real output count,
+  // the first four ports (type as WP-02's integer, channel labels), port 0's name.
+  IosRouteRaw route;
 };
 
 class IosAudioSession {

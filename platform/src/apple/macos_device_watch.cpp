@@ -1,5 +1,7 @@
 #include "apple/macos_device_watch.hpp"
 
+#include <CoreAudio/CoreAudio.h>  // AudioObject* (the headers above are __APPLE__-only)
+
 #include "apple/macos_devices.hpp"
 
 namespace snd::platform::detail::coreaudio {
@@ -13,6 +15,10 @@ constexpr AudioObjectPropertyAddress kDeviceProps[] = {
     {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kElementMain},
     {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kElementMain},
     {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kElementMain},
+    // Device info (WP-03): a kind / layout change without a format change (headphones plugged into
+    // a built-in jack, Audio MIDI Setup speaker configuration).
+    {kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, kElementMain},
+    {kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, kElementMain},
 };
 }  // namespace
 
@@ -27,6 +33,8 @@ OSStatus MacDeviceWatch::Listener(AudioObjectID, UInt32 count, const AudioObject
       case kAudioDevicePropertyDeviceIsAlive: bits |= kMacDeviceDied; break;
       case kAudioDevicePropertyNominalSampleRate:
       case kAudioDevicePropertyBufferFrameSize: bits |= kMacDeviceFormat; break;
+      case kAudioDevicePropertyDataSource:
+      case kAudioDevicePropertyPreferredChannelLayout: bits |= kMacDeviceEndpoint; break;
       default: break;
     }
   }

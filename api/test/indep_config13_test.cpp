@@ -15,9 +15,10 @@
 //     sends it) and of the 1.2-host layout: every member at the same offset in the new struct; NormalizeConfig
 //     gives OFF / 0 / 0; snd_create accepts both (stereo and 6-channel render) and the system runs.
 //  C5 ValidateConfig boundaries of the five 1.3 fields (§1.2), also through snd_create.
-//  C6 the five remaining new functions (profiles, binaural) are stubs until WP-08: SND_ERR_NOT_IMPLEMENTED,
-//     the C++ wrappers Result::NotImplemented,
-//     and they write nothing (F16). WP-05 / WP-08 replace this case when they implement the functions.
+//  C6 the five profile / binaural functions (WP-01 stubs, real since WP-08) on a system created from every
+//     accepted size: real results through C and C++, the bytes the getters write (F14), the state and the
+//     binaural capacity at create (OFF / 0 for a short layout, F13), argument errors, and the setters still
+//     working on a short layout (binaural then falls back: capacity 0). See ProfileFunctionsOnEveryAcceptedLayout.
 //
 // The frozen layout (C4) is a hand copy of contract/public/include/snd/config.h at commit 979a121 (the base of
 // the 1.3 change), with pointers to Sonus types written as `const void*` (same size and alignment). It is
@@ -27,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <random>
 #include <vector>
@@ -543,12 +545,169 @@ SND_TEST(IndepConfig13, ValidateBoundaries) {
   }
 }
 
-// C6: the five remaining 1.3 functions (profiles, binaural) are stubs until WP-08 (F16): NOT_IMPLEMENTED,
-// nothing written.
-SND_TEST(IndepConfig13, StubsReturnNotImplemented) {
-  apitest::Rig rig;
-  SND_REQUIRE(rig.sys != nullptr);
-  snd_system* sys = rig.sys;
-  // The system still works after the calls.
-  SND_CHECK_EQ(snd_update(sys), SND_OK);
+// C6: the five profile / binaural functions on a system created from every accepted snd_config size (they were
+// WP-01 stubs; WP-08 made them real, so this case replaces the stub check). From FINAL §1.2, §1.3, §1.6, F13,
+// F14 and the types.h comments. What api_indep_output_profile_test ShorterLayoutsAreOffAndReportsChangeNoSample
+// already covers for the short layouts is not repeated here (mode OFF / source NONE / PAN / stage OFF at every
+// tick while devices are reported, sound unchanged by the reports, binaural capacity 0 / path NONE / requested
+// 0). This case checks the rest:
+//  - the functions are real for every layout (no NOT_IMPLEMENTED), C and C++ wrappers (D-06) alike;
+//  - the getters write exactly 96 / 40 bytes and keep the caller's struct_size (F14); the C++ wrapper returns
+//    the same state;
+//  - the state at create: mode OFF for a short layout, AUTO for the 1.3 one; nothing switched yet
+//    (change_count 0, not TRANSITIONING); render_channels = the render; binaural capacity = 0 for a short layout,
+//    min(16, max_real_voices + fade_reserve_voices) for the 1.3 one; quality PINNA in both (§1.2: "keep the
+//    defaults");
+//  - argument errors are INVALID_ARGUMENT through C and C++ and change nothing;
+//  - the setters work on a short layout too (only the config's defaults are OFF / 0 / 0): AUTO + a headphones
+//    report requests binaural, which a short layout cannot give (capacity 0: path NONE, F9 / types.h) so it
+//    falls back to pan with BINAURAL_FALLBACK, where the 1.3 layout renders binaural; the latency offset is
+//    returned exactly; a manual kind applies; OFF goes back to neutral.
+SND_TEST(IndepConfig13, ProfileFunctionsOnEveryAcceptedLayout) {
+  struct Size {
+    const char* name;
+    std::size_t size;
+    bool shortLayout;
+  };
+  const Size sizes[] = {{"1.0", kConfigSize10, true},          {"1.1", kConfigSize11, true},
+                        {"first 1.2", kConfigSize12, true},     {"1.2-host", kConfigSize12Host, true},
+                        {"pre-1.3", kConfigSizePre13, true},    {"1.3", sizeof(snd_config), false}};
+  constexpr std::uint32_t kStateBytes = 96u;
+  constexpr std::uint32_t kBinauralBytes = 40u;
+  for (const Size& z : sizes) {
+    snd_config cfg = SmallConfig();
+    cfg.struct_size = static_cast<std::uint32_t>(z.size);
+    snd::mock::NullDeviceConfig dc;
+    dc.channels = cfg.output_channels;
+    dc.honorRequest = false;
+    indep::Rig rig(cfg, dc, false);
+    SND_CHECK_MSG(rig.created == SND_OK, "%s: snd_create %d", z.name, rig.created);
+    SND_REQUIRE_EQ(rig.created, SND_OK);
+    snd_system* sys = rig.sys;
+    // indep::Rig::Step pumps last; the queries below are made only once the audio thread has refilled its ring
+    // (idle), so the state and the binaural info both describe the same, latest block.
+    const auto quiet = [&rig] {
+      if (!rig.WaitRefill()) ++rig.refillTimeouts;
+    };
+    rig.Step(4);
+    quiet();
+    // State query: exactly 96 bytes written into a larger buffer, struct_size kept (F14).
+    struct alignas(8) StateBuf {
+      snd_output_profile_state s;
+      unsigned char guard[24];
+    } sb;
+    std::memset(&sb, 0xA5, sizeof(sb));
+    sb.s.struct_size = static_cast<std::uint32_t>(sizeof(sb));
+    SND_CHECK_MSG(snd_get_output_profile_state(sys, &sb.s) == SND_OK, "%s: state query", z.name);
+    SND_CHECK_MSG(sb.s.struct_size == sizeof(sb), "%s: struct_size %u not kept", z.name, sb.s.struct_size);
+    for (const unsigned char g : sb.guard) SND_CHECK_MSG(g == 0xA5u, "%s: state query wrote past 96 bytes", z.name);
+    snd_output_profile_state s = sb.s;
+    s.struct_size = kStateBytes;
+    snd::OutputProfileState cs = snd::MakeOutputProfileState();
+    SND_CHECK_MSG(snd::GetOutputProfileState(sys, &cs) == snd::Result::Ok, "%s: C++ state query", z.name);
+    SND_CHECK_MSG(std::memcmp(&cs, &s, kStateBytes) == 0, "%s: C++ and C state differ", z.name);
+    SND_CHECK_MSG(s.mode == (z.shortLayout ? SND_OUTPUT_PROFILE_OFF : SND_OUTPUT_PROFILE_AUTO), "%s: mode %u at create",
+                  z.name, s.mode);
+    SND_CHECK_MSG(s.change_count == 0u, "%s: change_count %u at create", z.name, s.change_count);
+    SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u, "%s: TRANSITIONING at create", z.name);
+    SND_CHECK_MSG(s.render_channels == cfg.output_channels, "%s: render_channels %u", z.name, s.render_channels);
+    SND_CHECK_MSG(s.spatial_effective == SND_SPATIAL_MODE_PAN, "%s: spatial %u at create", z.name, s.spatial_effective);
+    // Binaural info: exactly 40 bytes written, struct_size kept.
+    struct alignas(8) BinBuf {
+      snd_binaural_info b;
+      unsigned char guard[24];
+    } bb;
+    std::memset(&bb, 0x5A, sizeof(bb));
+    bb.b.struct_size = static_cast<std::uint32_t>(sizeof(bb));
+    SND_CHECK_MSG(snd_get_binaural_info(sys, &bb.b) == SND_OK, "%s: binaural query", z.name);
+    SND_CHECK_MSG(bb.b.struct_size == sizeof(bb), "%s: struct_size %u not kept", z.name, bb.b.struct_size);
+    for (const unsigned char g : bb.guard) SND_CHECK_MSG(g == 0x5Au, "%s: binaural query wrote past 40 bytes", z.name);
+    snd_binaural_info b = bb.b;
+    b.struct_size = kBinauralBytes;
+    snd::BinauralInfo cb = snd::MakeBinauralInfo();
+    SND_CHECK_MSG(snd::GetBinauralInfo(sys, &cb) == snd::Result::Ok, "%s: C++ binaural query", z.name);
+    SND_CHECK_MSG(cb.capacity == b.capacity && cb.path == b.path && cb.quality == b.quality &&
+                      cb.render_channels == b.render_channels,
+                  "%s: C++ and C binaural info differ", z.name);
+    const std::uint32_t pool = cfg.max_real_voices + cfg.fade_reserve_voices;
+    const std::uint32_t capacity = z.shortLayout ? 0u : (pool < 16u ? pool : 16u);
+    SND_CHECK_MSG(b.capacity == capacity, "%s: capacity %u, expected %u", z.name, b.capacity, capacity);
+    SND_CHECK_MSG(b.quality == SND_BINAURAL_QUALITY_PINNA, "%s: quality %u", z.name, b.quality);
+    SND_CHECK_MSG(b.render_channels == cfg.output_channels, "%s: binaural render_channels %u", z.name,
+                  b.render_channels);
+    const std::uint32_t path = capacity == 0u ? SND_BINAURAL_PATH_NONE : SND_BINAURAL_PATH_VOICE;  // stereo render
+    SND_CHECK_MSG(b.path == path, "%s: path %u, expected %u", z.name, b.path, path);
+    // Argument errors: INVALID_ARGUMENT through C and C++, nothing changes.
+    SND_CHECK_EQ(snd_set_output_profile_mode(sys, 3u), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(snd_select_output_profile(sys, SND_DEVICE_KIND_VIRTUAL + 1u, 0u), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(snd_set_output_latency_offset(sys, 1.5), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(snd_set_output_latency_offset(sys, std::numeric_limits<double>::quiet_NaN()),
+                 SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK(snd::SetOutputLatencyOffset(sys, -1.5) == snd::Result::InvalidArgument);
+    SND_CHECK(snd::GetOutputProfileState(sys, nullptr) == snd::Result::InvalidArgument);
+    SND_CHECK(snd::GetBinauralInfo(sys, nullptr) == snd::Result::InvalidArgument);
+    rig.Step(4);
+    quiet();
+    snd::OutputProfileState after = snd::MakeOutputProfileState();
+    SND_REQUIRE(snd::GetOutputProfileState(sys, &after) == snd::Result::Ok);
+    SND_CHECK_MSG(after.mode == s.mode && after.change_count == 0u && after.latency_offset_seconds == 0.0,
+                  "%s: an argument error changed the state", z.name);
+    // The setters on this layout: AUTO + headphones requests binaural.
+    const auto stepUntil = [&](const std::function<bool(const snd_output_profile_state&)>& done, const char* what) {
+      for (std::uint32_t i = 0; i < 400u; ++i) {
+        snd::OutputProfileState q = snd::MakeOutputProfileState();
+        if (snd::GetOutputProfileState(sys, &q) == snd::Result::Ok && done(q)) return true;
+        rig.Step(1);
+        quiet();
+      }
+      SND_CHECK_MSG(false, "%s: %s not observed within 400 periods", z.name, what);
+      return false;
+    };
+    snd_output_device_report rep;
+    snd_output_device_report_init(&rep);
+    rep.kind = SND_DEVICE_KIND_HEADPHONES;
+    rep.speaker_mask = 0x3u;
+    SND_CHECK_EQ(snd_report_output_device(sys, &rep), SND_OK);
+    SND_CHECK(snd::SetOutputProfileMode(sys, snd::OutputProfileMode::Auto) == snd::Result::Ok);
+    stepUntil([](const snd_output_profile_state& q) {
+      return q.mode == SND_OUTPUT_PROFILE_AUTO && q.device_kind == SND_DEVICE_KIND_HEADPHONES;
+    }, "AUTO on headphones");
+    snd::OutputProfileState hp = snd::MakeOutputProfileState();
+    SND_REQUIRE(snd::GetOutputProfileState(sys, &hp) == snd::Result::Ok);
+    SND_CHECK_MSG(hp.source == SND_OUTPUT_PROFILE_SOURCE_BUILTIN, "%s: source %u", z.name, hp.source);
+    SND_CHECK_MSG(hp.spatial_requested == SND_SPATIAL_MODE_BINAURAL, "%s: requested %u", z.name, hp.spatial_requested);
+    if (capacity == 0u) {
+      SND_CHECK_MSG(hp.spatial_effective == SND_SPATIAL_MODE_PAN, "%s: effective %u", z.name, hp.spatial_effective);
+      SND_CHECK_MSG((hp.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK) != 0u, "%s: no BINAURAL_FALLBACK", z.name);
+    } else {
+      SND_CHECK_MSG(hp.spatial_effective == SND_SPATIAL_MODE_BINAURAL, "%s: effective %u", z.name,
+                    hp.spatial_effective);
+      SND_CHECK_MSG((hp.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK) == 0u, "%s: BINAURAL_FALLBACK", z.name);
+    }
+    snd::BinauralInfo hb = snd::MakeBinauralInfo();
+    SND_REQUIRE(snd::GetBinauralInfo(sys, &hb) == snd::Result::Ok);
+    SND_CHECK_MSG(hb.requested == (capacity != 0u ? 1u : 0u), "%s: binaural requested %u", z.name, hb.requested);
+    SND_CHECK_MSG(hb.capacity == capacity, "%s: capacity changed to %u", z.name, hb.capacity);
+    // The player offset comes back exactly (built-in profiles add 0).
+    SND_CHECK(snd::SetOutputLatencyOffset(sys, 0.25) == snd::Result::Ok);
+    stepUntil([](const snd_output_profile_state& q) { return q.latency_offset_seconds == 0.25; }, "offset 0.25");
+    // A manual kind.
+    SND_CHECK(snd::SelectOutputProfile(sys, snd::DeviceKind::BuiltinSpeaker) == snd::Result::Ok);
+    stepUntil([](const snd_output_profile_state& q) {
+      return q.mode == SND_OUTPUT_PROFILE_MANUAL && q.device_kind == SND_DEVICE_KIND_BUILTIN_SPEAKER;
+    }, "manual built-in speaker");
+    snd::OutputProfileState sp = snd::MakeOutputProfileState();
+    SND_REQUIRE(snd::GetOutputProfileState(sys, &sp) == snd::Result::Ok);
+    SND_CHECK_MSG(sp.stage == SND_OUTPUT_STAGE_COMPACT_SPEAKER && sp.spatial_effective == SND_SPATIAL_MODE_PAN,
+                  "%s: manual speaker stage %u spatial %u", z.name, sp.stage, sp.spatial_effective);
+    // OFF: neutral again.
+    SND_CHECK_EQ(snd_set_output_profile_mode(sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
+    stepUntil([](const snd_output_profile_state& q) {
+      return q.mode == SND_OUTPUT_PROFILE_OFF && q.source == SND_OUTPUT_PROFILE_SOURCE_NONE &&
+             q.stage == SND_OUTPUT_STAGE_OFF && q.spatial_effective == SND_SPATIAL_MODE_PAN;
+    }, "OFF");
+    SND_CHECK_EQ(rig.refillTimeouts, 0u);
+    // The system still works after the calls.
+    SND_CHECK_EQ(snd_update(sys), SND_OK);
+  }
 }
