@@ -612,6 +612,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 7874057 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 419` |
 | 7874057 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 7874057 | Praesidium | 統括 | passed。指摘 0、単位 162。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
+| 3c6ee76（10 の反証の指摘の直し a3d8ea9 が入った時点。10 はまだ「完了」ではない。直しの子セッションの報告はまだ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 347` |
+| 3c6ee76 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 419` |
+| 3c6ee76 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 3c6ee76 | Praesidium | 統括 | passed。指摘 0、単位 163（a3d8ea9 で 1 本増えた）。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
