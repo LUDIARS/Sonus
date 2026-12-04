@@ -115,6 +115,8 @@ class IPreviewEngine {
   // were connected (selection AUTO for it, state flag LIVE_OVERRIDE), with `profile` forced when not 0
   // (an OPRF id), like a game's OverrideOutput (livelink-protocol.md §9). ReleaseOutputDevice removes it.
   // OutputState: the core's snd_output_profile_state. Not pure: an engine without them says false.
+  // Whether this engine implements the three functions below (AuditionRouter::DevicePreviewAvailable).
+  virtual bool SupportsOutputDevice() const { return false; }
   virtual bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
     (void)device;
     (void)profile;

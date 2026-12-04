@@ -89,6 +89,7 @@ class PreviewEngine final : public IPreviewEngine {
   void Pump() override;
   PreviewStatus Status() const override;
   double StreamPrimeMs() const override;
+  bool SupportsOutputDevice() const override { return true; }
   bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) override;
   bool ReleaseOutputDevice() override;
   bool OutputState(snd_output_profile_state* out) const override;
