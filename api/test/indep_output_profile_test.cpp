@@ -1031,8 +1031,8 @@ SND_TEST(IndepOutputProfile, ManualProfileIdNotLoadedFallsBackToTheAutomaticChoi
   r.Tick();
   r.SettleProfile();
   {
-    // profile != 0, not loaded -> the automatic choice (the device's) + MANUAL_NOT_FOUND. (With a kind as well
-    // the header does not say whether "the automatic choice" is the device's or the kind's: not tested.)
+    // profile != 0, not loaded, kind UNKNOWN -> what automatic selection chooses for the device + MANUAL_NOT_FOUND
+    // (sonus.h after A-1). With a kind as well: ManualKindWithAnIdNotLoadedUsesThatKind.
     SND_REQUIRE_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0xDEADBEEFu), SND_OK);
     r.Tick();
     r.SettleProfile();
@@ -1850,6 +1850,55 @@ SND_TEST(IndepOutputProfile, ManualKindWithAnIdNotLoadedUsesThatKind) {
     CheckBuiltin(s, BuiltinOf(k.kind, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), what);
     SND_CHECK_EQ(r.refillTimeouts, 0u);
   }
+}
+
+// snd_binaural_info during a seat hand-over (D-237: the nearest N voices get the per-voice kernels, a hand-over
+// cross-fades over 20 ms; types.h: voices_binaural = real voices with binaural weight > 0, may exceed voice_limit
+// while voices cross-fade, never above capacity + max(1, capacity / 2); voices_full = weight 1; voice_limit =
+// the effective limit). Capacity 1, binaural on: a far voice holds the seat, then a voice at a third of its
+// distance starts. Read block by block (the audio thread idle between ticks): every read satisfies
+// voices_full <= voices_binaural <= 2 and voice_limit == 1; one far voice alone gives 1 / 1; during the
+// hand-over a block shows 2 voices with a binaural weight and only 1 at full weight; afterwards 1 / 1 again.
+SND_TEST(IndepOutputProfile, BinauralFiguresDuringASeatHandOver) {
+  snd_config c = ProfileConfig();
+  c.max_binaural_voices = 1u;
+  ProfRig r(c);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
+  r.Tick();
+  r.SettleProfile();
+  SND_REQUIRE_EQ(r.Binaural().capacity, 1u);
+  SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 3.0f, 3.0f).value != 0u);
+  bool single = false;
+  for (std::uint32_t t = 0; t < 40u && !single; ++t) {
+    r.Tick();
+    const snd_binaural_info b = r.Binaural();
+    single = b.voices_binaural == 1u && b.voices_full == 1u;
+  }
+  SND_CHECK_MSG(single, "the far voice alone never reached 1 binaural / 1 full");
+  // The nearer voice (a second emitter).
+  const snd_emitter_handle farEmitter = r.emitter;
+  SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value != 0u);
+  SND_CHECK(r.emitter.value != farEmitter.value);
+  bool handOver = false;
+  bool backToOne = false;
+  std::uint32_t bad = 0;
+  for (std::uint32_t t = 0; t < 120u; ++t) {
+    r.Tick();
+    const snd_binaural_info b = r.Binaural();
+    if (!(b.voices_full <= b.voices_binaural && b.voices_binaural <= 2u && b.voice_limit == 1u)) {
+      if (bad++ == 0u) {
+        SND_CHECK_MSG(false, "tick %u: binaural %u full %u limit %u", t, b.voices_binaural, b.voices_full,
+                      b.voice_limit);
+      }
+    }
+    if (b.voices_binaural == 2u && b.voices_full == 1u) handOver = true;
+    if (handOver && b.voices_binaural == 1u && b.voices_full == 1u) backToOne = true;
+  }
+  SND_CHECK_EQ(bad, 0u);
+  SND_CHECK_MSG(handOver, "no block with 2 binaural voices and 1 at full weight (the hand-over)");
+  SND_CHECK_MSG(backToOne, "the hand-over did not end at 1 binaural / 1 full");
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
 }
 
 // The three setters themselves return SND_ERR_COMMAND_BUFFER_FULL when the arena and its reserve are full

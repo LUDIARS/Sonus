@@ -500,11 +500,14 @@ SND_TEST(IndepDownmix, ChannelCountChangeAtRunTimeSwitchesTheRule) {
       // Step (not wall-clock) until 8 blocks of the new format have been verified, at most 400 periods: a slow
       // machine needs more steps around the format change, never a different rule.
       const float tol2 = downmix != 0u ? 2e-6f : 0.0f;
+      // Stops early when a heard frame follows no rule: the checks below then fail with their lines instead of
+      // searching ever longer captures.
       std::uint32_t steps = 0;
-      while (steps < 400u && CheckSegments(r.device.Captured(), phase1Frames, 6, 2, downmix != 0u, tol2).verified <
-                                 8u * kBlock) {
+      Segments probe = CheckSegments(r.device.Captured(), phase1Frames, 6, 2, downmix != 0u, tol2);
+      while (steps < 400u && probe.verified < 8u * kBlock && probe.unmatched == 0u) {
         r.Tick(4);
         steps += 4u;
+        probe = CheckSegments(r.device.Captured(), phase1Frames, 6, 2, downmix != 0u, tol2);
       }
       SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 2-channel format not heard within 400 periods", downmix);
       const std::uint64_t phase2Frames = r.device.CapturedFrames();
@@ -513,11 +516,11 @@ SND_TEST(IndepDownmix, ChannelCountChangeAtRunTimeSwitchesTheRule) {
       e.channels = 6;
       r.device.EmitEvent(e);
       steps = 0;
-      while (steps < 400u &&
-             CheckSegments(r.device.Captured(), phase1Frames + phase2Frames, 6, 6, downmix != 0u, 0.0f).verified <
-                 8u * kBlock) {
+      probe = CheckSegments(r.device.Captured(), phase1Frames + phase2Frames, 6, 6, downmix != 0u, 0.0f);
+      while (steps < 400u && probe.verified < 8u * kBlock && probe.unmatched == 0u) {
         r.Tick(4);
         steps += 4u;
+        probe = CheckSegments(r.device.Captured(), phase1Frames + phase2Frames, 6, 6, downmix != 0u, 0.0f);
       }
       SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 6-channel format not heard within 400 periods", downmix);
       const std::vector<float> phase3 = r.device.Captured();
@@ -541,4 +544,52 @@ SND_TEST(IndepDownmix, ChannelCountChangeAtRunTimeSwitchesTheRule) {
       }
     });
   }
+}
+
+// A run-time change between two device counts that are BOTH narrower than the render (F17, D-232: the bridge
+// folds whenever core is wider than the device, with the matrix of the CURRENT pair): 6 -> 2 -> 1 -> 4, downmix
+// on. Every heard frame of each phase must follow the matrix of its own pair. (A bridge that kept the first
+// matrix it computed for the render would fold the mono and quad phases with the 6 -> 2 matrix: mutation M10 of
+// the WP-08 follow-up report.)
+SND_TEST(IndepDownmix, ChannelCountChangesBetweenNarrowerCountsSwitchTheMatrix) {
+  indep::WithoutDemotion("ChannelCountChangesBetweenNarrowerCountsSwitchTheMatrix", [&] {
+    snd_config cfg = BridgeConfig(6);
+    cfg.output_downmix = 1u;
+    BridgeRig r(cfg, DeviceOf(2));
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE(PlayClockSynth(r.sys, 6).value != 0u);
+    // Phase 1 (device 2): every frame from the voice start on.
+    r.Tick(12);
+    std::uint64_t base = r.Frames();
+    {
+      const Compare a = CompareCapture(r.device.Captured(), 0u, 6, 2, true, 0u, ~0ull, 2e-6f);
+      SND_CHECK(a.started);
+      SND_CHECK_EQ(a.mismatches, 0u);
+    }
+    for (const std::uint32_t next : {1u, 4u}) {
+      r.device.ClearCapture();
+      snd_device_event e{};
+      e.kind = SND_DEVICE_EVENT_CHANGED;
+      e.channels = next;
+      r.device.EmitEvent(e);
+      SND_REQUIRE_EQ(r.device.Channels(), next);
+      // Step until 8 blocks of the new pair are verified, or a heard frame follows no rule (stop at once: a
+      // broken rule then fails with its lines instead of searching ever longer captures).
+      std::uint32_t steps = 0;
+      Segments probe = CheckSegments(r.device.Captured(), base, 6, next, true, 2e-6f);
+      while (steps < 400u && probe.verified < 8u * kBlock && probe.unmatched == 0u) {
+        r.Tick(4);
+        steps += 4u;
+        probe = CheckSegments(r.device.Captured(), base, 6, next, true, 2e-6f);
+      }
+      SND_CHECK_MSG(steps < 400u, "6 -> %u: 8 blocks of the new pair not heard within 400 periods", next);
+      const Segments s = CheckSegments(r.device.Captured(), base, 6, next, true, 2e-6f);
+      SND_CHECK_MSG(s.unmatched == 0u, "6 -> %u: %llu heard frames follow no rule of this pair", next,
+                    static_cast<unsigned long long>(s.unmatched));
+      SND_CHECK(s.verified >= 8u * kBlock);
+      SND_CHECK(s.segments >= 1u);
+      base += r.device.CapturedFrames();
+    }
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  });
 }
