@@ -213,11 +213,17 @@ class AuditionRouter {
   // in flight, at most one per Tick) until an answer to a query sent after the second ReadCell's answer shows
   // the command: a set with LIVE_OVERRIDE, the command's device kind, transport, layout and channels, and the
   // forced profile (or MANUAL_NOT_FOUND when the game has no row with that id; with profile 0, any); a release
-  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then; it also ends
-  // after kMaxRefreshes queries and ReadCells. Otherwise Tick asks every kPeriodMs while bound to an online 1.2
-  // game (one query in flight), so the state follows live edits, hot reloads and the game's own changes.
+  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then. Bounds: every
+  // Tick of a refresh counts (waiting for a ReadCell or a state answer, or asking), and the refresh ends after
+  // kMaxRefreshes such Ticks (a game that does not render handles no ReadCell); a new session of the connection
+  // (sessions() / opens() changed) ends it at once (the old session's ReadCells are not answered, §8.2), and the
+  // new session's first answer is asked for. The answer of a ReadCell that a newer command replaced is still taken
+  // when it comes (at most kStaleBarriers are remembered; older ones are left to the client's limit). Otherwise,
+  // and as soon as a refresh ends, Tick asks every kPeriodMs while bound to an online 1.2 game (one query in
+  // flight), so the state follows live edits, hot reloads and the game's own changes.
   void Tick();
-  static constexpr std::uint32_t kMaxRefreshes = 2000;
+  static constexpr std::uint32_t kMaxRefreshes = 2000;  // Ticks of one refresh
+  static constexpr std::size_t kStaleBarriers = 16;
   // The latest output-profile state of the destination (game: the last OutputState received, false before
   // the first; engine: its core now).
   bool OutputState(snd_output_profile_state* out) const;
@@ -256,6 +262,7 @@ class AuditionRouter {
   Id expectProfile_ = 0;                  // a forced profile (0: any)
   std::uint32_t barrier_ = 0;             // 1 / 2: waiting for the first / second ordering ReadCell
   std::uint32_t barrierSeq_ = 0;          // its seq
+  std::vector<std::uint32_t> staleBarriers_;  // ReadCells of replaced barriers, taken when answered
   void Refresh(bool active, const core::profile::DeviceInput& device, Id profile);
   bool SendBarrier();
 };

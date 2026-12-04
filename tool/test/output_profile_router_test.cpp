@@ -745,3 +745,61 @@ SND_TEST(OutputProfileEditor, TheRouterTicksFromTheSessionsTick) {
   session.SetAfterTick(nullptr);
   session.Disconnect();
 }
+
+// 19b: a reconnect while the refresh waits for its ordering ReadCell (the old session's ReadCell is never answered,
+// protocol §8.2): the new session ends the refresh, and the copied state follows the game again.
+SND_TEST(OutputProfileEditor, AReconnectDuringTheBarrierEndsTheRefreshAndTheStateFollowsAgain) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(RefreshEnds(rig, router));  // the session's first answer
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);
+  SND_REQUIRE(router.refreshing());
+  rig.conn.Close();  // nothing rendered since the command: its ReadCell is not handled in this session
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Run([&] { return rig.conn.state() == LinkState::Online; }));
+  router.Tick();  // the first Tick in the new session
+  SND_CHECK(!router.refreshing());
+  SND_CHECK(RefreshEnds(rig, router));
+  snd_output_profile_state s{};
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    const snd_output_profile_state g = rig.State();
+    return router.OutputState(&s) && s.flags == g.flags && s.profile == g.profile && s.device_kind == g.device_kind &&
+           (g.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }));
+}
+
+// 19b: a game that renders nothing while the barrier is out (paused, device stopped): its ReadCell is recorded
+// but not handled. The refresh still ends (kMaxRefreshes Ticks), and once the game renders again the periodic
+// queries show the override.
+SND_TEST(OutputProfileEditor, AGameThatDoesNotRenderDoesNotHoldTheRefreshForever) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);
+  bool ended = false;
+  for (std::uint32_t i = 0; i < 4u * AuditionRouter::kMaxRefreshes && !ended; ++i) {  // no Render
+    const ConnectionEvents ev = rig.conn.Poll();
+    rig.sync->Tick(rig.conn, ev, livetest::Now());
+    router.Tick();
+    ended = !router.refreshing();
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  SND_CHECK(ended);
+  snd_output_profile_state s{};
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u &&
+           s.device_kind == static_cast<std::uint32_t>(SND_DEVICE_KIND_HDMI);
+  }));
+}

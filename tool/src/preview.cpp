@@ -368,6 +368,15 @@ void AuditionRouter::Refresh(bool active, const core::profile::DeviceInput& devi
   expectDevice_ = device;
   expectProfile_ = profile;
   refreshLeft_ = kMaxRefreshes;
+  // The command's session (its query below is that session's first one if Tick has not asked yet): only a session
+  // that starts after the command ends this refresh (19b).
+  queriedSessions_ = game_->sessions();
+  queriedOpens_ = game_->opens();
+  // 19b: a barrier of an earlier command still out: its answer is taken when it comes (Tick), not left behind.
+  if (barrier_ != 0u && barrierSeq_ != 0u) {
+    if (staleBarriers_.size() >= kStaleBarriers) staleBarriers_.erase(staleBarriers_.begin());  // left to the client
+    staleBarriers_.push_back(barrierSeq_);
+  }
   barrier_ = 1;
   if (!SendBarrier()) barrier_ = 0;  // no ReadCell: the answers are taken as they come (best effort)
   const std::uint32_t seq = game_->client()->QueryOutput(false);  // the copy follows meanwhile
@@ -394,9 +403,24 @@ void AuditionRouter::Tick() {
   if (game_->sessions() != queriedSessions_ || game_->opens() != queriedOpens_) {
     queriedSessions_ = game_->sessions();
     queriedOpens_ = game_->opens();
+    // 19b: a new session ends a refresh of the old one: the old session's ReadCells are not answered (protocol
+    // §8.2) and whether its command reached the game is not known. The new session's first answer (asked here)
+    // and the periodic queries follow the game from now on.
+    refreshLeft_ = 0;
+    barrier_ = 0;
+    staleBarriers_.clear();
+    lastPeriodic_ = std::chrono::steady_clock::now();
     const std::uint32_t seq = c->QueryOutput(false);
     if (seq != 0u) lastQuery_ = seq;
     return;
+  }
+  for (std::size_t i = 0; i < staleBarriers_.size();) {  // answers of replaced barriers (19b)
+    ll::CellValue old{};
+    if (c->TakeCell(staleBarriers_[i], &old)) {
+      staleBarriers_.erase(staleBarriers_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
   }
   snd_output_profile_state s{};
   const bool answered = lastQuery_ == 0u || c->WaitOutputState(lastQuery_, 0, &s);
@@ -411,13 +435,20 @@ void AuditionRouter::Tick() {
     }
     return;
   }
+  // 19b: every Tick of a refresh counts against the bound (waiting for a ReadCell or a state answer, or asking),
+  // so a game that does not render (its ReadCells are recorded but not handled) or does not answer ends it too.
+  if (--refreshLeft_ == 0u) {
+    if (barrier_ != 0u && barrierSeq_ != 0u && staleBarriers_.size() < kStaleBarriers) staleBarriers_.push_back(barrierSeq_);
+    barrier_ = 0;
+    lastPeriodic_ = std::chrono::steady_clock::now();
+    return;  // back to the periodic queries
+  }
   if (barrier_ != 0u) {
     // W6: wait for the ordering ReadCells (see the header); answers before them may predate the command.
     ll::CellValue cv{};
     if (!c->TakeCell(barrierSeq_, &cv)) return;
     if (cv.result != SND_OK && cv.result != SND_ERR_NOT_FOUND) {  // not recorded: send it again
-      --refreshLeft_;
-      if (refreshLeft_ == 0u || !SendBarrier()) barrier_ = 0;
+      if (!SendBarrier()) barrier_ = 0;
       return;
     }
     if (barrier_ == 1u) {
@@ -444,7 +475,6 @@ void AuditionRouter::Tick() {
     lastPeriodic_ = std::chrono::steady_clock::now();
     return;
   }
-  --refreshLeft_;
   const std::uint32_t seq = c->QueryOutput(false);
   if (seq != 0u) lastQuery_ = seq;
 }
