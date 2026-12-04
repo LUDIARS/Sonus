@@ -11,11 +11,16 @@
 #include "project.hpp"
 #include "snd/buildtool/bank_writer.hpp"
 #include "snd/buildtool/diagnostics.hpp"
+#include "snd/format/bank_check.hpp"
 
 namespace snd::buildtool::detail {
 
 // Runtime limit of OPRF rows per bank (bank-format.md §8, CheckOutputProfiles).
 inline constexpr std::uint32_t kMaxOutputProfilesPerBank = 64;
+// The same number as the checker's (and core's reader, output_profile_bank.cpp): the build tool must
+// not stop below or above the limit the runtime enforces.
+static_assert(kMaxOutputProfilesPerBank == ::snd::bank_format::check::detail::kMaxOutputProfileRows,
+              "OPRF row limit: the build tool and the bank checker disagree");
 
 // True when bank `from` may use objects of bank `to` (same bank or a transitive dependency).
 using BankReachFn = std::function<bool(const std::string& from, const std::string& to)>;

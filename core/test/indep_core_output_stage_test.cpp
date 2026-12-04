@@ -624,7 +624,7 @@ SND_TEST(IndepOutputStage, GoldenSnapshotUnchangedInNeutralProfiles) {
 // at full scale and low level, starting at a zero crossing and at a peak, low and high tones, and noise bursts.
 // Bound: a step through a 2nd-order Butterworth high-pass (zeta = 1/sqrt 2) undershoots by
 // exp(-pi zeta / sqrt(1 - zeta^2)) = exp(-pi) = 4.32 %; a tone starting at its peak below the cut-off is such a
-// step (measured here: +3.7 % with COMPACT_SPEAKER at 60 Hz, more than the 1.83 % output_stage.hpp states).
+// step (measured here: +3.7 % with COMPACT_SPEAKER at 60 Hz, within the about 4.3 % output_stage.hpp states).
 // Asserted at 5 %; a makeup gain of even +1 dB (+12 %) fails.
 SND_TEST(IndepOutputStage, PresetsNeverRaiseTheLevel) {
   struct Sig {

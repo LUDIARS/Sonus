@@ -6,8 +6,10 @@
 #include <cstring>
 #include <new>
 
+#include "apple/endpoint_logic.hpp"
 #include "backends.hpp"
 #include "common/device_callback.hpp"
+#include "common/device_kind.hpp"
 #include "common/stream_policy.hpp"
 #include "snd/platform/clock.hpp"
 #include "snd/types.h"
@@ -134,16 +136,20 @@ void CoreAudioOutputDevice::RefreshWorkgroup() noexcept {
   PublishWorkgroup(g);
 }
 
-void CoreAudioOutputDevice::RefreshRoute() noexcept {
+bool CoreAudioOutputDevice::RefreshRoute(bool publishInfo) noexcept {
+  const double oldLatency = latency_.load(std::memory_order_relaxed);
+  const std::uint32_t oldLatencyFrames = latencyFrames_.load(std::memory_order_relaxed);
   const std::uint32_t rate = rate_.load(std::memory_order_relaxed);
   std::uint32_t period = 0;
   double latency = unit_.UnitLatencySeconds();
   std::uint32_t latencyFrames = 0;
+  bool published = false;
 #if TARGET_OS_IPHONE
   const IosSessionInfo s = session_.Query();
   period = ScaleFrames(s.ioBufferFrames, s.sampleRate, rate);
   latency += s.outputLatency + FramesToSeconds(s.ioBufferFrames, s.sampleRate);
   latencyFrames = static_cast<std::uint32_t>(latency * rate + 0.5);
+  if (publishInfo) published = PublishDeviceInfo(MapIosRoute(s.route));
 #else
   const AudioObjectID dev = unit_.CurrentDevice();
   if (dev != 0) {
@@ -156,6 +162,11 @@ void CoreAudioOutputDevice::RefreshRoute() noexcept {
     latency += FramesToSeconds(info.latencyFrames, info.nominalRate);
     latencyFrames = ScaleFrames(info.latencyFrames, info.nominalRate, rate);
   }
+  if (publishInfo && device_ != 0) {
+    MacEndpointRaw raw;
+    MacQueryEndpoint(device_, &raw);
+    published = PublishDeviceInfo(MapMacEndpoint(raw));
+  }
 #endif
   const std::uint32_t slice = unit_.MaxFramesPerSlice();
   if (period == 0u) period = slice != 0u ? slice : 512u;
@@ -163,6 +174,7 @@ void CoreAudioOutputDevice::RefreshRoute() noexcept {
   latency_.store(latency, std::memory_order_relaxed);
   latencyFrames_.store(latencyFrames, std::memory_order_relaxed);
   RefreshWorkgroup();
+  return RouteRefreshChanged(published, oldLatencyFrames, latencyFrames, oldLatency, latency);
 }
 
 bool CoreAudioOutputDevice::BuildUnit() noexcept {
@@ -423,9 +435,14 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
     if (want != 0u && want != clientChannels_) {
       ApplyChannelsAndAnnounce(want);  // CHANGED (or LOST) before the unit restarts
     } else {
-      RefreshRoute();
-      const bool differs = Channels() != oldChannels || SampleRate() != oldRate || PeriodFrames() != oldPeriod;
-      const std::uint32_t ev = RouteChangeEvent(reason, differs);
+      // A route that ends in LOST is not published, nor one while the media services are lost:
+      // the LOST keeps the last published device (FINAL.md S2). Otherwise a port change with the
+      // same format (speaker -> headphones) now counts as "differs" and gives CHANGED
+      // (RouteChangeEvent itself is unchanged).
+      const bool lostRoute = IosRouteChangeIsLost(reason);
+      const bool endpoint = RefreshRoute(!lostRoute && !lost_);
+      const bool formatDiffers = Channels() != oldChannels || SampleRate() != oldRate || PeriodFrames() != oldPeriod;
+      const std::uint32_t ev = IosRouteChangeEvent(reason, endpoint, formatDiffers);
       if (ev == SND_DEVICE_EVENT_LOST) {
         PostEvent(DeviceEventKind::Lost, 0, 0, 0);
       } else if (ev == SND_DEVICE_EVENT_CHANGED) {
@@ -470,11 +487,22 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
       }
     }
   }
-  if ((bits & kMacDeviceFormat) != 0u && (bits & kMacDefaultChanged) == 0u) {
-    RefreshRoute();
-    if (PeriodFrames() != oldPeriod || SampleRate() != oldRate) {
+  const bool formatHandled = (bits & kMacDeviceFormat) != 0u && (bits & kMacDefaultChanged) == 0u;
+  if (formatHandled) {
+    // RefreshRoute also publishes the device info; when it (or the latency) changed - for example an
+    // endpoint bit coalesced with this format bit - the CHANGED below announces it.
+    // Not published while the chosen device is lost (FINAL.md S2).
+    const bool refreshed = RefreshRoute(!lost_);
+    if (refreshed || PeriodFrames() != oldPeriod || SampleRate() != oldRate) {
       PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
     }
+  }
+  // Device info (WP-03): data source / preferred layout changed with no format change. When the
+  // default-change or the format branch above ran, it has already refreshed and announced.
+  // Not while the chosen device is lost: a CHANGED would announce a device that does not play.
+  const bool defaultHandled = (bits & kMacDefaultChanged) != 0u && followDefault_;
+  if ((bits & kMacDeviceEndpoint) != 0u && !defaultHandled && !formatHandled && !lost_) {
+    if (RefreshRoute()) PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
   }
 #endif
 }

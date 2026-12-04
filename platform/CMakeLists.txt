@@ -37,6 +37,7 @@ if(WIN32)
     src/windows/mmcss_workgroup.cpp
     src/windows/wasapi_format.cpp
     src/windows/wasapi_notification_client.cpp
+    src/windows/wasapi_endpoint_info.cpp
     src/windows/wasapi_enumerate.cpp
     src/windows/wasapi_output_device.cpp
     src/windows/wide_string.cpp)

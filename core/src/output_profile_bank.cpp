@@ -14,11 +14,21 @@
 // unique ids, finite floats in range). The reader still clamps the row count, and the pure selection
 // treats unknown enum values as INHERIT, ignores mask bits >= 32 and sanitises every float
 // (output_profile_select.cpp ResolveFields), so a field that lies cannot reach the render unchecked.
+#include <bit>
+#include <cstdint>
+
 #include "core_impl.hpp"
 #include "output_profile.hpp"
 #include "snd/bank/bank_view.hpp"
+#include "snd/format/bank_check.hpp"
 
 namespace snd::core {
+
+// The reader's clamp, the checker's row limit (bank-format.md §6 OPRF, D-233) and the build tool's
+// limit (output_profile_emit.hpp) are one number: if the checker accepted more rows than the reader
+// visits, rows past the clamp would be dropped without an error.
+static_assert(profile::kMaxRowsPerBank == ::snd::bank_format::check::detail::kMaxOutputProfileRows,
+              "OPRF row limit: core and the bank checker disagree");
 
 namespace {
 
@@ -27,8 +37,17 @@ bool OffersRows(const BankAudio& b) noexcept {
          b.rec->view != nullptr;
 }
 
-// OPRF.transitionMs: < 0 (also NaN) = not authored; else milliseconds -> seconds.
-float TransitionSeconds(float ms) noexcept { return ms >= 0.0f ? ms / 1000.0f : -1.0f; }
+// OPRF.transitionMs: below 0 = not authored (bank-format.md); +0 and -0 are an authored 0 ms; else
+// milliseconds -> seconds. Decided on the bits, not by a float comparison: this runs on the audio
+// thread with FTZ/DAZ on, where a negative subnormal (bits 0x80000001..0x807FFFFF) compares equal to
+// -0 and would read as an authored 0. Every sign-set nonzero pattern (negative normals and
+// subnormals, -inf, a NaN with the sign set) and every NaN is not authored.
+float TransitionSeconds(float ms) noexcept {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(ms);
+  const bool negative = b > 0x80000000u;
+  const bool nan = (b & 0x7FFFFFFFu) > 0x7F800000u;
+  return (negative || nan) ? -1.0f : ms / 1000.0f;
+}
 
 }  // namespace
 
