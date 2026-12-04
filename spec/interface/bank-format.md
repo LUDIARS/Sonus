@@ -1,4 +1,4 @@
-# バンクのバイナリ仕様（形式 2.1）
+# バンクのバイナリ仕様（形式 2.2）
 
 設計書 10.2 の「バイト単位の仕様」。**凍結対象**（`spec/interface/CONTRACTS.md`）。
 正本の構造体定義は `contract/internal/include/snd/format/bank_format.hpp`。本書と食い違う場合はヘッダが正で、
@@ -33,7 +33,7 @@ fileBytes     終端
 | --- | --- | --- | --- |
 | 0 | u32 | magic | `'SNDB'`（バイト列 `53 4E 44 42`） |
 | 4 | u16 | formatMajor | 2。不一致なら読み込み失敗（`SND_ERR_VERSION_MISMATCH`） |
-| 6 | u16 | formatMinor | 0。ランタイムより新しくても読める（§7） |
+| 6 | u16 | formatMinor | 2（2.2）。ランタイムより新しくても読める（§7） |
 | 8 | u32 | platform | 機種タグ fourcc（`ANY_`, `WIN_`, `LNX_`, `MAC_`, `IOS_`, `AND_`）。`ANY_` 以外はランタイムの機種と一致が必要 |
 | 12 | u8 | endianness | 1 = little |
 | 13 | u8 | alignLog2 | 6 |
@@ -160,6 +160,7 @@ fileBytes     終端
 | `NAME` | Table | kChunkStrippable | id -> name (and rename aliases, 10.1) |
 | `GUID` | Table | kChunkDevOnly | id -> GUID (dev builds, 11.2) |
 | `ALIS` | Table | 0 | rename aliases: old id -> current id (10.1, not strippable, 2.0) |
+| `OPRF` | Table | 0 | output profiles: device kind -> snapshot, spatial mode, latency, output stage (D-233) |
 
 
 #### `EVNT`
@@ -525,6 +526,8 @@ fileBytes     終端
 | 1 | stringOffset | U32 | 必須 | — | within STRS |
 | 2 | kind | U32 | 任意 | 0 | NameKind; aliases use kind Alias |
 
+別名の行（kind = Alias）は、ほかの行と同じく**現在の** ID を持ち、文字列は旧名（10.1）。旧 ID は `ALIS` の `oldId` にだけ現れる。
+
 #### `GUID`
 
 | id | 列 | 型 | 必須 | 既定値 | 備考 |
@@ -549,6 +552,33 @@ fileBytes     終端
 - `id` は常に**現在の** ID（別名の連鎖 A→B→C は書き手が A→C に畳む）。ランタイムの解決は 1 段だけ。
 - 未知の `kind` の値は無視してよい（将来の追加のため）。
 - 違反は `SND_ERR_CORRUPT`（§8 の 5）。
+
+#### `OPRF`（2.2、D-233）
+
+| id | 列 | 型 | 必須 | 既定値 | 備考 |
+| --- | --- | --- | --- | --- | --- |
+| 0 | id | U32 | 必須 | — | `snd_hash_id(プロファイル名)`。チャンクの中で重複しない |
+| 1 | kindMask | U32 | 必須 | — | ビット k = `snd_device_kind` の値 k。0 は不可 |
+| 2 | transportMask | U32 | 任意 | 0 | ビット k = `snd_device_transport` の値 k。0 = どの接続でもよい |
+| 3 | layoutMask | U32 | 任意 | 0 | ビット k = `snd_speaker_layout` の値 k。0 = どの配置でもよい |
+| 4 | snapshot | U32 | 任意 | 0 | スナップショットのランタイム ID。0 = なし。ID なので行の検査はしない（`ACTN.target` と同じ） |
+| 5 | spatialMode | U32 | 任意 | 0 | `SND_SPATIAL_MODE_*`。知らない値は INHERIT として読む |
+| 6 | latencyPolicy | U32 | 任意 | 0 | `SND_LATENCY_POLICY_*`。知らない値は INHERIT |
+| 7 | latencyOffsetMs | F32 | 任意 | 0 | 有限で -1000〜1000 |
+| 8 | stagePreset | U32 | 任意 | 0 | `SND_OUTPUT_STAGE_*`。知らない値は INHERIT |
+| 9 | stageAmount | F32 | 任意 | 1 | 有限で 0〜1 |
+| 10 | transitionMs | F32 | 任意 | -1 | 有限で 10000 以下。0 未満 = 書かれていない（作成時の設定の値を使う） |
+| 11 | priority | U32 | 任意 | 0 | 特定度が同じ行のあいだでは大きいほうが勝つ |
+| 12 | flags | U32 | 任意 | 0 | 予約。書き手は 0 を書き、読み手は見ない |
+
+出力プロファイル（機器の種類ごとの音の調整）。行 1 つが 1 つのプロファイル。実行側は登録されたすべてのバンクの全行を候補にし、
+特定度（`transportMask` が 0 でなければ 2、`layoutMask` が 0 でなければ 1 の和）→ `priority` → 後から登録したバンク → 行の小さいほう、の順で 1 つを選ぶ（D-227）。
+
+- 64 行まで。
+- マスクのビットと列挙の値は、この版が知っている値より大きくても拒否しない（新しい版の値。読み手は知らないビットを無視し、知らない列挙値を INHERIT として読む）。
+- 浮動小数の 3 列は NaN と ±∞ を拒否し、範囲の外も拒否する（範囲の端は含む）。
+- 違反は `SND_ERR_CORRUPT`（§8 の 5）。
+- 2.1 のランタイムはこのチャンクを未知のチャンクとして読み飛ばす（§7）。
 
 ### 6.0 行の並びの規則（2.0）
 
@@ -579,7 +609,13 @@ fileBytes     終端
 | `SYNP.waveform` | 0 Sine, 1 Saw, 2 Square, 3 Triangle, 4 Pulse |
 | `MTRN.timing` / `MSTG.timing` | `snd_when_kind` の値 |
 | `MTRN.lateRule` | 0 次のグリッドへ送る, 1 遅れて開始, 2 取り消し（8.5「間に合わない時」） |
-| `NAME.kind` | 0 Event, 1 Bus, 2 Param, 3 Category, 4 Snapshot, 5 State, 6 別名（リネーム前の名前, 10.1）, 7 その他 |
+| `NAME.kind` | 0 Event, 1 Bus, 2 Param, 3 Category, 4 Snapshot, 5 State, 6 別名（リネーム前の名前, 10.1）, 7 その他, 8 出力プロファイル（2.2） |
+| `OPRF.kindMask` | ビット番号 = `snd_device_kind`（`snd/types.h`。0 不明, 1 内蔵スピーカー, 2 受話口, 3 スピーカー, 4 ヘッドホン, 5 ヘッドセット, 6 ライン出力, 7 HDMI, 8 S/PDIF, 9 Bluetooth, 10 Bluetooth ヘッドホン, 11 Bluetooth ヘッドセット, 12 Bluetooth スピーカー, 13 外部 DAC, 14 ネットワーク, 15 車, 16 補聴器, 17 仮想） |
+| `OPRF.transportMask` | ビット番号 = `snd_device_transport`（0 不明, 1 内蔵, 2 アナログ, 3 USB, 4 Bluetooth, 5 Bluetooth LE, 6 HDMI, 7 DisplayPort, 8 S/PDIF, 9 Thunderbolt, 10 FireWire, 11 PCI, 12 ネットワーク, 13 仮想） |
+| `OPRF.layoutMask` | ビット番号 = `snd_speaker_layout`（0 不明, 1 モノラル, 2 ステレオ, 3 クアッド, 4 5.x, 5 7.x, 6 その他） |
+| `OPRF.spatialMode` | 0 INHERIT, 1 パン, 2 バイノーラル（`SND_SPATIAL_MODE_*`） |
+| `OPRF.latencyPolicy` | 0 INHERIT, 1 機器の遅延, 2 機器の遅延 + 補正値, 3 補正値だけ（`SND_LATENCY_POLICY_*`） |
+| `OPRF.stagePreset` | 0 INHERIT, 1 なし, 2 小型スピーカー, 3 テレビ（`SND_OUTPUT_STAGE_*`） |
 
 ### 6.2 ブロブチャンク
 
@@ -760,6 +796,7 @@ setup（`extra`）:
 | 2.0 | headerChecksum をヘッダ全体（自身の欄は 0 とみなす）に拡大、予約バイト 0 の検証、`ALIS` チャンク追加、行の並びの規則（6.0: 入れ子 Event・カテゴリの親・シーク表）、`loopEnd`・`SEEK.byteOffset`・ストリームファイル（6.3）・エンディアン・`fileBytes` の明文化 |
 | 2.0（契約 1.1） | 文書の追記のみ（版は 2.0 のまま）: 6.4 標準エフェクトの種別 ID、6.5 組み込みコーデックのバイト配置 |
 | 2.1（D-07） | 追加のみ（minor）: `SYNP` の任意列 9〜16（`density`〜`gateFrames`。無い列は既定値で埋める）、`CurveTarget` の `GrainDensity`〜`GrainPitchJitterCents`（12〜15。10・11 は D-01 の予約）、`CurveCompose::AddLinear`（5）、`PTCH` v1 の中身（§6.2）。2.0 のランタイムは新しい列を無視して読める。版の検査は major だけなので 2.0 のバンクも 2.1 のランタイムで読める |
+| 2.2（D-233） | 追加のみ（minor）: 任意のテーブルチャンク `OPRF`（出力プロファイル、13 列、§6）、`NameKind` の 8（出力プロファイル）。`OPRF` は `ALIS` の後ろに足したので既存のチャンクの番号と書く順は変わらない。2.1 のランタイムは `OPRF` を未知のチャンクとして読み飛ばす。`OPRF` の無いバンク（2.1 以前のものを含む）はプロファイルの行が 0 で、今までどおり動く |
 | 2.0（Opus、D-57） | 文書の追記のみ（版は 2.0 のまま）: 6.5 に Opus のバイト配置と setup（`ASST.extra*`）。チャンク・列・列挙値は変えない（`OPUS` の fourcc は 1.0 から列挙にある）。setup に自前の版（1）を持つ |
 
 ## 8. 読み込み時の検証（bank モジュールの完了条件）
@@ -771,6 +808,8 @@ setup（`extra`）:
 4. テーブルチャンク: 列ディレクトリが範囲内、`elemBytes` が型と一致、各列配列が範囲内かつ 64 の倍数、必須列がある。
 5. 行参照（`kNone` 以外）が対象テーブルの行数未満、ブロブ内オフセット＋長さがチャンク内。
    6.0 の並びの規則（バス・入れ子 Event・カテゴリの親が後ろの行、シーク表の単調性）と `ALIS` の制約（昇順・0 でない・自己参照でない）。
+   `OPRF`（2.2）: 64 行まで、`kindMask` が 0 でない、`id` がチャンクの中で重複しない、`latencyOffsetMs`（-1000〜1000）・`stageAmount`（0〜1）・
+   `transitionMs`（10000 以下）が有限で範囲内。列挙の列と、マスクの知らないビットは拒否しない。
 6. 失敗はすべて `SND_ERR_CORRUPT`（版・機種は `SND_ERR_VERSION_MISMATCH`）。壊れた入力で落ちないことをファズで確認する（14 章）。
 
 ## 9. 仮の任意チャンク（未凍結。段階5 ツール、セッション C）

@@ -36,6 +36,9 @@ std::uint32_t LayoutChannels(SpeakerLayout layout) noexcept;
 bool LayoutForChannels(std::uint32_t channels, SpeakerLayout* out) noexcept;
 // LFE channel index of the layout, or -1.
 int LayoutLfeChannel(SpeakerLayout layout) noexcept;
+// Azimuth of a positioned speaker in radians (the table above; positive = right). false for the LFE
+// channel, for a channel outside the layout and for an unknown layout.
+bool SpeakerAzimuth(SpeakerLayout layout, std::uint32_t channel, float* radians) noexcept;
 
 enum class PanLaw : std::uint32_t {
   ConstantPower = 0,  // sin/cos, -3 dB at centre (energy preserving)

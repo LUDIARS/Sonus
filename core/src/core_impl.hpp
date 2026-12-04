@@ -27,6 +27,7 @@
 #include "snd/base/spsc.hpp"
 #include "snd/core/core.hpp"
 #include "snd/core/live_plugin_pool.hpp"
+#include "snd/dsp/binaural.hpp"
 #include "snd/dsp/effects.hpp"
 #include "snd/dsp/filter.hpp"
 #include "snd/dsp/meter.hpp"
@@ -37,6 +38,8 @@
 #include "snd/internal/schema.hpp"
 #include "snd/jobs/rt_workers.hpp"
 #include "fx_control.hpp"
+#include "output_profile.hpp"
+#include "output_stage.hpp"
 
 namespace snd::core {
 
@@ -238,6 +241,8 @@ struct BankRecord {
   std::uint32_t* sidechainIndex = nullptr;
   float* sidechainPrev = nullptr;
   std::uint32_t* sidechainChannels = nullptr;
+  // WP-07: registration order for the output-profile selection (the bank registered last wins a tie).
+  std::uint64_t registerSerial = 0;
 };
 
 enum class BankAudioState : std::uint8_t { Free = 0, Registered = 1, Unloading = 2, AwaitEpoch = 3 };
@@ -351,6 +356,7 @@ struct PlaybackEmitter {
 
 struct SpatialSample {
   float distance, spread, ratio, coneAngle, azimuth;
+  Vec3 direction;  // listener-local unit vector (x right, y up, z forward)
 };
 
 struct ApplyPriv {
@@ -635,6 +641,8 @@ struct ListenerContribution {
   float spread;
   float blend;
   float curveSend;
+  Vec3 direction;  // listener-local unit vector (binaural, WP-06)
+  float distance;
 };
 struct VoiceSpatialMix {
   ListenerContribution listeners[SND_MAX_LISTENERS];
@@ -718,6 +726,13 @@ struct ItemInput {
   std::uint32_t fadeInActive;
   std::uint32_t fadeInFrom;
   double fadeIn0, fadeInDelta;
+  // WP-06 binaural (binaural_host.cpp; all 0 = not binaural this block, today's path).
+  std::uint32_t binaural;               // 1 = run the kernel this block
+  std::uint32_t binauralReset;          // 1 = reset the kernel state first (params jump to the target)
+  float binauralGain0, binauralGain1;   // binaural share g_b at the block start / end (the chunk multiplies
+                                        // by gain x direct gain as it scales the pan matrix)
+  float binauralWeights[kMaxChannels];  // mono-sum weights per source channel
+  dsp::BinauralParams binauralTarget;   // block-end target (dominant seat's direction / distance)
 };
 enum ItemFlags : std::uint32_t {
   kItemSourceRate = 1u << 0,
@@ -789,6 +804,61 @@ struct RenderPriv {
   // look-ahead (source frames read ahead of the output) at the voice's last render.
   std::uint64_t* voicePlayed = nullptr;   // [maxVirtual]
   double* voiceLookahead = nullptr;       // [maxVirtual]
+};
+
+// WP-06: binaural hosting (binaural_host.cpp, binaural_host.hpp). Columns of "who writes":
+// create; BinauralRequest / test setter (control); Render serial (thinning arrays, info);
+// the chunk that owns the item (voiceStates, D-43); the output stage (virtualiser).
+struct BinauralPriv {
+  // create
+  std::uint32_t capacity = 0;   // min(max_binaural_voices, realTotal)
+  std::uint32_t quality = 0;    // SND_BINAURAL_QUALITY_*
+  std::uint32_t path = 0;       // SND_BINAURAL_PATH_*
+  std::uint32_t kernelCap = 0;  // F18: most kernels one block may run (VOICE path), else 0
+  std::uint32_t swapFrames = 1; // thinning crossfade length
+  std::size_t stateBytes = 0;   // dsp::BinauralStateBytes(rate)
+  dsp::BinauralDesign design{};
+  // control (BinauralRequest / SetSpatialModeForTesting; advanced once per block in BinauralSelect)
+  std::uint32_t modeTarget = 0;  // 0 pan, 1 binaural
+  std::uint32_t limit = 0;       // voice limit before LOD (<= capacity)
+  std::uint32_t pinned = 0;      // test pin: BinauralRequest is ignored
+  std::uint32_t selectActive = 0;
+  float modeWeight = 0.0f;       // G at the end of the last block
+  float modeStep = 1.0f;         // per frame
+  float g0 = 0.0f, g1 = 0.0f;    // this block's G at the start / end
+  // Render serial, [realTotal]
+  float* swap = nullptr;               // thinning weight t_v at the end of the last block (BinauralSelect
+                                       // writes this block's end value; BinauralPrepareItem reads it for g_b1,
+                                       // g_b0 is gainPrev)
+  std::uint8_t* member = nullptr;      // 1 = in the binaural set (target 1)
+  float* gainPrev = nullptr;           // g_b at the end of the last render of the slot
+  std::uint8_t* forceReset = nullptr;  // bits: 1 reset the kernel state at the next run (hold release,
+                                       // a reroute off a stereo bus); 2 released from a hold, not rendered yet
+  std::uint32_t* lastAssign = nullptr; // assignSeq the binaural state belongs to (init 0xFFFFFFFF)
+  std::uint8_t* fresh = nullptr;       // scratch: new assignment this block
+  std::uint32_t* itemOf = nullptr;     // scratch: item index of the slot this block, or kNoSlot
+  struct Key {
+    float key;
+    std::uint32_t slot;
+  };
+  Key* keys = nullptr;                 // scratch: eligible slots this block
+  // chunk-owned (D-43, like rd.paths)
+  std::uint8_t* voiceStates = nullptr;  // [realTotal * stateBytes], 64-byte aligned
+  // output stage (virtualiser)
+  std::uint8_t* virtStates = nullptr;  // [virtCount * stateBytes]
+  float* fold = nullptr;               // [2 * blockFrames] the folded left / right rows
+  dsp::BinauralParams virtParams[kMaxChannels]{};
+  std::uint32_t virtChannel[kMaxChannels]{};  // output channel of kernel k
+  std::uint32_t virtCount = 0;
+  std::uint32_t virtLfe = 0xFFFFFFFFu;  // LFE output channel, or none
+  std::uint32_t virtActive = 0;
+  std::uint32_t kernelPeak = 0;
+  std::uint32_t forcedResets = 0;  // tests: kernel resets decided because of forceReset (hold release, reroute)
+  // info (Render serial writes at the end of BinauralSelect; any thread reads one block's values:
+  // seqlock on infoSeq, BinauralPublishInfo / GetBinauralInfo)
+  std::atomic<std::uint32_t> infoSeq{0};
+  std::atomic<std::uint32_t> infoRequested{0}, infoModeWeight{0}, infoVoiceLimit{0}, infoVoicesBinaural{0},
+      infoVoicesFull{0}, infoKernelPeak{0};
 };
 
 struct TransportPriv {  // core's UpdateTransport when no music system is present
@@ -929,6 +999,9 @@ struct System::Impl {
   DspPriv dp;
   SelectPriv sel;
   RenderPriv rd;
+  BinauralPriv bin;  // WP-06
+  OutputProfilePriv prof;     // WP-07: output profiles (output_profile.hpp)
+  OutputStagePriv outStage;   // WP-07: runtime-owned output stage (output_stage.hpp)
   TransportPriv tp;
   PublishPriv pub;
 
@@ -1122,6 +1195,10 @@ void AnalysisMaintain(Impl& im) noexcept;                   // Render (MixBuses,
 bool AnalysisLoudness(const Impl& im, SlotIndex bus, float* shortTerm, float* integrated) noexcept;  // Publish
 void AnalysisPublish(Impl& im) noexcept;                    // Publish
 void AnalysisSwap(Impl& im) noexcept;                       // Update (owner thread)
+
+// --- Device-adaptive audio (WP-06; binaural_host.hpp has the rest) -----------------------------
+snd_result InitBinaural(Impl& im) noexcept;  // Create
+void RunOutputChain(Impl& im) noexcept;      // Render (MixBuses, before AnalysisMixOutput), output_chain.cpp
 
 }  // namespace snd::core
 

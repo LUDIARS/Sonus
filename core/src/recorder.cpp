@@ -996,6 +996,39 @@ snd_result System::SetReverbZone(snd_emitter_handle emitter, Id bus, float amoun
   return ResultOf(RecordVariant(im, *pr, c));
 }
 
+// ---------------------------------------------------------------------------
+// WP-07: output profiles (D-228 / D-229). ApplySnapshot variants 2..4, must-deliver, never
+// coalesced (the fallback keeps no variant): refused like the other variant commands.
+// ---------------------------------------------------------------------------
+snd_result System::SetOutputDevice(const profile::DeviceInput& device) noexcept {
+  SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
+  if (device.kind >= profile::kMaskBits || device.transport >= profile::kMaskBits ||
+      device.layout > SND_SPEAKER_LAYOUT_OTHER) {
+    return SND_ERR_INVALID_ARGUMENT;
+  }
+  const std::uint32_t channels = device.channels > 0xFFu ? 0xFFu : device.channels;
+  const cmd::ApplySnapshot c{device.kind, 0.0f, 0.0f, cmd::OutputDeviceReserved(device.transport, device.layout, channels)};
+  return ResultOf(RecordVariant(im, *pr, c));
+}
+snd_result System::SetOutputProfileMode(std::uint32_t mode) noexcept {
+  SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
+  if (mode > SND_OUTPUT_PROFILE_OFF) return SND_ERR_INVALID_ARGUMENT;
+  return ResultOf(RecordVariant(im, *pr, cmd::ApplySnapshot{0u, 0.0f, 0.0f, cmd::OutputModeReserved(mode, 0u, 0u)}));
+}
+snd_result System::SelectOutputProfile(std::uint32_t kind, Id profileId) noexcept {
+  SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
+  if (kind >= profile::kMaskBits) return SND_ERR_INVALID_ARGUMENT;
+  const std::uint32_t flags =
+      cmd::kOutputModeFlagSelect | (kind == 0u && profileId == 0u ? cmd::kOutputModeFlagFreeze : 0u);
+  const cmd::ApplySnapshot c{profileId, 0.0f, 0.0f, cmd::OutputModeReserved(SND_OUTPUT_PROFILE_MANUAL, kind, flags)};
+  return ResultOf(RecordVariant(im, *pr, c));
+}
+snd_result System::SetOutputLatencyOffset(double seconds) noexcept {
+  SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
+  if (!std::isfinite(seconds) || seconds < -1.0 || seconds > 1.0) return SND_ERR_INVALID_ARGUMENT;
+  return ResultOf(RecordVariant(im, *pr, cmd::LatencyOffsetCommand(seconds)));
+}
+
 System::VoiceFxStats System::GetVoiceFxStats() const noexcept {
   const Impl& im = *impl_;
   VoiceFxStats s;

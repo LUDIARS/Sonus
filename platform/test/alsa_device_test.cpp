@@ -11,17 +11,21 @@
 
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "snd/base/allocator.hpp"
 #include "snd/platform/audio_driver.hpp"
 #include "snd/platform/clock.hpp"
 #include "snd/platform/cpu.hpp"
+#include "snd/platform/device_info.hpp"
 #include "snd/platform/output_device.hpp"
+#include "linux/alsa_endpoint_info.hpp"
 #include "snd/test/rt_guard.hpp"
 #include "snd/test/test.hpp"
 
@@ -375,4 +379,275 @@ SND_TEST(Alsa, AudioDriverOverFilePluginUnderStress) {
   SND_CHECK_EQ(valid + s.core.lostFrames, s.core.framesConsumed);
   SND_CHECK(silent >= s.core.lostFrames);
   SND_CHECK_EQ(s.workgroup, WorkgroupJoinResult::NoWorkgroup);
+}
+
+// ---- Device info (D-226, WP-02): what a successful open publishes ----
+
+namespace {
+
+struct InfoEvents {
+  std::atomic<std::uint32_t> lost{0}, changed{0};
+  std::atomic<std::uint32_t> changedWithoutLost{0};
+  // Generation seen by the listener when CHANGED arrives: the info was published before it.
+  std::atomic<std::uint32_t> genAtChanged{0};
+  PlatformOutputDevice* device = nullptr;
+  static void Fn(void* u, const snd::DeviceEvent* e) {
+    auto* s = static_cast<InfoEvents*>(u);
+    if (e->kind == SND_DEVICE_EVENT_LOST) {
+      s->lost.fetch_add(1);
+    } else if (e->kind == SND_DEVICE_EVENT_CHANGED) {
+      if (s->changed.load() >= s->lost.load()) s->changedWithoutLost.fetch_add(1);
+      s->changed.fetch_add(1);
+      // Test only: the info lock is never held together with the event lock.
+      s->genAtChanged.store(s->device->CurrentDeviceInfo(nullptr));
+    }
+  }
+};
+
+bool ZeroInfo(const DeviceInfo& d) {
+  if (d.kind != 0u || d.transport != 0u || d.speakerMask != 0u || d.flags != 0u) return false;
+  for (char c : d.name) {
+    if (c != '\0') return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+SND_TEST(Alsa, OpenPublishesTheDeviceInfoOnce) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  OutputDeviceOptions o = Options("sndnull", kNullConfig);
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, acc, &o);
+  SND_REQUIRE(d != nullptr);
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 0u);
+  Ramp r;
+  SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  // A private configuration says nothing about the hardware: unknown, with the PCM name.
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(info.speakerMask, 0u);
+  SND_CHECK_EQ(info.flags, 0u);
+  SND_CHECK_EQ(std::string(info.name), std::string("sndnull"));
+  SND_REQUIRE(d->Start());
+  SND_CHECK(WaitCalls(r, 3));
+  d->Stop();
+  d->Close();
+  // Same device again: identical info, not republished; the info of the last open stays after Close.
+  SND_REQUIRE(d->Open(snd::DeviceDesc{44100, 1, 128, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  d->Close();
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(std::string(info.name), std::string("sndnull"));
+  DestroyOutputDevice(d, acc);
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+SND_TEST(Alsa, FailedOpenPublishesNothing) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  const char* names[] = {"does-not-exist", "hw:99,0"};
+  for (const char* name : names) {
+    // Private configuration (no such PCM) and the system configuration (no such card).
+    for (int priv = 1; priv >= 0; --priv) {
+      OutputDeviceOptions o = Options(name, priv != 0 ? kNullConfig : nullptr);
+      PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, acc, &o);
+      SND_REQUIRE(d != nullptr);
+      Ramp r;
+      SND_CHECK(!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+      DeviceInfo info;
+      SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 0u);
+      SND_CHECK(ZeroInfo(info));
+      DestroyOutputDevice(d, acc);
+    }
+  }
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+// The system configuration's "null" PCM (alsa.conf) without a private configuration: the
+// non-private path reads snd_pcm_info (no card) and reports UNKNOWN with the PCM name.
+SND_TEST(Alsa, SystemNullPcmIsUnknown) {
+  OutputDeviceOptions o = Options("null", nullptr);
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+  SND_REQUIRE(d != nullptr);
+  Ramp r;
+  if (!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r)) {
+    snd::test::Note("system \"null\" PCM not available here: not checked");
+    DestroyOutputDevice(d, snd::base::DefaultAllocator());
+    return;
+  }
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(std::string(info.name), std::string("null"));
+  d->Close();
+  DestroyOutputDevice(d, snd::base::DefaultAllocator());
+}
+
+// D-63 loss and re-open (pipe reader exits -> -EIO; pattern of indep_alsa_test.cpp): after several
+// losses and successful re-opens of the same PCM the generation is still 1 (no re-open published a
+// different info), the info is current when CHANGED arrives, and no CHANGED comes without a LOST.
+SND_TEST(Alsa, ReopenAfterLossKeepsTheGeneration) {
+  signal(SIGPIPE, SIG_IGN);  // the pipe reader exits on purpose
+  const char* cfg =
+      "pcm.dnull { type null } "
+      "pcm.dpipe { type file slave.pcm \"dnull\" file \"|head -c 60000 >/dev/null\" format \"raw\" }";
+  OutputDeviceOptions o = Options("dpipe", cfg);
+  o.reopenIntervalMs = 30;
+  PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+  SND_REQUIRE(d != nullptr);
+  InfoEvents ev;
+  ev.device = d;
+  d->SetEventListener(&InfoEvents::Fn, &ev);
+  Ramp r;
+  SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+  SND_CHECK_EQ(d->CurrentDeviceInfo(nullptr), 1u);
+  SND_REQUIRE(d->Start());
+  const std::uint64_t deadline = MonotonicNanoseconds() + 5000000000ull;
+  while (ev.changed.load() < 2u && MonotonicNanoseconds() < deadline) SleepFor(1000000);
+  d->Stop();
+  const DeviceStats st = d->Stats();
+  snd::test::Note("lost %u changed %u reopens %llu", ev.lost.load(), ev.changed.load(),
+                  static_cast<unsigned long long>(st.reopens));
+  SND_CHECK(ev.lost.load() >= 2u);
+  SND_CHECK(ev.changed.load() >= 2u);
+  SND_CHECK_EQ(ev.changedWithoutLost.load(), 0u);
+  SND_CHECK_EQ(ev.genAtChanged.load(), 1u);
+  DeviceInfo info;
+  SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+  SND_CHECK_EQ(std::string(info.name), std::string("dpipe"));
+  SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+  d->SetEventListener(nullptr, nullptr);
+  d->Close();
+  DestroyOutputDevice(d, snd::base::DefaultAllocator());
+}
+
+// ---- Review round 1 ----
+
+namespace {
+
+// Counts the allocations made through it; when armed, the allocation with index `failAt` (0-based,
+// counted from Arm) returns null.
+class FailingAllocator final : public snd::IAllocator {
+ public:
+  explicit FailingAllocator(snd::IAllocator& up) noexcept : up_(up) {}
+  void* Allocate(std::size_t bytes, std::size_t align, snd::MemTag tag) override {
+    const std::uint32_t i = count_++;
+    if (armed_ && i == failAt_) return nullptr;
+    return up_.Allocate(bytes, align, tag);
+  }
+  void Free(void* p, snd::MemTag tag) override { up_.Free(p, tag); }
+  void Arm(bool on, std::uint32_t failAt) {
+    armed_ = on;
+    failAt_ = failAt;
+    count_ = 0;
+  }
+  std::uint32_t Count() const { return count_; }
+
+ private:
+  snd::IAllocator& up_;
+  std::uint32_t count_ = 0;
+  std::uint32_t failAt_ = 0;
+  bool armed_ = false;
+};
+
+}  // namespace
+
+// An open that fails after the PCM itself opened (allocation of the period buffers) publishes
+// nothing either. The allocation indices are counted from a successful Open, not hard-coded.
+SND_TEST(Alsa, OpenFailingAfterThePcmOpenedPublishesNothing) {
+  snd::base::AccountingAllocator acc(snd::base::DefaultAllocator());
+  FailingAllocator fail(acc);
+  std::uint32_t allocsInOpen = 0;
+  {
+    OutputDeviceOptions o = Options("sndnull", kNullConfig);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, fail, &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    fail.Arm(false, 0);
+    SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+    allocsInOpen = fail.Count();
+    SND_CHECK_EQ(d->CurrentDeviceInfo(nullptr), 1u);
+    d->Close();
+    DestroyOutputDevice(d, fail);
+  }
+  snd::test::Note("allocations in a successful Open: %u", allocsInOpen);
+  SND_REQUIRE(allocsInOpen >= 2u);  // at least the two period buffers
+  for (std::uint32_t k = 0; k < allocsInOpen; ++k) {
+    OutputDeviceOptions o = Options("sndnull", kNullConfig);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, fail, &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    fail.Arm(true, k);
+    SND_CHECK_MSG(!d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r),
+                  "allocation %u failed", k);
+    fail.Arm(false, 0);
+    DeviceInfo info;
+    SND_CHECK_MSG(d->CurrentDeviceInfo(&info) == 0u, "allocation %u failed", k);
+    SND_CHECK(ZeroInfo(info));
+    DestroyOutputDevice(d, fail);
+  }
+  SND_CHECK_EQ(acc.TotalUsed(), 0u);
+}
+
+// A private configuration says nothing about the hardware even when its PCMs carry the names of
+// alsa-lib's hdmi / iec958 aliases: UNKNOWN, with the PCM name (the backend passes privateConfig).
+SND_TEST(Alsa, PrivateConfigAliasNamesAreUnknown) {
+  const char* cfg = "pcm.hdmi { type null } pcm.iec958 { type null }";
+  for (const char* name : {"hdmi", "iec958"}) {
+    OutputDeviceOptions o = Options(name, cfg);
+    PlatformOutputDevice* d = CreateOutputDevice(OutputBackend::Alsa, snd::base::DefaultAllocator(), &o);
+    SND_REQUIRE(d != nullptr);
+    Ramp r;
+    SND_REQUIRE(d->Open(snd::DeviceDesc{48000, 2, 256, 0}, &Ramp::Callback, &r));
+    DeviceInfo info;
+    SND_CHECK_EQ(d->CurrentDeviceInfo(&info), 1u);
+    SND_CHECK_EQ(info.kind, SND_DEVICE_KIND_UNKNOWN);
+    SND_CHECK_EQ(info.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+    SND_CHECK_EQ(std::string(info.name), std::string(name));
+    d->Close();
+    DestroyOutputDevice(d, snd::base::DefaultAllocator());
+  }
+}
+
+// The glue's bounded copy of the PCM name: up to 255 bytes reach the sanitiser (which truncates at
+// 127 and says so); a longer name is cut at a code point boundary and flagged, never "replaced".
+SND_TEST(Alsa, LongPcmNamesKeepTheTruncatedFlag) {
+  using snd::platform::detail::AlsaEndpointRaw;
+  using snd::platform::detail::MapAlsaEndpoint;
+  using snd::platform::detail::ReadAlsaEndpointRaw;
+  struct Case {
+    std::string name;
+    std::uint32_t flags;
+    std::string want;
+  };
+  const std::string ja = "\xE3\x81\x82";  // 3 bytes
+  const Case cases[] = {
+      {std::string(127, 'a'), 0u, std::string(127, 'a')},
+      {std::string(128, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(200, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(300, 'a'), SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+      {std::string(125, 'a') + ja + "b", SND_DEVICE_INFO_NAME_TRUNCATED, std::string(125, 'a')},
+      // A multi-byte character across the glue's 255-byte limit: cut before it, not "replaced".
+      {std::string(254, 'a') + ja, SND_DEVICE_INFO_NAME_TRUNCATED, std::string(127, 'a')},
+  };
+  for (const Case& c : cases) {
+    AlsaEndpointRaw raw;
+    ReadAlsaEndpointRaw(nullptr, c.name.c_str(), true, &raw);
+    const DeviceInfo d = MapAlsaEndpoint(raw);
+    SND_CHECK_MSG(d.flags == c.flags, "%zu bytes: flags %u", c.name.size(), d.flags);
+    SND_CHECK_EQ(std::string(d.name), c.want);
+  }
+  AlsaEndpointRaw raw;
+  ReadAlsaEndpointRaw(nullptr, (std::string(254, 'a') + ja).c_str(), true, &raw);
+  SND_CHECK(raw.pcmNameCut);
+  SND_CHECK_EQ(std::strlen(raw.pcmName), 254u);  // cut at the code point boundary
+  ReadAlsaEndpointRaw(nullptr, std::string(255, 'a').c_str(), true, &raw);
+  SND_CHECK(!raw.pcmNameCut);
+  ReadAlsaEndpointRaw(nullptr, std::string(256, 'a').c_str(), true, &raw);
+  SND_CHECK(raw.pcmNameCut);
+  ReadAlsaEndpointRaw(nullptr, nullptr, false, &raw);
+  SND_CHECK(!raw.pcmNameCut);
+  SND_CHECK_EQ(raw.pcmName[0], '\0');
 }

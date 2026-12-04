@@ -120,18 +120,20 @@ SpatialGain ListenerMix(const Impl& im, SlotIndex em, const PlaybackEmitter* fro
       const SlotIndex s = em * im.cfg.maxListeners + l;
       if (!base::rows::IsLive(t.Spatial.rows, s) || !SND_R(Spatial_valid)[s]) continue;
       sample = {SND_R(Spatial_distance)[s], SND_R(Spatial_shapeSpread)[s], SND_R(Spatial_dopplerRatio)[s],
-                SND_R(Spatial_coneAngle)[s], SND_R(Spatial_azimuth)[s]};
+                SND_R(Spatial_coneAngle)[s], SND_R(Spatial_azimuth)[s], SND_R(Spatial_direction)[s]};
     }
     const float d = sample.distance;
     if (nearest == kNoSlot || d < nearestD) { nearest = l; nearestD = d; }
     const float weight = im.cfg.listenerMode == SND_LISTENER_WEIGHTED ? SND_R(Listener_weight)[l] : 1;
-    mix.listeners[mix.count++] = ListenerContribution{l, sample.azimuth, std::max(0.0f, weight), 0, 1, 0};
+    mix.listeners[mix.count++] =
+        ListenerContribution{l, sample.azimuth, std::max(0.0f, weight), 0, 1, 0, sample.direction, sample.distance};
     hasWeight |= weight > 0;
   }
   if (nearest == kNoSlot) return out;
   if (im.cfg.listenerMode == SND_LISTENER_NEAREST) {
     mix.count = 1;
-    mix.listeners[0] = ListenerContribution{nearest, samples[nearest].azimuth, 1, 0, 1, 0};
+    mix.listeners[0] = ListenerContribution{nearest, samples[nearest].azimuth, 1, 0, 1, 0, samples[nearest].direction,
+                                            samples[nearest].distance};
   } else if (!hasWeight) {
     for (unsigned i = 0; i < mix.count; ++i) mix.listeners[i].weight = 1;
   }
@@ -523,7 +525,9 @@ void EvaluateDspParams(Impl& im) noexcept {
         request = SnapshotActionRamp(request, ts.weight, ts.start, ts.duration);
       }
     }
-    const float w = RampValue(request, endClock);
+    // WP-07 (O8): the output profile's own weight adds to the game's (bit-identical while it is 0).
+    const float pw = RampValue(im.prof.snapWeight[s], endClock);
+    const float w = pw == 0.0f ? RampValue(request, endClock) : std::min(1.0f, RampValue(request, endClock) + pw);
     sw[d] = w;
     if (w == 0.0f) continue;
     const SnapDef& def = im.snapDefs[s];

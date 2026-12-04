@@ -65,3 +65,17 @@ endforeach()
 snd_add_test(buildtool_indep_s7_recheck_test
   SOURCES indep_s7_recheck_test.cpp
   LINK sonus_buildtool sonus_mocks)
+
+# Bank format 2.2 (D-233 / D-234): project kind outputProfile -> OPRF, read back by ParseBank.
+snd_add_test(buildtool_output_profile_test
+  SOURCES output_profile_build_test.cpp
+  LINK sonus_buildtool sonus_bank sonus_mocks)
+target_compile_definitions(buildtool_output_profile_test PRIVATE
+  SND_BUILDTOOL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
+  SND_OP_TYPES_H="${PROJECT_SOURCE_DIR}/contract/public/include/snd/types.h")
+
+# WP-09 independent tests: project kind outputProfile -> OPRF (project-format.md, bank-format.md §6).
+snd_add_test(buildtool_indep_output_profile_test
+  SOURCES indep_output_profile_test.cpp
+  LINK sonus_buildtool sonus_bank sonus_mocks)
+set_tests_properties(buildtool_indep_output_profile_test PROPERTIES TIMEOUT 600)

@@ -13,7 +13,12 @@ snd_add_module(api
 add_library(sonus STATIC
   compose/compose.cpp
   compose/config_check.cpp
-  compose/c_api.cpp)
+  compose/c_api.cpp
+  compose/c_api_device.cpp
+  compose/device_info.cpp
+  compose/device_profile_hook.cpp
+  compose/c_api_profile.cpp
+  compose/c_api_binaural.cpp)
 add_library(sonus::sonus ALIAS sonus)
 target_include_directories(sonus PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compose)
 target_link_libraries(sonus

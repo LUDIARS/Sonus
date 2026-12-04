@@ -24,6 +24,8 @@ set(_snd_platform_sources
   src/audio_driver.cpp
   src/workgroup_common.cpp
   src/common/device_callback.cpp
+  src/common/device_kind.cpp
+  src/common/device_name.cpp
   src/common/sample_format.cpp
   src/common/stream_policy.cpp)
 
@@ -35,6 +37,7 @@ if(WIN32)
     src/windows/mmcss_workgroup.cpp
     src/windows/wasapi_format.cpp
     src/windows/wasapi_notification_client.cpp
+    src/windows/wasapi_endpoint_info.cpp
     src/windows/wasapi_enumerate.cpp
     src/windows/wasapi_output_device.cpp
     src/windows/wide_string.cpp)
@@ -64,6 +67,7 @@ else()
       list(APPEND _snd_platform_sources
         src/linux/alsa_pcm.cpp
         src/linux/alsa_enumerate.cpp
+        src/linux/alsa_endpoint_info.cpp
         src/linux/alsa_output_device.cpp)
       list(APPEND _snd_platform_libs ALSA::ALSA)
       list(APPEND _snd_platform_defs SND_PLATFORM_HAVE_ALSA=1)

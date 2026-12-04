@@ -17,7 +17,11 @@ set(SND_DSP_TEST_SOURCES
   # Stage 7-D: FFT, time stretch, convolution (D-208..D-215).
   fft_test.cpp
   time_stretch_test.cpp
-  convolution_test.cpp)
+  convolution_test.cpp
+  # Device-adaptive audio: parametric binaural kernel (FINAL F8, S10).
+  binaural_test.cpp
+  # Independent tester of WP-04 (attack surface of the brief).
+  indep_binaural_test.cpp)
 
 snd_add_test(dsp_test
   SOURCES ${SND_DSP_TEST_SOURCES}

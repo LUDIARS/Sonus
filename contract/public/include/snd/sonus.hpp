@@ -120,6 +120,111 @@ enum class OutputKind : std::uint32_t {
   Manual = SND_OUTPUT_MANUAL,
 };
 
+// 1.3 (D-221, D-222): output device facts (snd_output_device_info).
+enum class DeviceKind : std::uint32_t {
+  Unknown = SND_DEVICE_KIND_UNKNOWN,
+  BuiltinSpeaker = SND_DEVICE_KIND_BUILTIN_SPEAKER,
+  BuiltinEarpiece = SND_DEVICE_KIND_BUILTIN_EARPIECE,
+  Speakers = SND_DEVICE_KIND_SPEAKERS,
+  Headphones = SND_DEVICE_KIND_HEADPHONES,
+  Headset = SND_DEVICE_KIND_HEADSET,
+  LineOut = SND_DEVICE_KIND_LINE_OUT,
+  Hdmi = SND_DEVICE_KIND_HDMI,
+  Spdif = SND_DEVICE_KIND_SPDIF,
+  Bluetooth = SND_DEVICE_KIND_BLUETOOTH,
+  BluetoothHeadphones = SND_DEVICE_KIND_BLUETOOTH_HEADPHONES,
+  BluetoothHeadset = SND_DEVICE_KIND_BLUETOOTH_HEADSET,
+  BluetoothSpeaker = SND_DEVICE_KIND_BLUETOOTH_SPEAKER,
+  ExternalDac = SND_DEVICE_KIND_EXTERNAL_DAC,
+  Network = SND_DEVICE_KIND_NETWORK,
+  CarAudio = SND_DEVICE_KIND_CAR_AUDIO,
+  HearingAid = SND_DEVICE_KIND_HEARING_AID,
+  Virtual = SND_DEVICE_KIND_VIRTUAL,
+};
+
+enum class DeviceTransport : std::uint32_t {
+  Unknown = SND_DEVICE_TRANSPORT_UNKNOWN,
+  Builtin = SND_DEVICE_TRANSPORT_BUILTIN,
+  Analog = SND_DEVICE_TRANSPORT_ANALOG,
+  Usb = SND_DEVICE_TRANSPORT_USB,
+  Bluetooth = SND_DEVICE_TRANSPORT_BLUETOOTH,
+  BluetoothLe = SND_DEVICE_TRANSPORT_BLUETOOTH_LE,
+  Hdmi = SND_DEVICE_TRANSPORT_HDMI,
+  Displayport = SND_DEVICE_TRANSPORT_DISPLAYPORT,
+  Spdif = SND_DEVICE_TRANSPORT_SPDIF,
+  Thunderbolt = SND_DEVICE_TRANSPORT_THUNDERBOLT,
+  Firewire = SND_DEVICE_TRANSPORT_FIREWIRE,
+  Pci = SND_DEVICE_TRANSPORT_PCI,
+  Network = SND_DEVICE_TRANSPORT_NETWORK,
+  Virtual = SND_DEVICE_TRANSPORT_VIRTUAL,
+};
+
+enum class SpeakerLayout : std::uint32_t {
+  Unknown = SND_SPEAKER_LAYOUT_UNKNOWN,
+  Mono = SND_SPEAKER_LAYOUT_MONO,
+  Stereo = SND_SPEAKER_LAYOUT_STEREO,
+  Quad = SND_SPEAKER_LAYOUT_QUAD,
+  Surround5 = SND_SPEAKER_LAYOUT_SURROUND_5,
+  Surround7 = SND_SPEAKER_LAYOUT_SURROUND_7,
+  Other = SND_SPEAKER_LAYOUT_OTHER,
+};
+
+enum class DeviceInfoSource : std::uint32_t {
+  None = SND_DEVICE_INFO_SOURCE_NONE,
+  Platform = SND_DEVICE_INFO_SOURCE_PLATFORM,
+  Host = SND_DEVICE_INFO_SOURCE_HOST,
+};
+
+enum class DeviceRawSource : std::uint32_t {
+  None = SND_DEVICE_RAW_NONE,
+  Android = SND_DEVICE_RAW_ANDROID,
+};
+
+// 1.3 (D-227, D-228): output profiles (Config::outputProfileMode, snd_output_profile_state).
+enum class OutputProfileMode : std::uint32_t {
+  Auto = SND_OUTPUT_PROFILE_AUTO,
+  Manual = SND_OUTPUT_PROFILE_MANUAL,
+  Off = SND_OUTPUT_PROFILE_OFF,
+};
+
+enum class SpatialMode : std::uint32_t {
+  Inherit = SND_SPATIAL_MODE_INHERIT,
+  Pan = SND_SPATIAL_MODE_PAN,
+  Binaural = SND_SPATIAL_MODE_BINAURAL,
+};
+
+enum class LatencyPolicy : std::uint32_t {
+  Inherit = SND_LATENCY_POLICY_INHERIT,
+  Device = SND_LATENCY_POLICY_DEVICE,
+  DevicePlusOffset = SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET,
+  OffsetOnly = SND_LATENCY_POLICY_OFFSET_ONLY,
+};
+
+enum class OutputStage : std::uint32_t {
+  Inherit = SND_OUTPUT_STAGE_INHERIT,
+  Off = SND_OUTPUT_STAGE_OFF,
+  CompactSpeaker = SND_OUTPUT_STAGE_COMPACT_SPEAKER,
+  Television = SND_OUTPUT_STAGE_TELEVISION,
+};
+
+enum class OutputProfileSource : std::uint32_t {
+  None = SND_OUTPUT_PROFILE_SOURCE_NONE,
+  Builtin = SND_OUTPUT_PROFILE_SOURCE_BUILTIN,
+  Bank = SND_OUTPUT_PROFILE_SOURCE_BANK,
+};
+
+// 1.3 (D-236): binaural rendering (Config::binauralQuality, snd_binaural_info).
+enum class BinauralQuality : std::uint32_t {
+  Basic = SND_BINAURAL_QUALITY_BASIC,
+  Pinna = SND_BINAURAL_QUALITY_PINNA,
+};
+
+enum class BinauralPath : std::uint32_t {
+  None = SND_BINAURAL_PATH_NONE,
+  Voice = SND_BINAURAL_PATH_VOICE,
+  Virtualiser = SND_BINAURAL_PATH_VIRTUALISER,
+};
+
 enum class LogLevel : std::uint32_t {
   Debug = SND_LOG_DEBUG,
   Info = SND_LOG_INFO,
@@ -180,6 +285,32 @@ using Timing = snd_timing;
 using Callbacks = snd_callbacks;
 using UserBufferDesc = snd_user_buffer_desc;
 using InputDesc = snd_input_desc;
+// 1.3 (D-223..D-236): caller-sized structs; use the Make* helpers below (zero + struct_size).
+using OutputDeviceInfo = snd_output_device_info;
+using OutputDeviceReport = snd_output_device_report;
+using DeviceChangedFn = snd_device_changed_fn;
+using OutputProfileState = snd_output_profile_state;
+using BinauralInfo = snd_binaural_info;
+inline OutputDeviceInfo MakeOutputDeviceInfo() noexcept {
+  OutputDeviceInfo v{};
+  v.struct_size = static_cast<std::uint32_t>(sizeof(OutputDeviceInfo));
+  return v;
+}
+inline OutputDeviceReport MakeOutputDeviceReport() noexcept {
+  OutputDeviceReport v{};
+  snd_output_device_report_init(&v);  // latency -1.0 = not reported
+  return v;
+}
+inline OutputProfileState MakeOutputProfileState() noexcept {
+  OutputProfileState v{};
+  v.struct_size = static_cast<std::uint32_t>(sizeof(OutputProfileState));
+  return v;
+}
+inline BinauralInfo MakeBinauralInfo() noexcept {
+  BinauralInfo v{};
+  v.struct_size = static_cast<std::uint32_t>(sizeof(BinauralInfo));
+  return v;
+}
 
 // "When" (8.2): factories for every kind. Layout = snd_when.
 class When {
@@ -285,6 +416,7 @@ struct Config {
   SND_CONFIG_TOP_1_2_HOST(SND_CONFIG_CPP_FIELD)  // contract 1.2 (fileSystemRoot, outputKind; D-102, D-103)
   SND_CONFIG_TOP_S3_VOICE_FX(SND_CONFIG_CPP_FIELD)  // stage 3 (maxVoiceEffects .. voiceEffectSettings; D-132)
   SND_CONFIG_TOP_S3_SPATIAL(SND_CONFIG_CPP_FIELD)
+  SND_CONFIG_TOP_1_3(SND_CONFIG_CPP_FIELD)  // contract 1.3 (outputProfileMode .. outputDownmix; D-220)
   MemoryConfig memory;
   CommandsConfig commands;
   JobsConfig jobs;
@@ -313,6 +445,7 @@ inline void ToC(const Config& in, snd_config* out) noexcept {
   SND_CONFIG_TOP_1_2_HOST(SND_TO_C_TOP)
   SND_CONFIG_TOP_S3_VOICE_FX(SND_TO_C_TOP)
   SND_CONFIG_TOP_S3_SPATIAL(SND_TO_C_TOP)
+  SND_CONFIG_TOP_1_3(SND_TO_C_TOP)
   SND_CONFIG_MEMORY(SND_TO_C_MEMORY)
   SND_CONFIG_COMMANDS(SND_TO_C_COMMANDS)
   SND_CONFIG_JOBS(SND_TO_C_JOBS)
@@ -389,6 +522,34 @@ inline Result AdvanceOutput(System* sys, std::uint32_t periods, float* out = nul
 }
 inline Result SetCallbacks(System* sys, const Callbacks* callbacks) noexcept {
   return detail::R(snd_set_callbacks(sys, callbacks));
+}
+
+// ---------------------------------------------------------------------------
+// Output device, output profiles, binaural (1.3, D-220..D-239)
+// ---------------------------------------------------------------------------
+inline Result GetOutputDeviceInfo(const System* sys, OutputDeviceInfo* out) noexcept {
+  return detail::R(snd_get_output_device_info(sys, out));
+}
+inline Result SetDeviceCallback(System* sys, DeviceChangedFn fn, void* user) noexcept {
+  return detail::R(snd_set_device_callback(sys, fn, user));
+}
+inline Result ReportOutputDevice(System* sys, const OutputDeviceReport* report) noexcept {
+  return detail::R(snd_report_output_device(sys, report));
+}
+inline Result SetOutputProfileMode(System* sys, OutputProfileMode mode) noexcept {
+  return detail::R(snd_set_output_profile_mode(sys, static_cast<snd_output_profile_mode>(mode)));
+}
+inline Result SelectOutputProfile(System* sys, DeviceKind kind, Id profile = 0) noexcept {
+  return detail::R(snd_select_output_profile(sys, static_cast<snd_device_kind>(kind), profile));
+}
+inline Result SetOutputLatencyOffset(System* sys, double seconds) noexcept {
+  return detail::R(snd_set_output_latency_offset(sys, seconds));
+}
+inline Result GetOutputProfileState(const System* sys, OutputProfileState* out) noexcept {
+  return detail::R(snd_get_output_profile_state(sys, out));
+}
+inline Result GetBinauralInfo(const System* sys, BinauralInfo* out) noexcept {
+  return detail::R(snd_get_binaural_info(sys, out));
 }
 
 // ---------------------------------------------------------------------------

@@ -119,3 +119,51 @@ snd_add_test(indep_g1_stop_test SOURCES indep_g1_stop_test.cpp LINK ${_core_test
 snd_add_test(core_g1_scene_test SOURCES core_g1_scene_test.cpp LINK ${_core_test_link})
 
 target_sources(indep_g1_routing_test PRIVATE indep_g1_wire_test.cpp)
+
+# Device-adaptive audio (WP-06 step 0): render goldens captured from the core sources of 979a121
+# before any binaural / output-profile change; bit-exact in every configuration.
+snd_add_test(core_render_baseline_test SOURCES core_render_baseline_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+# Device-adaptive audio (WP-06): binaural hosting, thinning, kernel cap, virtualiser.
+# Repeat under TSan: ctest --repeat until-fail:20 -R core_binaural_test
+snd_add_test(core_binaural_test SOURCES core_binaural_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_binaural_test PROPERTIES TIMEOUT 600)
+# Binaural load: 128 real 3D voices < 30 % of the block (enforced in Release); kernel cap in every build.
+snd_add_test(core_binaural_load_test SOURCES core_binaural_load_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_binaural_load_test PROPERTIES TIMEOUT 300)
+# Device-adaptive audio (WP-06), independent tester: binaural hosting from FINAL.md and the brief.
+snd_add_test(indep_core_binaural_test SOURCES indep_core_binaural_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_binaural_test PROPERTIES TIMEOUT 600)
+# Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_binaural_mt_test
+snd_add_test(indep_core_binaural_mt_test SOURCES indep_core_binaural_mt_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_binaural_mt_test PROPERTIES TIMEOUT 600)
+# F-2: snd_get_binaural_info read by other threads gives one block's values (independent; run under TSan too).
+snd_add_test(indep_core_binaural_info_test SOURCES indep_core_binaural_info_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_binaural_info_test PROPERTIES TIMEOUT 600)
+# Device-adaptive audio (WP-07), independent tester: output profiles (selection oracle, recorded inputs,
+# switching, latency policy, replay) and the output stage as a black box, from FINAL.md and the brief.
+# Repeat under TSan: ctest --repeat until-fail:20 -R indep_core_output_profile_test
+snd_add_test(indep_core_output_profile_test SOURCES indep_core_output_profile_test.cpp LINK ${_core_test_link} sonus_music)
+set_tests_properties(indep_core_output_profile_test PROPERTIES TIMEOUT 600)
+# Independent tests of bank profile rows (OPRF, bank format 2.2) through core (WP-09, seam S7).
+snd_add_test(indep_core_output_profile_bank_test SOURCES indep_core_output_profile_bank_test.cpp LINK ${_core_test_link})
+set_tests_properties(indep_core_output_profile_bank_test PROPERTIES TIMEOUT 600)
+# The output stage as a black box; "off" against WP-06's baseline goldens (read only, compare mode).
+snd_add_test(indep_core_output_stage_test SOURCES indep_core_output_stage_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(indep_core_output_stage_test PROPERTIES TIMEOUT 600)
+# Device-adaptive audio (WP-07): output profiles. Pure selection model.
+snd_add_test(core_output_profile_select_test SOURCES core_output_profile_select_test.cpp LINK ${_core_test_link})
+# Output profiles in core: inputs, selection, switching, snapshot layer, latency, live override.
+# Repeat under TSan: ctest --repeat until-fail:20 -R core_output_profile_test
+snd_add_test(core_output_profile_test SOURCES core_output_profile_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_output_profile_test PROPERTIES TIMEOUT 300)
+# The runtime-owned output stage; "off" is checked against WP-06's baseline goldens (read only).
+snd_add_test(core_output_stage_test SOURCES core_output_stage_test.cpp LINK ${_core_test_link}
+  GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(core_output_stage_test PROPERTIES TIMEOUT 600)
+# Output stage load: 128 real voices with the COMPACT_SPEAKER stage < 30 % of the block (enforced in Release).
+snd_add_test(core_output_stage_load_test SOURCES core_output_stage_load_test.cpp LINK ${_core_test_link})
+set_tests_properties(core_output_stage_load_test PROPERTIES TIMEOUT 300)
+# Bank format 2.2 OPRF rows through the core reader (seam S7, WP-09): banks built by the build tool.
+snd_add_test(core_output_profile_bank_test SOURCES core_output_profile_bank_test.cpp LINK ${_core_test_link})

@@ -6,6 +6,7 @@
 
 #include <mutex>
 
+#include "apple/endpoint_logic.hpp"
 #include "apple/ios_audio_session.hpp"
 #include "backends.hpp"
 #include "common/owned_string.hpp"
@@ -40,6 +41,58 @@ NSString* CategoryFor(SessionCategory c) {
     case SessionCategory::Playback: break;
   }
   return AVAudioSessionCategoryPlayback;
+}
+
+// AVAudioSessionPort* -> WP-02's integer for the iOS table (common/device_kind.cpp kIosRows);
+// 0 = an unknown string (UNKNOWN in the table, no guess).
+// UNVERIFIED(AVAudioSessionPort* names and availability): no iOS SDK in the build container; the
+// six ports under @available are taken as newer than the deployment target (iOS 14 in README) -
+// on an older system they stay 0.
+std::uint8_t IosPortType(NSString* type) {
+  if (type == nil) return 0;
+  if ([type isEqualToString:AVAudioSessionPortBuiltInReceiver]) return 1;
+  if ([type isEqualToString:AVAudioSessionPortBuiltInSpeaker]) return 2;
+  if ([type isEqualToString:AVAudioSessionPortHeadphones]) return 3;
+  if ([type isEqualToString:AVAudioSessionPortLineOut]) return 4;
+  if ([type isEqualToString:AVAudioSessionPortHDMI]) return 5;
+  if ([type isEqualToString:AVAudioSessionPortAirPlay]) return 6;
+  if ([type isEqualToString:AVAudioSessionPortBluetoothA2DP]) return 7;
+  if ([type isEqualToString:AVAudioSessionPortBluetoothHFP]) return 8;
+  if ([type isEqualToString:AVAudioSessionPortBluetoothLE]) return 9;
+  if ([type isEqualToString:AVAudioSessionPortUSBAudio]) return 10;
+  if ([type isEqualToString:AVAudioSessionPortCarAudio]) return 11;
+  if (@available(iOS 17.0, *)) {
+    if ([type isEqualToString:AVAudioSessionPortAVB]) return 12;
+    if ([type isEqualToString:AVAudioSessionPortDisplayPort]) return 13;
+    if ([type isEqualToString:AVAudioSessionPortFireWire]) return 14;
+    if ([type isEqualToString:AVAudioSessionPortPCI]) return 15;
+    if ([type isEqualToString:AVAudioSessionPortThunderbolt]) return 16;
+    if ([type isEqualToString:AVAudioSessionPortVirtual]) return 17;
+  }
+  return 0;
+}
+
+// currentRoute.outputs -> IosRouteRaw (inside the caller's @autoreleasepool). portCount is the real
+// number of outputs (MapIosRoute gives UNKNOWN above four); only four ports are filled.
+void FillRoute(AVAudioSession* s, snd::platform::detail::IosRouteRaw* route) {
+  NSArray<AVAudioSessionPortDescription*>* outputs = s.currentRoute.outputs;
+  const NSUInteger count = outputs != nil ? outputs.count : 0u;
+  route->portCount = IosPortCount(count);
+  const std::uint32_t fill = IosPortsToFill(count);
+  for (std::uint32_t i = 0; i < fill; ++i) {
+    AVAudioSessionPortDescription* port = outputs[i];
+    snd::platform::detail::IosPortRaw& raw = route->ports[i];
+    raw.type = IosPortType(port.portType);
+    NSArray<AVAudioSessionChannelDescription*>* channels = port.channels;
+    const std::uint8_t labels = IosLabelCount(channels != nil ? channels.count : 0u);
+    raw.labelCount = labels;
+    for (std::uint32_t c = 0; c < labels; ++c) {
+      raw.labels[c] = static_cast<std::uint32_t>(channels[c].channelLabel);
+    }
+  }
+  AVAudioSessionPortDescription* first = outputs.firstObject;
+  const char* name = first != nil ? first.portName.UTF8String : nullptr;
+  if (name != nullptr) CopyTruncatedUtf8(route->name, sizeof(route->name), name);  // bounded copy
 }
 
 void ForwardFrom(SndSessionObserver* obs, std::uint32_t bits, std::uint32_t reason, bool resume) {
@@ -88,6 +141,7 @@ IosSessionInfo IosAudioSession::Query() const noexcept {
     info.outputChannels = static_cast<std::uint32_t>(s.outputNumberOfChannels);
     info.ioBufferFrames = static_cast<std::uint32_t>(s.IOBufferDuration * rate + 0.5);
     info.outputLatency = s.outputLatency;
+    FillRoute(s, &info.route);
   }
   return info;
 }

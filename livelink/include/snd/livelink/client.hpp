@@ -118,6 +118,7 @@ struct ClientSequences {
   std::uint64_t timings = 0, meterEntries = 0, eventLog = 0, stalls = 0, lods = 0, details = 0;  // history entries
   std::uint64_t voiceLists = 0, meterSnapshots = 0, memory = 0, streamLists = 0, bankLists = 0;  // messages
   std::uint64_t errors = 0, acks = 0, cells = 0, reloadStatus = 0;
+  std::uint64_t outputStates = 0;  // 1.2: OutputState messages
   std::uint64_t recordBytes = 0;  // recording bytes received (kept + overflow)
 };
 
@@ -199,6 +200,13 @@ class Client {
   std::uint32_t ReloadBank(std::uint32_t bankId, std::uint32_t languageId, const char* path, bool loadIfAbsent = false,
                            bool wantAck = true) noexcept;
   std::uint32_t StopAuditions(bool wantAck = true) noexcept { return Audition(0, nullptr, true, wantAck); }
+  // --- protocol 1.2 (0 when the connected game is older: see Supports) ----------------
+  // Device emulation (D-235): the game behaves as if this device were connected until an
+  // OverrideOutput with enable = 0, ClearOverrides, or a disconnect with revertOnDisconnect.
+  // A tool leaving its preview sends enable = 0.
+  std::uint32_t OverrideOutput(const livelink::OverrideOutput& m, bool wantAck = true) noexcept;
+  // Answered with OutputState (LatestOutputState / WaitOutputState with the returned seq).
+  std::uint32_t QueryOutput(bool wantAck = false) noexcept;
   // deferSyncDecision: true while a BuildMismatch waits for DecideSync (state Handshake).
   bool AwaitingSync() const noexcept;
   // Answers the BuildMismatch: SendDiffs -> Ready, Disconnect -> Rejected. false if none waits.
@@ -237,6 +245,11 @@ class Client {
   std::uint32_t CopyReloadStatus(ReloadStatus* out, std::uint32_t capacity) const noexcept;
   std::uint32_t CopyStreams(StreamInfo* out, std::uint32_t capacity, std::uint64_t* receivedNs = nullptr) const noexcept;
   std::uint32_t CopyBlockDetails(BlockDetailSample* out, std::uint32_t capacity) const noexcept;
+  // 1.2: the latest OutputState (*replySeq: the QueryOutput seq it answered); false before the first.
+  bool LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq = nullptr,
+                         std::uint64_t* receivedNs = nullptr) const noexcept;
+  // Waits until the latest OutputState answers QueryOutput `seq` (false on timeout).
+  bool WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept;
   ClientSequences Sequences() const noexcept;
   std::uint32_t CopyTimingsSince(std::uint64_t after, TimingSample* out, std::uint32_t capacity,
                                  std::uint64_t* first = nullptr) const noexcept;

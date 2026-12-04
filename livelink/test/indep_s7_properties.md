@@ -12,9 +12,9 @@
 
 | # | 性質 | 根拠 | 確かめ方 |
 | --- | --- | --- | --- |
-| A1 | `kProtocolMajor == 1`、`kProtocolMinor == 1`。`MinorOf` は 1.1 の 9 種別で 1、1.0 の全種別で 0 | H、P §8.1 | 全種別を列挙して比べる |
+| A1 | `kProtocolMajor == 1`、`kProtocolMinor == 2`（1.2 で 1 から 2 に上がった。WP-10）。`MinorOf` は 1.1 の 9 種別で 1、1.0 の全種別で 0 | H、P §8.1 | 全種別を列挙して比べる |
 | A2 | `ProfilerMaskOf(0) == 0x7F`、`ProfilerMaskOf(1) == 0x1FF`、`ProfilerMaskOf(2) == 0x1FF`（後の minor でも 1.1 のビットまで） | H | 定数比較 |
-| A3 | `FixedPayloadBytes` は 1.1 の種別で構造体の大きさ（QueryBanks 0、BankList / StreamList は ListHeader 8）。`IsKnown` は 0x0019〜0x001C、0x0108〜0x010C で true、0x001D・0x010D・0xFFFF で false | H | 定数比較 |
+| A3 | `FixedPayloadBytes` は 1.1 の種別で構造体の大きさ（QueryBanks 0、BankList / StreamList は ListHeader 8）。`IsKnown` は 0x0019〜0x001C、0x0108〜0x010C で true、0x001F・0x010E・0xFFFF で false（1.2 で 0x001D・0x010D が使われたので、未知の種別の例をその次の 0x001F・0x010E に移した。性質は同じ） | H | 定数比較 |
 | A4 | `CheckSetProfilerMask(m)` は 1.0 の規則（bit7/8 は INVALID）、`CheckSetProfilerMask(m, 1)` は bit0〜8 を受け bit9 以上を INVALID | W、P §3 | 端のビット |
 | A5 | `CheckStructArgs`: op ごとの引数の数（AddBus 2〜3、RemoveBus 0、AddEffect 2〜34、RemoveEffect 1、AddSend 2〜3）、ID 0 は INVALID、チャンネル 1..8、f32 は有限で上位 32 ビットが 0、RemoveEffect の番号 < 65536、未知の op は INVALID | W、P §8.4 | 境界の内外（0、1、8、9、65535、65536、NaN、Inf、上位ビット） |
 | A6 | `StructCostOf`: AddBus = {1,0,64+8n}、AddEffect = {0,1,64+8n}、AddSend = {0,0,64+8n}、Remove* = {0,0,0} | SE、P §8.4 | n = 0..34 |
@@ -113,7 +113,7 @@
 
 | # | 性質 | 根拠 | 確かめ方 |
 | --- | --- | --- | --- |
-| I1 | 並び: 最初は Lod、次に開始時の BankMap、次に Begin、続けて Cell / Override、その後に Arena | P §7 | RecordReader で並びを検査 |
+| I1 | 並び: 最初は Lod、次に開始時の BankMap、次に Begin、（1.2 から）Output、続けて Cell / Override、その後に Arena | P §7 | RecordReader で並びを検査 |
 | I2 | 作成時から（コマンドの適用前に開始）→ origin FromCreation。途中から（何か適用後）→ MidRun、Cell の数 = 上書きされたセルの数、Override の数 = 生きているオーバーライドの数 | P §7 | |
 | I3 | 同じ記録を 2 回再生: 決定のログが全く同じ、`OutputDigest` が同じ、`BitExactExpected()` true | D 2.5、RP | |
 | I4 | 記録した実行と再生の一致: 作成時からの記録で、記録中に描いたブロックの出力のハッシュ = 再生の出力のハッシュ | RP 冒頭「the replay renders what the recorded run rendered」 | |
@@ -130,7 +130,7 @@
 | --- | --- | --- | --- |
 | J1 | 短いペイロード（固定部より短い）は 0 埋めで読む: 1.1 の要求の短い形でも落ちない | P §3 | |
 | J2 | 長いペイロード（末尾に追加）: 固定部の後ろの余りは無視。ReloadBank のパスは「最後の pathBytes バイト」 | P §3、W | |
-| J3 | 未知の種別（0x001D、0x7FFF）に bit0 があっても答えない、接続は続く | P §3 | |
+| J3 | 未知の種別（0x001F、0x7FFF。1.2 で 0x001D が使われたので 0x001F に移した）に bit0 があっても答えない、接続は続く | P §3 | |
 | J4 | 長さの嘘: StructEdit の argCount = 0xFFFFFFFF（× 8 の桁あふれ）、ReloadBank の pathBytes > 残り、BankList の count × elemBytes の桁あふれ → 落ちない、適用しない | P §2 | ASan/UBSan |
 | J5 | RecordReader: 1.1 のレコードの途中切れ、LiveData の bytes の嘘、Begin の origin が範囲外 → エラー、落ちない | RF | |
 | J6 | 乱数のファズ: 新しい要求と返事のフレームを壊してサーバ・クライアントに送り続けても落ちない | 14 章 | |
@@ -166,3 +166,40 @@
 | M8 | 別のバンクのファイルの ReloadBank は Failed（INVALID_ARGUMENT）、読んだ別のバンクは残らない、要求したバンクは外れたまま。その後の QueryBanks、正しいファイルでの次の ReloadBank（loadIfAbsent）、編集が動く | D-173 | |
 | M9 | 決定で決まった振る舞い: 試聴の Ack は記録の結果（存在しない Event も OK、枠は戻る）、リリースバンクと共有するオブジェクトの SetValue は全体が UNSUPPORTED、列 0 本の ReplaceChunk は OK、RemoveBus / RemoveEffect は Add の費用を全部返す | D-171、D-172、D-173 | |
 | M10 | 新しい経路のファズ: 記録の枠が一杯の状態で壊れた StructEdit を流しても枠・予備容量が漏れない | D-172、14 章 | |
+
+## N. プロトコル 1.2（WP-10、indep_v12。`livelink-protocol.md` §9、D-235、D-239 と公開ヘッダから書いた）
+
+実装（`livelink/src/`、`core/src/live_link.cpp`）と実装担当のテストを読む前に書いた。期待値は仕様の表と、テストのバンクに
+書いた値から決める（`indep_v12_common.hpp` の先頭）。根拠の略号は上と同じ（P は §9 を指す）。
+
+| # | 性質 | 根拠 | 確かめ方（ファイル） |
+| --- | --- | --- | --- |
+| N1 | 種別 0x001D / 0x001E / 0x010D、大きさ 24 / 0 / 96、`MinorOf` 2、`IsKnown`、`RecordOutput` の各項目の位置、既存の値は変わらない。次の空き 0x001F / 0x010E は未知のまま | P §9.1、§9.8、H | 定数（protocol） |
+| N2 | `CheckOverrideOutput`: 各項目を上限で受け付け、1 つ上で断る。profile はどの値でも受け付ける | P §9.1 | 表（protocol） |
+| N3 | 24 バイトより短い OverrideOutput は INVALID_ARGUMENT（bit0 なら Ack、無ければ Error）、範囲外の各項目も同じ、どちらも状態を変えない。長いものは先頭 24 バイトを読む | P §9.1、§3、§5 | 生のフレーム + SetValue の Ack を区切りにする（protocol） |
+| N4 | QueryOutput のペイロードは読まない。答えは OutputState（96 バイト、struct_size 96、seq は QueryOutput の seq）、bit0 ならその後に Ack | P §9.1、§9.3 | 生のフレームの順（protocol） |
+| N5 | ツールが送った OutputState は Error、接続は続く。未知の種別は bit0 があっても答えない | P §9.1、§2、§3 | 生のフレーム（protocol） |
+| N6 | 照会の答えは最後に描いたブロックの `GetOutputProfileState` と同じ。Client は最新の 1 つを持つ | P §9.3 | 描画を止めて照会（protocol） |
+| N7 | 版の組み合わせ: 1.2 の Client は minor 0 / 1 のゲームへ 0x001D / 0x001E を送らない（送信関数 0、Supports false、線に出ない）。minor 0 / 1 のツールと 1.2 のゲームは従来どおりで、1.2 の種別は届かない | P §3、§9.7 | 手で動かすゲーム端、手で動かすツール端（protocol） |
+| N8 | 機器のふり: ゲームのモード（AUTO / MANUAL / OFF）にかかわらずふりの機器に対する AUTO、`mode` はゲームのまま、`LIVE_OVERRIDE`。外すとゲーム自身の選択に戻る | P §9.2 | override |
+| N9 | 同時に 1 つ（種類だけで突き合わせ、後が勝つ）。`enable = 0` は付けたときの id にかかわらず外す。無い id は MANUAL_NOT_FOUND で機器から選ぶ | P §9.2 | override |
+| N10 | ふりの間のゲーム自身の機器の報告は覚えておき、外したときに最新のもので選ぶ | P §9.2 | override |
+| N11 | ClearOverrides は遷移の途中でも機器のふりを外し、いつもの遷移（TRANSITIONING）で戻る。切り替えは 1 回ごとに `change_count` が 1 増える。同じプロファイルになるふりは言い直し（遷移なし、数えない） | P §9.2、STATUS 5 節の数え方 | override |
+| N12 | 切断: revertOnDisconnect なら外れ、無ければ残る | P §9.2、§1 | override |
+| N13 | `OPRF` の書ける列と値（u32 は任意、列挙は上限まで、f32 は有限、id は UNSUPPORTED）、ReadCell / RevertValue | P §9.6 | cells |
+| N14 | 書き込みで次のブロックから選び直し、変われば遷移つきで切り替わる（`change_count` + 1）。変わらない書き込みは切り替えにならない。EventLog に種別 10（id = flags、handleSlot = プロファイル id、detail = 使った機器） | P §9.6 | cells |
+| N15 | 範囲外の有限な f32 は選択が読むときに丸める: latencyOffsetMs は ±1000 ms、stageAmount は 0〜1、transitionMs は 10000 まで、負は「書いていない」（作成時の設定の値）。有限でない値は断られ何も変えない（09 の独立テストから引き継いだ項目） | P §9.6、bank-format.md OPRF | cells |
+| N16 | kindMask = 0 の行はどの機器にも合わない | P §9.6 | cells |
+| N17 | 描画中に OPRF へ数千の書き込みと照会、別のスレッドから状態を読む: 破れた状態を読まない、オーディオスレッドで確保・ロックしない（テストキットの RT 検査、スレッド検査の構成） | P §9.6、設計の原則 1 | cells |
+| N18 | 記録の並び: Lod、BankMap、Begin、Output（ちょうど 1 つ、40 バイト）、Cell / Override、Arena | P §7「並び」 | record |
+| N19 | Output の中身: 作成時の設定 4 項目、作成時からは作成直後の入力、途中からはその時点の入力（手動の選択があれば Select） | P §9.4 | record |
+| N20 | 決定性の表: モード 3 × 容量 2 × 機器 3、作成時からと途中から。`ApplyRecordedOutputConfig` で作った設定の再生は、音と状態が記録した実行と一致する（途中からは `transition_seconds` と `change_count` を除き、その 2 つは Snap の値を導いて確かめる）。先行ブロックは入力が既定と違うときだけ `1 + ceil(shortFadeFrames / block)` | P §9.5 | record |
+| N21 | 既定の設定のまま再生すると `kReplayOutputConfig`、`ReproducesRecordedRun()` false、2 回の再生は一致、音は記録と違う | P §9.5 | record |
+| N22 | Output の各項目の範囲（上限で受け付け、外れたら読み手 BadSections、再生 CORRUPT）。2 つ目・Begin の前・最初の Arena の後・途中で切れたものは CORRUPT | P §9.4 | record、fuzz |
+| N23 | Output の無い記録（手で外した）は従来どおり再生され、記録した実行とビットまで一致する | P §9.7 | record |
+| N24 | 開始時の OutputDevice のオーバーライド 2 つは順に当たり後が勝つ。種類 4 は CORRUPT。applyStartState = false なら何も当てない | P §7、§9.2、§9.7 | record |
+| N25 | 記録の中の variant 2〜4 は上限で残り、外れたもの・未知の variant は外して数える（kReplaySkipped） | P §9.7 | record |
+| N26 | 記録の `ApplySnapshot` の規則は、core の適用側が警告なしに受け取るものちょうど（両側を全部の境界で比べる） | P §9.7、D-235 | fuzz |
+| N27 | `LiveOverride` は OutputDevice まで、OutputDevice の値はチャンネル数 8 以下の機器、ターゲットなし | P §9.7 | fuzz |
+| N28 | 乱数の Output の記録、乱数の 1.2 のフレーム（ゲーム端とクライアント端）で落ちない。OverrideOutput の Ack は表どおり | P §9.1、§9.4 | fuzz |
+| N29 | 遷移の途中から始めた記録は文書にある限界。違うブロックの数を測って報告し、記録した遷移が終わった後は一致する | P §9.5 | record |

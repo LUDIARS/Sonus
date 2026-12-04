@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "config_check.hpp"
+#include "device_info.hpp"
 #include "snd/api/api_module.hpp"
 #include "snd/api/compose.hpp"
 #include "snd/bank/bank_module.hpp"
@@ -21,6 +22,7 @@
 #include "snd/codec/codec_module.hpp"
 #include "snd/core/core_module.hpp"
 #include "snd/dsp/dsp_module.hpp"
+#include "snd/dsp/pan.hpp"
 #include "snd/io/io_module.hpp"
 #include "snd/jobs/jobs_module.hpp"
 #include "snd/livelink/livelink_module.hpp"
@@ -88,7 +90,14 @@ const source::SourceKindSet* SourceKinds::Kinds() const noexcept {
 namespace {
 std::atomic<LifecycleObserver> gObserver{nullptr};
 std::atomic<void*> gObserverUser{nullptr};
+std::atomic<OutputDeviceFactory> gDeviceFactory{nullptr};
+std::atomic<void*> gDeviceFactoryUser{nullptr};
 }  // namespace
+
+void SetOutputDeviceFactoryForTesting(OutputDeviceFactory factory, void* user) noexcept {
+  gDeviceFactoryUser.store(user, std::memory_order_relaxed);
+  gDeviceFactory.store(factory, std::memory_order_release);
+}
 
 void SetLifecycleObserver(LifecycleObserver observer, void* user) noexcept {
   gObserverUser.store(user, std::memory_order_relaxed);
@@ -129,6 +138,35 @@ void MapChannels(const float* in, std::uint32_t inCh, float* out, std::uint32_t 
   }
 }
 
+// 1.3 (F17, D-232): with Config.output_downmix != 0, a render of 4 / 6 / 8 channels on a device
+// with fewer channels of a known layout (1 / 2 / 4 / 6) is folded with the ITU-R BS.775 matrix
+// core uses between buses (dsp::ComputeDownmixMatrix) instead of dropping the extra channels.
+// Every other pair keeps MapChannels (D-95), so output_downmix 0 (every pre-1.3 layout) is bit for
+// bit the rule before 1.3. Audio thread: the matrix is cached per (core, device) pair in `s`.
+bool BridgeDownmix(snd_system& s, std::uint32_t inCh, std::uint32_t outCh) noexcept {
+  if (s.config.output_downmix == 0u || inCh <= outCh || inCh < 4u) return false;
+  if (s.bridgeIn == inCh && s.bridgeOut == outCh) return true;
+  dsp::SpeakerLayout from = dsp::SpeakerLayout::Stereo, to = dsp::SpeakerLayout::Stereo;
+  if (!dsp::LayoutForChannels(inCh, &from) || !dsp::LayoutForChannels(outCh, &to)) return false;
+  dsp::ComputeDownmixMatrix(from, to, &s.bridgeMatrix);
+  s.bridgeIn = inCh;
+  s.bridgeOut = outCh;
+  return true;
+}
+
+void DownmixChannels(const PanMatrix& m, const float* in, std::uint32_t inCh, float* out, std::uint32_t outCh,
+                     std::uint32_t frames) noexcept {
+  for (std::uint32_t f = 0; f < frames; ++f) {
+    const float* src = in + std::size_t{f} * inCh;
+    float* dst = out + std::size_t{f} * outCh;
+    for (std::uint32_t o = 0; o < outCh; ++o) {
+      float acc = 0.0f;
+      for (std::uint32_t i = 0; i < inCh; ++i) acc += src[i] * m.gain[i][o];
+      dst[o] = acc;
+    }
+  }
+}
+
 void RenderBridge(void* user, float* interleaved, std::uint32_t frames, std::uint32_t channels,
                   const platform::RenderInfo* info) noexcept {
   snd_system& s = *static_cast<snd_system*>(user);
@@ -143,12 +181,18 @@ void RenderBridge(void* user, float* interleaved, std::uint32_t frames, std::uin
   if (channels == s.coreChannels && frames == s.blockFrames) {
     s.core->RenderBlock(interleaved);
   } else {
+    const bool downmix = BridgeDownmix(s, s.coreChannels, channels);
     std::uint32_t done = 0;
     while (done < frames) {
       std::uint32_t n = frames - done;
       if (n > s.blockFrames) n = s.blockFrames;
       s.core->Render(s.mix, n);
-      MapChannels(s.mix, s.coreChannels, interleaved + std::size_t{done} * channels, channels, n);
+      float* dst = interleaved + std::size_t{done} * channels;
+      if (downmix) {
+        DownmixChannels(s.bridgeMatrix, s.mix, s.coreChannels, dst, channels, n);
+      } else {
+        MapChannels(s.mix, s.coreChannels, dst, channels, n);
+      }
       done += n;
     }
   }
@@ -185,10 +229,19 @@ void SND_CALL DeviceEvent(void* user, const snd_device_event* e) {
   switch (e->kind) {
     case SND_DEVICE_EVENT_SUSPENDED: f.suspended.store(1u, std::memory_order_release); break;
     case SND_DEVICE_EVENT_RESUMED: f.suspended.store(0u, std::memory_order_release); break;
-    case SND_DEVICE_EVENT_LOST: f.lost.fetch_add(1u, std::memory_order_acq_rel); break;
+    case SND_DEVICE_EVENT_LOST:
+      f.lost.fetch_add(1u, std::memory_order_acq_rel);
+      f.lostNow.store(1u, std::memory_order_release);
+      f.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
+      break;
     case SND_DEVICE_EVENT_FOCUS_LOST: f.focusLost.store(1u, std::memory_order_relaxed); break;
     case SND_DEVICE_EVENT_FOCUS_GAINED: f.focusLost.store(0u, std::memory_order_relaxed); break;
-    default: break;  // CHANGED: the driver re-reads the format (FormatChanged)
+    case SND_DEVICE_EVENT_CHANGED:
+      // The driver re-reads the format (FormatChanged); the owner re-reads the facts (1.3).
+      f.lostNow.store(0u, std::memory_order_release);
+      f.infoDirty.fetch_add(1u, std::memory_order_acq_rel);
+      break;
+    default: break;
   }
 }
 
@@ -290,7 +343,10 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
   } else {
     sys.outputAlloc.Bind(&a);
     sys.outputAlloc.Clear();
-    sys.ownDevice = platform::CreateOutputDevice(BuiltInBackend(cfg.output_kind), sys.outputAlloc, nullptr);
+    const OutputDeviceFactory factory = gDeviceFactory.load(std::memory_order_acquire);  // tests only
+    sys.ownDevice = factory != nullptr && cfg.output_kind == SND_OUTPUT_PLATFORM
+                        ? factory(gDeviceFactoryUser.load(std::memory_order_relaxed), sys.outputAlloc)
+                        : platform::CreateOutputDevice(BuiltInBackend(cfg.output_kind), sys.outputAlloc, nullptr);
     if (sys.ownDevice == nullptr) return sys.outputAlloc.Failed() ? SND_ERR_OUT_OF_BUDGET : SND_ERR_NO_DEVICE;
     sys.device = sys.ownDevice;
     if (sys.ownDevice->Backend() == platform::OutputBackend::Manual) {  // no RTTI: the backend id tells
@@ -310,7 +366,7 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
   d.bankUser = sys.kinds.BankUser();
   d.findCodec = &codec::CodecRegistry::FindForSource;
   d.codecUser = &sys.codecs;
-  d.outputLatencySeconds = sys.device->OutputLatencySeconds();
+  d.outputLatencySeconds = UsableLatency(sys.device->OutputLatencySeconds());  // 1.3: unusable -> 0
   d.limits.maxBuses = cfg.max_buses;
   d.limits.maxCategories = cfg.max_categories;
   d.limits.maxSnapshots = cfg.max_snapshots;
@@ -360,7 +416,8 @@ snd_result Compose(snd_system& sys, const snd_allocator*, const snd_file_system*
     return sys.outputAlloc.Failed() ? SND_ERR_OUT_OF_BUDGET : SND_ERR_NO_DEVICE;
   }
   sys.driverStarted = true;
-  sys.core->SetOutputLatency(sys.device->OutputLatencySeconds());  // the opened device's value (8.1)
+  sys.core->SetOutputLatency(UsableLatency(sys.device->OutputLatencySeconds()));  // the opened device's value (8.1)
+  InitDeviceInfo(sys);  // 1.3: the state at create (not delivered to the device callback)
   Note("create:audio-driver");
 
   if (sys.live != nullptr) {
@@ -531,8 +588,10 @@ bool ResumeDevice(snd_system& sys) noexcept {
   return true;
 }
 
-void ServiceDevice(snd_system& sys) noexcept {
-  if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);
+namespace {
+
+// The D-95 notices (on_error): unchanged since 1.2.
+void DeliverDeviceErrors(snd_system& sys) noexcept {
   // Notices that came before the game installed on_error stay marked and are delivered
   // once, at the first snd_update after it did (D-95).
   if (!sys.hasCallbacks || sys.callbacks.on_error == nullptr) return;
@@ -546,6 +605,25 @@ void ServiceDevice(snd_system& sys) noexcept {
     sys.callbacks.on_error(sys.callbacks.user, SND_ERR_UNSUPPORTED, 0u,
                            sys.deviceEvents.deviceRate.load(std::memory_order_relaxed));
   }
+}
+
+}  // namespace
+
+// S4 (device_profile_hook.cpp): a device input whose recording failed (full arena) is recorded
+// again. It lives here, not in device_profile_hook.cpp, so a test that links its own
+// OnDeviceInfoChanged (api_device_hook_test) does not pull that file's definition in as well.
+void RetryDeviceInput(snd_system& sys) noexcept {
+  if (sys.deviceInputPending) sys.deviceInputPending = sys.core->SetOutputDevice(sys.deviceInput) != SND_OK;
+}
+
+// The order is part of the contract (D-224): resume -> device facts (latency, profile input)
+// -> on_error notices -> the game's device callback.
+void ServiceDevice(snd_system& sys) noexcept {
+  if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);
+  RetryDeviceInput(sys);
+  if (sys.deviceEvents.infoDirty.exchange(0u, std::memory_order_acq_rel) != 0u) RefreshDeviceInfo(sys, false);
+  DeliverDeviceErrors(sys);
+  DeliverDeviceChanged(sys);
 }
 
 Parts PartsOf(snd_system* sys) noexcept {

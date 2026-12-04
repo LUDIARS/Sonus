@@ -84,6 +84,7 @@ std::string LogKindName(std::uint32_t kind) {
     case notify::EventType::Underrun: return "underrun";
     case notify::EventType::LodChange: return "lod change";
     case notify::EventType::ReservationLate: return "reservation late";
+    case notify::EventType::OutputProfile: return "output profile";
   }
   return "event " + std::to_string(kind);
 }

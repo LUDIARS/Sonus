@@ -35,6 +35,7 @@
 
 #include "snd/base/mutex.hpp"
 #include "snd/ext/output_device.hpp"
+#include "snd/platform/device_info.hpp"
 #include "snd/platform/workgroup.hpp"
 
 namespace snd::platform {
@@ -93,6 +94,8 @@ struct DeviceStats {
   std::uint64_t losses = 0;           // LOST events posted
   std::uint64_t reopens = 0;          // successful re-opens after a loss / default change
   std::uint64_t misuseFromCallback = 0;  // Stop()/Close() from the callback, ignored
+  // Longest endpoint re-read on a running stream, ns (WASAPI property change; 0 elsewhere).
+  std::uint64_t infoRefreshMaxNs = 0;
 };
 
 // Output position (D-62). framesWritten counts frames handed to the OS since
@@ -127,6 +130,12 @@ class PlatformOutputDevice : public IOutputDevice {
   Workgroup CurrentWorkgroup(std::uint32_t* generation = nullptr) const noexcept;
   std::uint32_t WorkgroupGeneration() const noexcept { return wgGeneration_.load(std::memory_order_acquire); }
 
+  // What the backend found out about its device (device_info.hpp, D-226). Any thread (takes a
+  // short internal lock: not for RT threads). Copies the latest published info into *out (all zero
+  // before the first publish) and returns its generation: 0 = never published, + 1 per change.
+  // Backends without OS facts (silent timer, manual) never publish.
+  std::uint32_t CurrentDeviceInfo(DeviceInfo* out) const noexcept;
+
  protected:
   PlatformOutputDevice() noexcept = default;
 
@@ -137,6 +146,12 @@ class PlatformOutputDevice : public IOutputDevice {
   void ResetClock() noexcept;
   // Non-RT. Publishes a new workgroup (generation + 1).
   void PublishWorkgroup(const Workgroup& group) noexcept;
+  // Non-RT (Open, re-open, OS notification queues; never the audio callback). Call only AFTER the
+  // open / re-open succeeded - never for a device that did not open, so a LOST never carries the
+  // facts of a device that is not playing - and BEFORE the PostEvent(Changed) that announces it
+  // (the info lock is released before the event lock is taken). true = the info differs from the
+  // last published one (generation + 1); an identical info is not republished.
+  bool PublishDeviceInfo(const DeviceInfo& info) noexcept;
 
   // Counters (relaxed atomics; any thread reads them through Stats()).
   std::atomic<std::uint64_t> statCallbacks_{0};
@@ -145,6 +160,7 @@ class PlatformOutputDevice : public IOutputDevice {
   std::atomic<std::uint64_t> statSuspends_{0};
   std::atomic<std::uint64_t> statLosses_{0};
   std::atomic<std::uint64_t> statReopens_{0};
+  std::atomic<std::uint64_t> statInfoRefreshMaxNs_{0};  // stored by the backend (WASAPI)
   std::atomic<std::uint64_t> statMisuse_{0};
 
  private:
@@ -165,6 +181,12 @@ class PlatformOutputDevice : public IOutputDevice {
   std::atomic<std::uint8_t> wgKind_{0};
   std::atomic<void*> wgNative_{nullptr};
   std::atomic<std::uint32_t> wgTask_{0};
+
+  // Device info: written by PublishDeviceInfo, read by CurrentDeviceInfo (never held together with
+  // eventLock_).
+  mutable base::Mutex infoLock_;
+  DeviceInfo info_{};
+  std::uint32_t infoGeneration_ = 0;
 };
 
 }  // namespace snd::platform

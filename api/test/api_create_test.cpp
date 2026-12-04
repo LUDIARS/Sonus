@@ -371,3 +371,179 @@ SND_TEST(ApiCreate, LiveLinkOffMeansNoServerAndNoExtraThread) {
   SND_CHECK_EQ(ok.load(), 3);
   SND_CHECK_EQ(limit.load(), 1);
 }
+
+// 1.3 (D-220, F13): the layout before 1.3 is recognised by its sizeof; its tail padding is not read,
+// and every shorter layout gets profiles OFF, no binaural voices and no bridge downmix.
+SND_TEST(ApiCreate, PreOneThreeLayoutBySizeofGetsProfilesOff) {
+  using snd::compose::kConfigEndPre13;
+  using snd::compose::kConfigSizePre13;
+  SND_REQUIRE(kConfigEndPre13 <= kConfigSizePre13 && kConfigSizePre13 < sizeof(snd_config));
+  alignas(8) unsigned char buf[sizeof(snd_config) + 64];
+  snd_config c = SmallConfig();
+  c.max_voice_effects = 3u;  // stage-3 fields differ from the defaults
+  c.voice_effect_chain = 1u;
+  c.voice_effect_bytes = 4096u;
+  c.voice_effect_settings = 7u;
+  c.doppler_factor = 2.0f;
+  c.speed_of_sound = 300.0f;
+  std::memset(buf, 0, sizeof(buf));
+  std::memcpy(buf, &c, kConfigEndPre13);
+  std::memset(buf + kConfigEndPre13, 0xFF, kConfigSizePre13 - kConfigEndPre13);  // the caller's tail padding
+  std::memset(buf + kConfigSizePre13, 0xFF, sizeof(buf) - kConfigSizePre13);    // after the caller's struct
+  auto* p = reinterpret_cast<snd_config*>(buf);
+  p->struct_size = static_cast<std::uint32_t>(kConfigSizePre13);
+  snd_config norm;
+  SND_REQUIRE_EQ(snd::compose::NormalizeConfig(p, &norm), SND_OK);
+  SND_CHECK_EQ(norm.struct_size, static_cast<std::uint32_t>(sizeof(snd_config)));
+  SND_CHECK_EQ(norm.output_profile_mode, SND_OUTPUT_PROFILE_OFF);
+  SND_CHECK_EQ(norm.max_binaural_voices, 0u);
+  SND_CHECK_EQ(norm.output_downmix, 0u);
+  SND_CHECK_EQ(norm.output_profile_transition_ms, 250.0f);
+  SND_CHECK_EQ(norm.binaural_quality, SND_BINAURAL_QUALITY_PINNA);
+  SND_CHECK_EQ(norm.max_voice_effects, 3u);
+  SND_CHECK_EQ(norm.voice_effect_chain, 1u);
+  SND_CHECK_EQ(norm.voice_effect_bytes, 4096u);
+  SND_CHECK_EQ(norm.voice_effect_settings, 7u);
+  SND_CHECK_EQ(norm.doppler_factor, 2.0f);
+  SND_CHECK_EQ(norm.speed_of_sound, 300.0f);
+  SND_CHECK_EQ(snd::compose::ValidateConfig(norm, false), SND_OK);
+}
+
+// 1.3 (D-220, O11): the 1.2 layout with the host fields (request B-3) is accepted by its sizeof.
+SND_TEST(ApiCreate, OneTwoHostLayoutBySizeofGetsStageThreeDefaults) {
+  using snd::compose::kConfigEnd12Host;
+  using snd::compose::kConfigSize12Host;
+  SND_REQUIRE(kConfigEnd12Host <= kConfigSize12Host && kConfigSize12Host < snd::compose::kConfigSizePre13);
+  alignas(8) unsigned char buf[sizeof(snd_config) + 64];
+  static const char kRoot[] = "/some/root";
+  snd_config c = SmallConfig();
+  c.file_system_root = kRoot;
+  c.output_kind = SND_OUTPUT_SILENT;
+  std::memset(buf, 0, sizeof(buf));
+  std::memcpy(buf, &c, kConfigEnd12Host);
+  std::memset(buf + kConfigEnd12Host, 0xFF, sizeof(buf) - kConfigEnd12Host);  // padding and beyond
+  auto* p = reinterpret_cast<snd_config*>(buf);
+  p->struct_size = static_cast<std::uint32_t>(kConfigSize12Host);
+  snd_config norm;
+  SND_REQUIRE_EQ(snd::compose::NormalizeConfig(p, &norm), SND_OK);
+  SND_CHECK_EQ(norm.max_voice_effects, 4u);  // the default, not the padding
+  SND_CHECK_EQ(norm.voice_effect_chain, 2u);
+  SND_CHECK_EQ(norm.doppler_factor, 1.0f);
+  SND_CHECK(norm.file_system_root == kRoot);
+  SND_CHECK_EQ(norm.output_kind, SND_OUTPUT_SILENT);
+  SND_CHECK_EQ(norm.output_profile_mode, SND_OUTPUT_PROFILE_OFF);
+  SND_CHECK_EQ(norm.max_binaural_voices, 0u);
+  SND_CHECK_EQ(norm.output_downmix, 0u);
+}
+
+// 1.3: the older layouts get OFF / 0 / 0 too; the full layout keeps the caller's values; the stage-3
+// intermediate layout (never published) is refused.
+SND_TEST(ApiCreate, OneThreeFieldsForEveryLayout) {
+  using snd::compose::kConfigSize10;
+  using snd::compose::kConfigSize11;
+  using snd::compose::kConfigSize12;
+  alignas(8) unsigned char buf[sizeof(snd_config) + 64];
+  snd_config norm;
+  for (const std::size_t size : {kConfigSize10, kConfigSize11, kConfigSize12}) {
+    snd_config c = SmallConfig();
+    std::memset(buf, 0xFF, sizeof(buf));
+    std::memcpy(buf, &c, size);
+    auto* p = reinterpret_cast<snd_config*>(buf);
+    p->struct_size = static_cast<std::uint32_t>(size);
+    SND_REQUIRE_EQ(snd::compose::NormalizeConfig(p, &norm), SND_OK);
+    SND_CHECK_EQ(norm.output_profile_mode, SND_OUTPUT_PROFILE_OFF);
+    SND_CHECK_EQ(norm.max_binaural_voices, 0u);
+    SND_CHECK_EQ(norm.output_downmix, 0u);
+    SND_CHECK_EQ(norm.output_profile_transition_ms, 250.0f);
+    SND_CHECK_EQ(norm.binaural_quality, SND_BINAURAL_QUALITY_PINNA);
+  }
+  // A short layout with a 6-channel render still gets no downmix (D-95 kept).
+  {
+    snd_config c = SmallConfig();
+    c.output_channels = 6u;
+    c.struct_size = static_cast<std::uint32_t>(snd::compose::kConfigSizePre13);
+    SND_REQUIRE_EQ(snd::compose::NormalizeConfig(&c, &norm), SND_OK);
+    SND_CHECK_EQ(norm.output_channels, 6u);
+    SND_CHECK_EQ(norm.output_downmix, 0u);
+  }
+  // The full layout: the caller's values stay.
+  snd_config c = SmallConfig();
+  c.output_profile_mode = SND_OUTPUT_PROFILE_AUTO;
+  c.max_binaural_voices = 16u;
+  c.output_downmix = 1u;
+  c.output_profile_transition_ms = 100.0f;
+  c.binaural_quality = SND_BINAURAL_QUALITY_BASIC;
+  SND_REQUIRE_EQ(snd::compose::NormalizeConfig(&c, &norm), SND_OK);
+  SND_CHECK_EQ(norm.output_profile_mode, SND_OUTPUT_PROFILE_AUTO);
+  SND_CHECK_EQ(norm.max_binaural_voices, 16u);
+  SND_CHECK_EQ(norm.output_downmix, 1u);
+  SND_CHECK_EQ(norm.output_profile_transition_ms, 100.0f);
+  SND_CHECK_EQ(norm.binaural_quality, SND_BINAURAL_QUALITY_BASIC);
+  c.output_profile_mode = SND_OUTPUT_PROFILE_MANUAL;
+  SND_REQUIRE_EQ(snd::compose::NormalizeConfig(&c, &norm), SND_OK);
+  SND_CHECK_EQ(norm.output_profile_mode, SND_OUTPUT_PROFILE_MANUAL);
+  // The stage-3 intermediate layout (voice-effect fields only) and the in-between sizes are refused.
+  const std::size_t endS3 = offsetof(snd_config, doppler_factor);
+  const std::size_t sizeS3 = (endS3 + alignof(snd_config) - 1u) / alignof(snd_config) * alignof(snd_config);
+  for (const std::size_t size : {sizeS3, snd::compose::kConfigSize12Host + 4, snd::compose::kConfigSizePre13 + 4,
+                                 snd::compose::kConfigSizePre13 - 4}) {
+    if (size == snd::compose::kConfigSize12Host || size == snd::compose::kConfigSizePre13) continue;
+    c = SmallConfig();
+    c.struct_size = static_cast<std::uint32_t>(size);
+    SND_CHECK_MSG(snd::compose::NormalizeConfig(&c, &norm) == SND_ERR_VERSION_MISMATCH, "size %llu",
+                  static_cast<unsigned long long>(size));
+  }
+}
+
+// 1.3: ValidateConfig refuses out-of-range 1.3 fields; the boundaries are accepted.
+SND_TEST(ApiCreate, OneThreeFieldBoundaries) {
+  const auto check = [](void (*set)(snd_config&), snd_result want) {
+    snd_config c = SmallConfig();
+    set(c);
+    SND_CHECK_EQ(snd::compose::ValidateConfig(c, false), want);
+  };
+  check([](snd_config& c) { c.output_profile_mode = 3u; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_mode = SND_OUTPUT_PROFILE_OFF; }, SND_OK);
+  check([](snd_config& c) { c.output_profile_transition_ms = std::numeric_limits<float>::quiet_NaN(); },
+        SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_transition_ms = std::numeric_limits<float>::infinity(); },
+        SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_transition_ms = -1.0f; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_transition_ms = 10001.0f; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_transition_ms = std::nextafter(10000.0f, 20000.0f); },
+        SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_profile_transition_ms = 10000.0f; }, SND_OK);
+  check([](snd_config& c) { c.output_profile_transition_ms = 0.0f; }, SND_OK);
+  check([](snd_config& c) { c.output_profile_transition_ms = -0.0f; }, SND_OK);
+  check([](snd_config& c) { c.max_binaural_voices = 65536u; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.max_binaural_voices = 65535u; }, SND_OK);
+  check([](snd_config& c) { c.max_binaural_voices = 0u; }, SND_OK);
+  check([](snd_config& c) { c.binaural_quality = 2u; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.binaural_quality = SND_BINAURAL_QUALITY_BASIC; }, SND_OK);
+  check([](snd_config& c) { c.output_downmix = 2u; }, SND_ERR_INVALID_ARGUMENT);
+  check([](snd_config& c) { c.output_downmix = 0u; }, SND_OK);
+}
+
+// 1.3 (WP-08): the five profile / binaural functions are implemented (api_output_profile_test);
+// with no system they refuse the call and write nothing.
+SND_TEST(ApiCreate, OneThreeFunctionsRefuseNull) {
+  snd_output_profile_state state = snd::MakeOutputProfileState();
+  snd_binaural_info bin = snd::MakeBinauralInfo();
+  const snd_output_profile_state state0 = state;
+  const snd_binaural_info bin0 = bin;
+  SND_CHECK_EQ(snd_set_output_profile_mode(nullptr, SND_OUTPUT_PROFILE_AUTO), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_select_output_profile(nullptr, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_set_output_latency_offset(nullptr, 0.0), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_get_output_profile_state(nullptr, &state), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_get_binaural_info(nullptr, &bin), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK(std::memcmp(&state, &state0, sizeof(state)) == 0);
+  SND_CHECK(std::memcmp(&bin, &bin0, sizeof(bin)) == 0);
+}
+
+// 1.3 (D-238): the mock's latency can be changed by a test.
+SND_TEST(ApiCreate, NullDeviceLatencyCanBeSet) {
+  snd::mock::NullOutputDevice dev;
+  SND_CHECK_EQ(dev.OutputLatencySeconds(), 0.010);
+  dev.SetLatencySeconds(0.03);
+  SND_CHECK_EQ(dev.OutputLatencySeconds(), 0.03);
+}

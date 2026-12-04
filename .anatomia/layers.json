@@ -110,6 +110,10 @@
       "layer": "application"
     },
     {
+      "glob": "buildtool/test/data/sample/outputProfiles/*",
+      "layer": "application"
+    },
+    {
       "glob": "buildtool/test/data/sample/parameters/*",
       "layer": "application"
     },

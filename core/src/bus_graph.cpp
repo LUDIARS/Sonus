@@ -126,7 +126,7 @@ void MixBuses(Impl& im) noexcept {
     const BusDef& def = im.busDefs[s];
     const std::uint32_t ch = def.channels == 0u || def.channels > kMaxChannels ? im.cfg.outChannels : def.channels;
     float* buf = BusBuffer(im, s);
-    float* chans[kMaxChannels];
+    float* chans[kMaxChannels] = {};
     for (std::uint32_t c = 0; c < ch; ++c) chans[c] = buf + std::size_t{c} * frames;
     if (rd.busGen[s] != br.generation[s]) {  // new bus row: start at its target, fresh meters
       rd.busGen[s] = br.generation[s];
@@ -222,6 +222,7 @@ void MixBuses(Impl& im) noexcept {
       Downmix(buf, ch, rd.outBuf, im.cfg.outChannels, frames, 1.0f);
     }
   }
+  RunOutputChain(im);  // binaural virtualiser, output stage (FINAL F11)
   // Output loudness and spectrum ring (4.6; stage 3 group 4: meter 0, analysis.cpp).
   AnalysisMixOutput(im);
 }
