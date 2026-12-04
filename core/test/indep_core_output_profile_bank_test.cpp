@@ -18,6 +18,7 @@
 // fails with a name. Expected values come from the documents; no value that went through libm is
 // compared with a literal bit pattern (only the end level of a snapshot ramp, with a tolerance).
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,7 @@
 
 #include "harness.hpp"
 #include "snd/core/output_profile.hpp"
+#include "snd/platform/cpu.hpp"
 
 using namespace coretest;
 using snd::HashId;
@@ -942,4 +944,127 @@ SND_TEST(IndepOutputProfileBank, AuthoredZeroTransitionIsNotTheDefault) {
   const float t = r.S().transition_seconds;
   SND_CHECK_MSG(t >= 0.0f && t < 0.05f, "authored 0 ms gave %.9g s (the 100 ms default is for unauthored rows)",
                 double(t));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Negative subnormals and -0 (bank-format.md §6 OPRF: ranges read as real numbers; transitionMs "0 未満 =
+// 書かれていない"; STATUS.md 5, 09: -0 is an authored 0 ms, a negative subnormal is below 0, stageAmount -0
+// is published as -0). Each scenario runs with FTZ+DAZ on and off in the calling thread (which renders the
+// blocks and runs the load jobs in this harness): the results must be the same.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+std::uint32_t FBits(float f) { return std::bit_cast<std::uint32_t>(f); }
+
+// Runs f(daz) with the calling thread's FTZ/DAZ set to `daz`; false when the CPU has no control for it.
+template <class F>
+bool UnderDaz(bool daz, F f) {
+  if (daz && !snd::platform::GetCpuFeatures().denormalControl) return false;
+  const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+  if (daz && !snd::platform::FlushDenormalsEnabled()) {
+    snd::platform::RestoreFpControl(saved);
+    SND_CHECK_MSG(false, "FTZ/DAZ could not be turned on");
+    return false;
+  }
+  f();
+  snd::platform::RestoreFpControl(saved);
+  return true;
+}
+
+}  // namespace
+
+SND_TEST(IndepOutputProfileBank, TransitionSignDecidesAuthoredWhateverDaz) {
+  for (bool daz : {false, true}) {
+    const bool ran = UnderDaz(daz, [daz] {
+      Rig r;  // config transition 100 ms
+      SND_REQUIRE_EQ(r.h->created, SND_OK);
+      struct Case {
+        const char* name;
+        std::uint32_t bits;
+        bool authoredZero;  // else not authored -> the create-time 100 ms
+      };
+      const Case cases[] = {{"NegSub1", 0x80000001u, false},
+                            {"NegSubMax", 0x807FFFFFu, false},
+                            {"MinusZero", 0x80000000u, true},
+                            {"PlusZero", 0x00000000u, true}};
+      std::vector<ORow> rows;
+      const std::uint32_t kinds[] = {SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_KIND_SPDIF,
+                                     SND_DEVICE_KIND_NETWORK};
+      for (int i = 0; i < 4; ++i) {
+        ORow x;
+        x.id = HashId(cases[i].name);
+        x.kindMask = K(kinds[i]);
+        x.transitionMs = std::bit_cast<float>(cases[i].bits);
+        rows.push_back(x);
+      }
+      r.Load("p", ProfileOnlyBank(HashId("P"), rows));
+      for (int i = 0; i < 4; ++i) {
+        r.Dev(kinds[i], SND_DEVICE_TRANSPORT_UNKNOWN, SND_SPEAKER_LAYOUT_STEREO);
+        EXPECT_PROFILE(r, HashId(cases[i].name), "transition case");
+        const double t = double(r.S().transition_seconds);
+        if (cases[i].authoredZero) {
+          SND_CHECK_MSG(t >= 0.0 && t < 0.05, "%s (DAZ %s): authored 0 ms gave %.9g s", cases[i].name, daz ? "on" : "off", t);
+        } else {
+          SND_CHECK_MSG(std::fabs(t - 0.1) < 1e-6, "%s (DAZ %s): not authored should give the 100 ms default, got %.9g s",
+                        cases[i].name, daz ? "on" : "off", t);
+        }
+      }
+    });
+    if (!ran) snd::test::Note("no denormal control on this CPU: the DAZ half is not run");
+  }
+}
+
+SND_TEST(IndepOutputProfileBank, MinusZeroAmountIsPublishedAsMinusZeroWhateverDaz) {
+  for (bool daz : {false, true}) {
+    const bool ran = UnderDaz(daz, [daz] {
+      Rig r;
+      SND_REQUIRE_EQ(r.h->created, SND_OK);
+      ORow a;
+      a.id = HashId("MinusZeroAmount");
+      a.kindMask = K(SND_DEVICE_KIND_SPEAKERS);
+      a.stage = SND_OUTPUT_STAGE_TELEVISION;
+      a.amount = std::bit_cast<float>(0x80000000u);
+      ORow b;
+      b.id = HashId("SubnormalAmount");
+      b.kindMask = K(SND_DEVICE_KIND_LINE_OUT);
+      b.stage = SND_OUTPUT_STAGE_TELEVISION;
+      b.amount = std::bit_cast<float>(0x00000001u);  // inside [0, 1]: passes the checker
+      r.Load("p", ProfileOnlyBank(HashId("P"), {a, b}));
+      r.Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO);
+      EXPECT_PROFILE(r, HashId("MinusZeroAmount"), "-0 amount");
+      SND_CHECK_MSG(FBits(r.S().stage_amount) == 0x80000000u, "DAZ %s: stage_amount bits 0x%08x, expected -0",
+                    daz ? "on" : "off", FBits(r.S().stage_amount));
+      r.Dev(SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO);
+      EXPECT_PROFILE(r, HashId("SubnormalAmount"), "subnormal amount");
+      const float amt = r.S().stage_amount;
+      SND_CHECK_MSG(amt >= 0.0f && amt <= 1.0f && !std::signbit(amt), "DAZ %s: stage_amount %g", daz ? "on" : "off",
+                    double(amt));
+    });
+    if (!ran) snd::test::Note("no denormal control on this CPU: the DAZ half is not run");
+  }
+}
+
+SND_TEST(IndepOutputProfileBank, NegativeSubnormalAmountIsRefusedAtLoadWhateverDaz) {
+  for (bool daz : {false, true}) {
+    const bool ran = UnderDaz(daz, [daz] {
+      for (std::uint32_t bits : {0x80000001u, 0x807FFFFFu}) {
+        Rig r;
+        SND_REQUIRE_EQ(r.h->created, SND_OK);
+        ORow a;
+        a.id = HashId("Bad");
+        a.kindMask = K(SND_DEVICE_KIND_SPEAKERS);
+        a.amount = std::bit_cast<float>(bits);
+        r.h->fs.AddFile("bad", ProfileOnlyBank(HashId("Bad"), {a}));
+        const snd_bank_handle h = r.h->sys->LoadBankAsync("bad");
+        std::uint32_t i = 0;
+        for (; i < kMaxWaitBlocks && r.h->sys->GetBankState(h) == SND_BANK_STATE_LOADING; ++i) r.h->Step();
+        SND_CHECK_MSG(r.h->sys->GetBankState(h) == SND_BANK_STATE_FAILED, "bits 0x%08x DAZ %s: bank state %u, expected FAILED",
+                      bits, daz ? "on" : "off", r.h->sys->GetBankState(h));
+        r.Dev(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, SND_SPEAKER_LAYOUT_STEREO);
+        EXPECT_BUILTIN(r, "the refused bank offers no row");
+      }
+    });
+    if (!ran) snd::test::Note("no denormal control on this CPU: the DAZ half is not run");
+  }
 }
