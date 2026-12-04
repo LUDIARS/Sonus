@@ -4363,7 +4363,78 @@
         "jobs/include",
         "tests/mocks/include",
         "buildtool/test",
-        "livelink/test"
+        "livelink/test",
+        "tool/test_fixtures"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "tool/test/output_profile_router_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/test",
+        "tests/integration",
+        "tool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "tool/include",
+        "tool/preview/include",
+        "livelink/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "buildtool/include",
+        "bank/include",
+        "codec/include",
+        "dsp/include",
+        "io/include",
+        "jobs/include",
+        "tests/mocks/include",
+        "buildtool/test",
+        "livelink/test",
+        "tool/test_fixtures"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "tool/test/output_profile_values_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/test",
+        "tests/integration",
+        "tool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "tool/include",
+        "tool/preview/include",
+        "livelink/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "buildtool/include",
+        "bank/include",
+        "codec/include",
+        "dsp/include",
+        "io/include",
+        "jobs/include",
+        "tests/mocks/include",
+        "buildtool/test",
+        "livelink/test",
+        "tool/test_fixtures"
       ],
       "defines": [
         "NOMINMAX",
