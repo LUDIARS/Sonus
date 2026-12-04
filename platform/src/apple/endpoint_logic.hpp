@@ -80,6 +80,25 @@ inline std::uint32_t IosRouteChangeEvent(std::uint32_t reason, bool routeRefresh
   return RouteChangeEvent(reason, routeRefreshChanged || formatDiffers);
 }
 
+// What ProcessEvents does for AVAudioSessionRouteChangeNotification (WP-03 fix R-1). The brief's
+// rule "a reason that ends in LOST (7, no suitable route) gives LOST and publishes nothing; nothing
+// is published while the media services are lost" holds in both branches, also when the output
+// channel count changed:
+//   LostOnly        reason 7: no channel switch, RefreshRoute(false), LOST;
+//   SwitchChannels  the channel count follows the route: ApplyChannelsAndAnnounce (CHANGED, or LOST
+//                   when the switch fails);
+//   Refresh         RefreshRoute, then IosRouteChangeEvent (CHANGED, LOST or nothing).
+// publishInfo is false for LostOnly and while the media services are lost (mediaLost).
+enum class IosRouteAction : std::uint8_t { LostOnly, SwitchChannels, Refresh };
+struct IosRoutePlan {
+  IosRouteAction action;
+  bool publishInfo;
+};
+inline IosRoutePlan PlanIosRouteChange(std::uint32_t reason, bool mediaLost, bool channelsDiffer) noexcept {
+  if (IosRouteChangeIsLost(reason)) return IosRoutePlan{IosRouteAction::LostOnly, false};
+  return IosRoutePlan{channelsDiffer ? IosRouteAction::SwitchChannels : IosRouteAction::Refresh, !mediaLost};
+}
+
 // ---- both: RefreshRoute's result ----
 
 // true when RefreshRoute published a different device info or the latency it stores changed.

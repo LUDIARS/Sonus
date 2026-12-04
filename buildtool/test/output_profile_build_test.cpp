@@ -4,6 +4,11 @@
 // (bit k of a mask = value k of snd_device_kind / _transport / snd_speaker_layout in snd/types.h),
 // never from the build's output. Banks are read back through the runtime's ParseBank, so every
 // bank checked here is also one the runtime accepts.
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#define OP_HAVE_MXCSR 1
+#endif
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -601,4 +606,144 @@ SND_TEST(OutputProfileBuild, AliasRowsCarryTheCurrentId) {
   SND_CHECK_EQ(v.ResolveAlias(HashId("Headphones")), now);
   SND_CHECK_EQ(v.ResolveAlias(HashId("HeadphonesOld")), now);
   SND_CHECK_EQ(v.Column<col::OPRF_id>()[0], now);
+}
+
+// --- the reader does not depend on the calling thread's FTZ/DAZ (STATUS.md 5, 09: ranges are read as real
+//     numbers, a value below 0 is below 0, -0 is 0; the bank bytes are those without FTZ) ------------------
+
+namespace {
+
+// Runs f with FTZ+DAZ (MXCSR bits 15 and 6) on the calling thread when `ftzDaz`, after checking that DAZ
+// is really on; false when it could not be set (no MXCSR on this CPU): that half is then not run.
+template <class F>
+bool WithFtzDaz(bool ftzDaz, F f) {
+#if defined(OP_HAVE_MXCSR)
+  const unsigned saved = _mm_getcsr();
+  if (ftzDaz) {
+    _mm_setcsr(saved | 0x8040u);
+    volatile float sub = std::bit_cast<float>(0x80000001u);
+    volatile float tiny = 1e-30f;
+    const float product = tiny * tiny;  // 1e-60 underflows: FTZ gives exactly 0
+    if (!(sub == 0.0f) || std::bit_cast<std::uint32_t>(product) != 0u) {
+      _mm_setcsr(saved);
+      return false;
+    }
+  }
+  f();
+  _mm_setcsr(saved);
+  return true;
+#else
+  if (ftzDaz) return false;
+  f();
+  return true;
+#endif
+}
+
+struct OprfFloats {
+  std::uint32_t latencyOffsetMs = 0, stageAmount = 0, transitionMs = 0;  // bits
+};
+
+// Builds the sample project plus one profile "Fz" in bank Common; on success reads its float columns.
+bool BuildFloats(const std::string& tag, const std::string& members, OprfFloats* out, bt::Diagnostics* d) {
+  const fs::path proj = sample::MakeProject(tag);
+  sample::WriteText(proj / "outputProfiles/Fz.json",
+                    Profile("Fz", "\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], " + members, Guid12(31)));
+  bt::BuildResult r;
+  if (!bt::Build(Options(proj, "out"), *d, &r)) return false;
+  Parsed common(sample::ReadFile(proj.parent_path() / "out" / "Common.sndb"));
+  if (common.result != SND_OK) return false;
+  const bk::BankView& v = common.view;
+  for (std::uint32_t i = 0; i < v.Rows(bf::chunk::OPRF); ++i) {
+    if (v.Column<col::OPRF_id>()[i] != HashId("Fz")) continue;
+    out->latencyOffsetMs = std::bit_cast<std::uint32_t>(v.Column<col::OPRF_latencyOffsetMs>()[i]);
+    out->stageAmount = std::bit_cast<std::uint32_t>(v.Column<col::OPRF_stageAmount>()[i]);
+    out->transitionMs = std::bit_cast<std::uint32_t>(v.Column<col::OPRF_transitionMs>()[i]);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+SND_TEST(OutputProfileBuild, RangesDoNotDependOnDaz) {
+  // Double subnormals below 0 (-4.9e-324 is the smallest negative double, -2.2250738585072009e-308 the
+  // largest negative double subnormal) are below 0: an error in every member whose range starts at 0.
+  // Bounds and -0 are in range, with DAZ on as off.
+  const struct {
+    const char* member;
+    const char* text;  // "" = accepted
+  } cases[] = {
+      {"\"stageAmount\": -4.9e-324", "\"stageAmount\" must be in [0, 1]"},
+      {"\"stageAmount\": -2.2250738585072009e-308", "\"stageAmount\" must be in [0, 1]"},
+      {"\"transitionMs\": -4.9e-324", "\"transitionMs\" must be in [0, 10000]"},
+      {"\"transitionMs\": -2.2250738585072009e-308", "\"transitionMs\" must be in [0, 10000]"},
+      {"\"stageAmount\": -0", ""},
+      {"\"transitionMs\": -0.0", ""},
+      {"\"stageAmount\": 4.9e-324", ""},
+      {"\"latencyOffsetMs\": -4.9e-324", ""},
+      {"\"stageAmount\": 0, \"transitionMs\": 0", ""},
+      {"\"stageAmount\": 1, \"transitionMs\": 10000, \"latencyOffsetMs\": -1000", ""},
+      {"\"latencyOffsetMs\": 1000", ""},
+  };
+  std::uint32_t n = 0;
+  for (const bool daz : {false, true}) {
+    const bool ran = WithFtzDaz(daz, [&] {
+      for (const auto& c : cases) {
+        bt::Diagnostics d;
+        OprfFloats f;
+        const bool ok = BuildFloats("op-daz-range" + std::to_string(n++), c.member, &f, &d);
+        if (*c.text == '\0') {
+          SND_CHECK_MSG(ok, "%s, DAZ %s: refused\n%s", c.member, daz ? "on" : "off", Dump(d).c_str());
+        } else {
+          SND_CHECK_MSG(!ok, "%s, DAZ %s: accepted (a bank was written)", c.member, daz ? "on" : "off");
+          SND_CHECK_MSG(Has(d, bt::Severity::Error, "outputProfiles/Fz.json", c.text), "%s, DAZ %s: no error '%s' in\n%s",
+                        c.member, daz ? "on" : "off", c.text, Dump(d).c_str());
+        }
+      }
+    });
+    if (!ran) std::printf("note: FTZ/DAZ could not be set on this CPU: the DAZ-on half is not run\n");
+  }
+}
+
+SND_TEST(OutputProfileBuild, FloatBytesDoNotDependOnFtz) {
+  // The bank holds the value narrowed with IEEE round-to-nearest-even as without FTZ: binary32
+  // subnormals keep their bits (1e-40 = 0x000116C2), with FTZ on in the calling thread as off.
+  const struct {
+    const char* members;
+    OprfFloats bits;
+  } cases[] = {
+      {"\"stageAmount\": 1e-40, \"transitionMs\": 1e-40, \"latencyOffsetMs\": -1e-40",
+       {0x800116C2u, 0x000116C2u, 0x000116C2u}},
+      // the smallest float subnormal; just below half of it (to 0); exactly half (tie, to even = 0);
+      // three halves (tie, to even = 2 units); just below FLT_MIN (rounds up to FLT_MIN)
+      {"\"stageAmount\": 1.401298464324817e-45, \"transitionMs\": 7.0e-46, \"latencyOffsetMs\": -7.006492321624085e-46",
+       {0x80000000u, 0x00000001u, 0x00000000u}},
+      {"\"stageAmount\": 2.1019476964872256e-45, \"transitionMs\": 1.1754942e-38, \"latencyOffsetMs\": -1.1754943e-38",
+       {0x80800000u, 0x00000002u, 0x007FFFFFu}},
+      {"\"stageAmount\": 4.9e-324, \"transitionMs\": 1.1754943508222875e-38, \"latencyOffsetMs\": -0.5",
+       {0xBF000000u, 0x00000000u, 0x00800000u}},
+  };
+  for (const auto& c : cases) {
+    OprfFloats off, on;
+    bt::Diagnostics dOff, dOn;
+    bool okOff = false, okOn = false;
+    WithFtzDaz(false, [&] { okOff = BuildFloats("op-ftz-off", c.members, &off, &dOff); });
+    const bool ran = WithFtzDaz(true, [&] { okOn = BuildFloats("op-ftz-on", c.members, &on, &dOn); });
+    OP_REQUIRE_MSG(okOff, "%s, FTZ off:\n%s", c.members, Dump(dOff).c_str());
+    const OprfFloats* results[] = {&off, ran ? &on : nullptr};
+    for (const OprfFloats* r : results) {
+      if (r == nullptr) {
+        std::printf("note: FTZ/DAZ could not be set on this CPU: the FTZ-on half is not run\n");
+        continue;
+      }
+      if (r == &on) OP_REQUIRE_MSG(okOn, "%s, FTZ on:\n%s", c.members, Dump(dOn).c_str());
+      const char* mode = r == &on ? "on" : "off";
+      SND_CHECK_MSG(r->latencyOffsetMs == c.bits.latencyOffsetMs, "%s, FTZ %s: latencyOffsetMs 0x%08x, expected 0x%08x",
+                    c.members, mode, r->latencyOffsetMs, c.bits.latencyOffsetMs);
+      SND_CHECK_MSG(r->stageAmount == c.bits.stageAmount, "%s, FTZ %s: stageAmount 0x%08x, expected 0x%08x", c.members,
+                    mode, r->stageAmount, c.bits.stageAmount);
+      SND_CHECK_MSG(r->transitionMs == c.bits.transitionMs, "%s, FTZ %s: transitionMs 0x%08x, expected 0x%08x",
+                    c.members, mode, r->transitionMs, c.bits.transitionMs);
+    }
+  }
 }
