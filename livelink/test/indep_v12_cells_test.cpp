@@ -303,7 +303,13 @@ SND_TEST(IndepV12Cells, WriteStormWhileRendering) {
   for (std::uint32_t col : {co::OPRF_spatialMode, co::OPRF_stageAmount, co::OPRF_latencyOffsetMs, co::OPRF_stagePreset,
                             co::OPRF_transitionMs, co::OPRF_kindMask}) {
     for (snd::Id row : {kHp, kSpk}) {
-      SND_CHECK_EQ(t.Ack(t.c->RevertValue(U32Cell(row, col, 0))), SND_OK);
+      // §5: a request refused with COMMAND_BUFFER_FULL (the storm's backlog still flowing) is resent by the tool.
+      std::int32_t r = SND_ERR_COMMAND_BUFFER_FULL;
+      for (int attempt = 0; attempt < 200 && r == SND_ERR_COMMAND_BUFFER_FULL; ++attempt) {
+        r = t.Ack(t.c->RevertValue(U32Cell(row, col, 0)));
+        if (r == SND_ERR_COMMAND_BUFFER_FULL) g.f.Step();
+      }
+      SND_CHECK_EQ(r, SND_OK);
     }
   }
   SND_REQUIRE(Until(g.f, [&] { return g.S().profile == kHp; }));
