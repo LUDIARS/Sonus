@@ -465,11 +465,30 @@ SND_TEST(IndepOutputProfileReplay, ConfigTextRoundTripsEveryNewMember) {
   snd_config z = c;
   z.output_profile_transition_ms = -0.0f;
   z.doppler_factor = std::bit_cast<float>(0x00000001u);
-  // (FLT_MAX is written as 3.40282347e+38, which ParseConfigLine refuses: withheld, reported; the same holds for
-  // the members older than this package.)
+  z.speed_of_sound = std::bit_cast<float>(0x7F7FFFFFu);  // FLT_MAX: finite, so it must read back (D-185)
   INDEP_REQUIRE_MSG(ParseAll(ConfigText(z), &back, &bad), "refused line: %s", bad.c_str());
   SND_CHECK_EQ(Bits(back.output_profile_transition_ms), 0x80000000u);
   SND_CHECK_EQ(Bits(back.doppler_factor), 0x00000001u);
+  SND_CHECK_EQ(Bits(back.speed_of_sound), 0x7F7FFFFFu);
+  // The documented ends of the new members (config.h: transition 0..10000, doppler 0..16, speed of sound 1..100000,
+  // max_binaural_voices 0..65535) and the floats just inside them read back bit for bit.
+  snd_config e = c;
+  e.output_profile_transition_ms = 10000.0f;
+  e.doppler_factor = 16.0f;
+  e.speed_of_sound = 100000.0f;
+  e.max_binaural_voices = 65535;
+  SND_REQUIRE(ParseAll(ConfigText(e), &back, &bad));
+  SND_CHECK_EQ(Bits(back.output_profile_transition_ms), Bits(10000.0f));
+  SND_CHECK_EQ(Bits(back.doppler_factor), Bits(16.0f));
+  SND_CHECK_EQ(Bits(back.speed_of_sound), Bits(100000.0f));
+  SND_CHECK_EQ(back.max_binaural_voices, 65535u);
+  e.output_profile_transition_ms = std::nextafter(10000.0f, 0.0f);
+  e.doppler_factor = std::nextafter(16.0f, 0.0f);
+  e.speed_of_sound = std::nextafter(100000.0f, 0.0f);
+  SND_REQUIRE(ParseAll(ConfigText(e), &back, &bad));
+  SND_CHECK_EQ(Bits(back.output_profile_transition_ms), Bits(e.output_profile_transition_ms));
+  SND_CHECK_EQ(Bits(back.doppler_factor), Bits(e.doppler_factor));
+  SND_CHECK_EQ(Bits(back.speed_of_sound), Bits(e.speed_of_sound));
 }
 
 SND_TEST(IndepOutputProfileReplay, ParseConfigLineRefusesBadValuesOfTheNewMembers) {

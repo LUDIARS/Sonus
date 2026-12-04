@@ -991,8 +991,9 @@ SND_TEST(IndepOutputProfileLive, EngineWithoutDevicePreviewSaysSo) {
   AuditionRouter router;
   router.Bind(nullptr, &bare);
   router.SetTarget(AuditionTarget::Preview);
-  // (router.DevicePreviewAvailable() is true here although the header says "false + why: ... an engine without
-  // it": withheld, reported as a finding.)
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK(!why.empty());
   const AuditionResult a = router.SetOutputDevice(kHeadphones, 0);
   SND_CHECK(!a.ok);
   SND_CHECK_MSG(!a.error.empty() || !a.unsupported.empty(), "refused without a reason");

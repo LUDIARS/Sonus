@@ -809,7 +809,8 @@ SND_TEST(IndepOutputProfileEditor, NullMembersReadAsAbsent) {
   EXPECT_NOOP(doc, G(70), ed.SetPriority(G(70), 0));
   EXPECT_NOOP(doc, G(70), ed.SetStage(G(70), SND_OUTPUT_STAGE_INHERIT, 1.0f));
   EXPECT_NOOP(doc, G(70), ed.SetTransports(G(70), {}));
-  // (SetTransitionMs(nullopt) and SetSnapshot("") on the null members: withheld, reported as a finding.)
+  EXPECT_NOOP(doc, G(70), ed.SetTransitionMs(G(70), std::nullopt));
+  EXPECT_NOOP(doc, G(70), ed.SetSnapshot(G(70), ""));
   // The build reads it the same way: the default cells (bank-format.md §6).
   const DocBuild b = snd::tool::BuildDocument(doc);
   INDEP_REQUIRE_MSG(b.ok, "%s", doctest::Dump(b.issues).c_str());
@@ -880,12 +881,11 @@ SND_TEST(IndepOutputProfileEditor, NegativeSubnormalsAreRefusedAndMinusZeroIsKep
   }
 }
 
-SND_TEST(IndepOutputProfileEditor, PositiveSubnormalsAreKeptBitForBit) {
+SND_TEST(IndepOutputProfileEditor, PositiveSubnormalsAreKeptBitForBitWithAndWithoutFtz) {
   // In range (0 <= x <= 1, 0 <= x <= 10000): taken. Written in the shortest form that reads back to the value;
   // the bank bytes do not depend on the thread's FTZ / DAZ (STATUS.md §5, 09: the bytes are FTZ-free).
-  // (The DAZ-on half is withheld and reported as a finding: with DAZ on the editor writes 0 / -0.)
   std::vector<std::uint8_t> reference;
-  for (bool daz : {false}) {
+  for (bool daz : {false, true}) {
     ProjectDocument doc;
     LoadDoc(doc);
     OutputProfileEditor ed(doc);
