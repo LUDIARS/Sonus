@@ -14,6 +14,7 @@
 #include "api_rig.hpp"
 #include "device_info.hpp"
 #include "fake_platform_device.hpp"
+#include "snd/platform/cpu.hpp"
 #include "system.hpp"
 
 namespace {
@@ -1212,4 +1213,66 @@ SND_TEST(ApiOutputDevice, BackAndForthDeliversOnce) {
   SND_CHECK(Same(rec.calls[0], want));
   r.Step(2);
   SND_CHECK_EQ(rec.calls.size(), 1u);
+}
+
+// Latency signs are decided on the bits (D-226 "negative = not reported / unusable"), whatever the
+// floating-point mode of the reporting, owner and creating threads: a negative subnormal is negative
+// (with FTZ/DAZ on it compares equal to 0), -0 and +0 are 0. Checked with DAZ off and on around
+// snd_create, snd_report_output_device and snd_update:
+//  - a host report of a negative subnormal is "not reported": the device's own latency (0.010) and no
+//    LATENCY_REPORTED; a report of -0 is a reported 0;
+//  - a device whose own latency is a negative subnormal is unusable at create: 0 (+0 bits).
+SND_TEST(ApiOutputDevice, LatencySignDoesNotDependOnDaz) {
+  auto bitsOf = [](double d) {
+    std::uint64_t b = 0;
+    std::memcpy(&b, &d, sizeof(b));
+    return b;
+  };
+  auto fromBits = [](std::uint64_t b) {
+    double d = 0;
+    std::memcpy(&d, &b, sizeof(d));
+    return d;
+  };
+  for (const bool daz : {false, true}) {
+    const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+    if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
+    {
+      Rig r;
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      Recorder rec;
+      Install(r.sys, &rec);
+      std::size_t calls = 0;
+      for (const std::uint64_t neg : {0x8000000000000001ull, 0x800FFFFFFFFFFFFFull}) {
+        // A reported 0.02 first, so that "not reported" shows as a change back to the device's value.
+        const snd_output_device_report two = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "D", 0.02);
+        SND_CHECK_EQ(snd_report_output_device(r.sys, &two), SND_OK);
+        snd_update(r.sys);
+        SND_REQUIRE_EQ(rec.calls.size(), ++calls);
+        SND_CHECK_EQ(rec.calls.back().output_latency_seconds, 0.02);
+        const snd_output_device_report n = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "D", fromBits(neg));
+        SND_CHECK_EQ(snd_report_output_device(r.sys, &n), SND_OK);
+        snd_update(r.sys);
+        SND_REQUIRE_EQ(rec.calls.size(), ++calls);
+        SND_CHECK_MSG(rec.calls.back().output_latency_seconds == 0.010, "bits %016llx, DAZ %d: latency %g",
+                      static_cast<unsigned long long>(neg), daz ? 1 : 0, rec.calls.back().output_latency_seconds);
+        SND_CHECK_MSG(rec.calls.back().flags == 0u, "bits %016llx, DAZ %d: flags 0x%x", static_cast<unsigned long long>(neg),
+                      daz ? 1 : 0, rec.calls.back().flags);
+      }
+      const snd_output_device_report mz = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "D", -0.0);
+      SND_CHECK_EQ(snd_report_output_device(r.sys, &mz), SND_OK);
+      snd_update(r.sys);
+      SND_REQUIRE_EQ(rec.calls.size(), ++calls);
+      SND_CHECK_EQ(rec.calls.back().output_latency_seconds, 0.0);
+      SND_CHECK_EQ(rec.calls.back().flags, SND_DEVICE_INFO_LATENCY_REPORTED);
+    }
+    {
+      snd::mock::NullDeviceConfig dc;
+      dc.latencySeconds = fromBits(0x8000000000000001ull);
+      Rig r(SmallConfig(), dc);
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      SND_CHECK_MSG(bitsOf(Info(r.sys).output_latency_seconds) == 0u, "DAZ %d: device latency bits %016llx", daz ? 1 : 0,
+                    static_cast<unsigned long long>(bitsOf(Info(r.sys).output_latency_seconds)));
+    }
+    snd::platform::RestoreFpControl(saved);
+  }
 }

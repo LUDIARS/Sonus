@@ -17,6 +17,9 @@ constexpr AudioObjectPropertyAddress kDeviceProps[] = {
     {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kElementMain},
     // Device info (WP-03): a kind / layout change without a format change (headphones plugged into
     // a built-in jack, Audio MIDI Setup speaker configuration).
+    // UNVERIFIED(HAL calls the listener for kAudioDevicePropertyDataSource /
+    // kAudioDevicePropertyPreferredChannelLayout at output scope, main element): no macOS SDK or
+    // hardware here.
     {kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, kElementMain},
     {kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, kElementMain},
 };

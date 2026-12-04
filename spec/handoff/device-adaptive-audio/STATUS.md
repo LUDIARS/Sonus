@@ -103,6 +103,8 @@
 
 並行できる組は `FINAL.md` 5 節の表にある。同じファイルを続けて触るパッケージ（06 → 07 → 09 の core、05 → 08 の api）は順番に進める。
 
+main が進んだこと（12-04、統括の判断）: main は 979a121 から 608b615（Revisor のマージ。GitHub Actions の CI `.github/workflows/ci.yml` を消し、`praesidium.json` を `tools/augur/sync_ledger.mjs` で作り直し、`dsp/test/indep_convolution_test.cpp` の時々落ちる検査を直した）へ進んだ。作業ブランチは 979a121 の上のまま進める: main を取り込まない（取り込むと CI の定義が消え、受け入れの条件の CI 5 ジョブが回せなくなる。`praesidium.json` もぶつかる）。Praesidium の基準は 979a121。CI は作業ブランチの `ci.yml` を手で起動して回す（PR の `pull_request` での CI は、main に `ci.yml` が無いので 07:47 UTC の 47292093620 を最後に起きていない）。main の取り込みはオーナーに決めてもらう（下の「オーナーに決めてもらうこと」）。
+
 ### 2 つのアカウントで並行するとき
 
 - 始める前に、この表の「担当」と「状態」を書き換えたコミットを push する。push が通った側がそのパッケージを受け持つ。拒否されたら取り込み直して、相手が取っていないか確かめる。
@@ -119,12 +121,12 @@ git submodule update --init third_party/opus
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
 cmake --build build && ctest --test-dir build -j4 --output-on-failure
 git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor checkout 89ebdab
-(cd /tmp && node <Revisor>/src/praesidium/cli.mjs --repo <Sonus> --base origin/main)
+(cd /tmp && node <Revisor>/src/praesidium/cli.mjs --repo <Sonus> --base 979a121)
 ```
 
 - 基準: main（979a121）は 302 件が通る。`platform_device_play_test` はスキップ、`buildtool_indep_s7_defects_test` は無効。
 - Praesidium は実行した場所に `logs/contracts.jsonl` を書く。リポジトリの外から実行し、`logs/` をコミットしない。
-- Praesidium は基準の参照（`origin/main`）がクローンに無いと、変更分だけでなくリポジトリ全体を対象にして、未登録のソースがあるとしてエラーを返す。作業ブランチだけを取得したクローンでは、先に `git fetch origin main` をする。
+- Praesidium の基準は 979a121（`FINAL.md` の「base 979a121 (= origin/main)」）。12-04 07:51 UTC に main が 608b615 へ進んだので、`--base origin/main` では main 側の変更（`dsp/test/indep_convolution_test.cpp` など）まで差分に入り、`native.configuration-required` の error になる（統括が 5753643 で確かめた: status error、nativeUnits 0）。それより前の結果の「基準 origin/main」は 979a121 のこと。基準の参照がクローンに無いと、変更分だけでなくリポジトリ全体を対象にしてエラーを返す: 浅いクローンでは 979a121 まで取得する。
 - Praesidium は clang の静的解析も走らせる。テストで `new` したものを検査のマクロの前に生のポインタで持つと、途中で抜ける経路があるので「解放漏れの可能性」として落ちる。確保は必ず RAII で持つ。
 - 凍結ヘッダの差分は追加だけであること: `git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'` に出るのは、指示書が名指しした行だけ。
 - ほかの構成（clang、サニタイザ、ツール、MinGW）は `FINAL.md` 4 節。MinGW は `-DSND_WERROR=OFF` が要る（既存のコードが警告を出す）。
@@ -165,6 +167,8 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 ### オーナーに決めてもらうこと
 
 `FINAL.md` 6 節の O1〜O15。どれも既定の案で進めている。大きいものは、契約の版（1.3 は段階 7 の未採番の追加のために取ってあった番号）、Bluetooth（形が不明）を自動ではバイノーラルにしないこと、Lorica を足さないこと（指示書 5 節と違う）。
+
+12-04 に足したもの: main が 608b615 へ進んだ（上の「main が進んだこと」）。PR #17 を main に入れるには main の取り込みが要り、そのとき `ci.yml` は消え、`praesidium.json` はぶつかる（main の生成の仕組みで作り直すことになる）。既定の案: 作業の間は取り込まず、979a121 を基準に検証を終え、最後の報告でこの点を知らせる。取り込むかどうか、取り込んだあとの検証を CI でなく Revisor の審査で行うかは、オーナーが決める。
 
 ### 01（契約 1.3）の反証の結果
 
@@ -407,6 +411,8 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 ほかで見つかったこと（直す）: `api/compose/config_check.cpp:82`（01 のコード ff7fa2e）の `output_profile_transition_ms < 0.0f` も DAZ に左右される。core の作成時の検査が断るので作成は失敗するが、DAZ が立っていると api の検査を通って、ゲームの割り当て関数を呼び、`Compose` に入ってから断られる（割り当てが失敗すれば `SND_ERR_OUT_OF_BUDGET` になり、DAZ が無ければ `SND_ERR_INVALID_ARGUMENT`）。結果が DAZ に左右されるので、09 の反証のあとの決まりどおり直す。10 の直しの子セッションに、追加の 1 件として頼んだ（12-04 09:13 UTC。api の検査を core と同じビット列の判断にし、DAZ を立てても立てなくても割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT` になることをテストで押さえる。api/ のうち今回足した浮動小数の検査を場所ごとに見直す）。01 は完了しているので、最後の報告の「依頼との違い」に「01 の完了のあとに変えた」と書く。
 
+api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `api/compose/config_check.cpp` の遷移時間の検査を、core と同じビット列の判断（符号が立っていて -0 でない）にした。あわせて `api/compose/device_info.cpp`（05 のコード）の遅延の符号の検査をビット列の `NotNegative` にした（`LatencyUsable` と `DeviceReportData`。-0 は範囲の中）。テストは `api_create_test.cpp`（DAZ を立てても立てなくても、割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT`）と `api_output_device_test.cpp`。05 も完了しているので、最後の報告の「依頼との違い」に「05 の完了のあとに変えた」も書く。直しの子セッションの報告（直しが無いと落ちる行、構成ごとの結果）はまだ。
+
 直しのあとの独立テスト: 10 の独立テストの子セッション（`session_01K4Pd9SAhrLoRxSoGRvqLrP`）は文脈の半分以上を使っているので、新しい子セッションを `prompts/b-tester-WP-10-followup.md` で起動する（7 節） 12-04 09:14 UTC に起動した（`session_01K4Pd9QAzQFi6j7qLbyKxpi`）。
 
 ### 09 の直しのあとの独立テスト側の追いで分かったこと
@@ -472,6 +478,17 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 独立テスト側に足してもらうもの（logic-3、一部認められた。直しが入ったあと、文書と上の判断から書く）: `PlanIosRouteChange`（R-1）と `NextInfoRefreshMaxNs`（R-2）は独立テストに無い（独立テストは 24418cd より前）。遅延が減ったときの `RouteRefreshChanged`。性質だけの読み直しをリセットしたときの USB と Bluetooth の場合（EXTERNAL_DAC / BLUETOOTH で接続が残り、形のある種類にはならない）。1 の新しい判断の関数。ハッシュの上限 512 は文書が決めていないので、その値はテストに固定しない。
 
 直す担当: 新しい子セッション（03 の直し）を `prompts/b-fixer-WP-03.md` で起動する（03 の実装の子セッションは文脈の半分近くを使っているので使わない）。12-04 08:38 UTC に起動した（7 節）。
+
+直しの経過（12-04）:
+
+- 直しは ffb5c14（コードと D-226、09:05 UTC）と 8c26b44（実装の報告の実機の確認表と、macOS の判断をグルーに残した理由の訂正、09:37 UTC）。直しの子セッションの報告はまだ。統括が差分を読んだ。1: `endpoint_logic.hpp` に、失った状態（`AppleLostState`。機器・媒体のサービスが無くなった / ユニットを初期化し直せなかった）とそれを進める純関数、iOS の経路の判断 `PlanIosRouteChange`（理由、媒体のサービスを失っているか、初期化し直せなかったか、チャンネル数が変わるか）、macOS の `ProcessEvents` の判断 `MacEventPlan` を置いた。グルーは、初期化し直してから公開と CHANGED を出す `ReinitAndAnnounce` を呼ぶ。2: `Open` では `BuildUnit` の前に `watch_.Start`、失敗の出口で `watch_.Stop`。作り直しでは `BuildUnit` の前に `watch_.Retarget`。開けなかったときに通知が届いても、`ProcessEvents` は印を取ってから `open_` を見て戻る。破棄は `Close()` で通知を止めて待ってからになる（統括が読んだ）。3: `UNVERIFIED(` の印。4: D-226。5: 論理のヘッダのコメント。テストは `os_glue_logic_test.cpp` の全部の組の表。
+- 統括が偽の HAL（反証の側が作ったもの、ブランチの外）で、ac8b843 の Apple のソースを動かした（直す前と比べたのは b8d8025 のソース）。結果は次のとおり。
+  - macOS の場面: 選んだ機器が死んだあとの形式とエンドポイントの通知は、どちらも何も出なくなった（直す前は形式の通知で CHANGED が出た）。死んだ通知と形式の通知がまとまって届いたときも同じ。既定の機器の切り替えでチャンネルの切り替えに失敗したあとの形式の通知も、何も出ない。選んだ機器で、既定の変化とエンドポイントの変化がまとまって届いたときは、エンドポイントの変化を CHANGED で知らせる（R-5）。同じ UID の機器が別の id で戻ったときは CHANGED で、直す前と同じ。
+  - macOS の組の表（既定に従うか選ぶか × 失うか × 既定の変化 × 形式 × エンドポイント、32 通り）: 選んだ機器が死んだ 8 通りは、どれも何も出ない。既定に従っていてユニットを初期化し直せなかった 8 通りは、既定が変わった 4 通りだけが立ち直り（CHANGED）、残りは何も出ない。公開したのに CHANGED を出さない行と、古い情報で CHANGED を出す行は無い。
+  - iOS の組の表（理由 0〜8 × 媒体のサービスを失っているか × チャンネル数の変化 × ポートの変化、72 通り）: 媒体のサービスを失っている 36 通りは、どれもイベントも初期化し直しも無くなった。直す前は 24 通りで CHANGED が出て、そのうちチャンネル数が変わる 16 通りでは初期化し直しもした。理由 7 の 4 通りでは LOST が出た。失っていない 36 通りは直す前と同じ。
+  - 読む前の登録（場面 V1〜V5）: `MacQueryEndpoint` が読んだ直後で `watch_.Start` の前に起きたデータソースの変化（ヘッドホンを挿す）は、直す前は次の関係の無い通知まで見逃していた。直したあとは、開いたあとの最初の処理で CHANGED（種類はヘッドホン）が出る。既定に従うときも選んだときも同じ。開き直しの途中の変化も、直したあとは CHANGED が 2 回（開き直しの時点の値、変化のあとの値）出て、最後の状態は正しい。同じ窓でのレートの変化も、直したあとは CHANGED が出る。
+  - 偽の HAL の Apple の SDK の値は記憶から書いたもので、実機と同じかは未確認。
+- ac8b843 の MinGW は通った（7 節）。
 
 ## 6. この環境では確かめられないこと
 
@@ -639,6 +656,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 5753643 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 419` |
 | 5753643 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 5753643 | Praesidium | 統括 | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
+| ac8b843（03 の直し ffb5c14 と api の直し 64cd501 が入った時点） | MinGW（FINAL.md 4 節 `[mingw]`、`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、56 個）。警告は 979a121 からある `-Wnon-virtual-dtor` の 2 件だけ |
 | 5553132（10 の直し a3d8ea9 の取り込み） | gcc Debug・gcc Release・アドレス検査・スレッド検査、全テスト | 10 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 347` |
 | 5553132 | ツール込みの構成、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 419` |
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
@@ -657,7 +675,7 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 | 47252366675（手で起動、12-04 02:32 UTC） | 761e33e（08 の独立テスト側の直し be25766 ほかが入っている） | 通った（346 件） | 通った（346 件） | 通った（346 件） | 通った（346 件、1481 秒） | 通った（346 件） |
 | 47271433244（手で起動、12-04 05:06 UTC） | 907197e（コードは e0ab7b8 と同じ。03 の独立テスト 0fc656f と 08 の独立テスト側の全部が入っている） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件） |
 | 47292093620（push で起動、12-04 07:47 UTC。その前の 47291440755（7874057）は次の push で取り消された） | 385f390（コードは 7874057 と同じ。03 の直し 24418cd、09 の直し b10ff97、08 の独立テスト側の全部が入っている。10 の直し a3d8ea9 は入っていない） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件、1491 秒） | 通った（347 件） |
-| 47303120669（手で起動、12-04 09:04 UTC） | ac4936c（10 の直し a3d8ea9 と 09 の保留テスト 8905b2a が入っている） | 実行中 | 実行中 | 実行中 | 実行中 | 実行中 |
+| 47303120669（手で起動、12-04 09:04 UTC） | ac4936c（10 の直し a3d8ea9 と 09 の保留テスト 8905b2a が入っている） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件、1489 秒） | 通った（347 件） |
 
 `api_indep_output_profile_test` は、コードが同じ 3 回の実行（46997117305、47002096954、47056560470）で、5 つのジョブのどれかで毎回落ちている。そのあとの 3 回（47069447933、47076592635、47090595197。07・08・10 の直しが入ったあと）でも、同じ検査で落ちた。「1 チャンネルの機器の情報が 400 周期のうちに見えない」という落ち方で、テストの待ちの問題なのか、compose に情報が公開されない経路があるのかは未特定。08 の独立テスト側の子セッションに原因を調べさせる（原因が分かるまで検査は緩めない）。08 の実装側にも、そういう経路を見つけたらすぐ知らせるよう伝えてある。
 

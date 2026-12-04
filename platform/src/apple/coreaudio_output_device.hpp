@@ -41,6 +41,11 @@
 // Device info (WP-03, D-226): RefreshRoute publishes it on every success path
 // (open, re-build, before every CHANGED), always under control_; never for a
 // device that did not open and never in front of a LOST.
+// Lost state (WP-03 review fix, endpoint_logic.hpp AppleLostState): while lost no CHANGED is posted
+// and nothing is published. A gone device / lost media services (cause i) end only with the
+// rebuild; a failed Reconfigure (cause ii) ends with the next successful re-initialisation, which
+// the next default-output change (macOS) or route change other than reason 7 (iOS) attempts also
+// with the same channel count. Success: publish, CHANGED, restart (D-62).
 #ifndef SND_PLATFORM_SRC_APPLE_COREAUDIO_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_SRC_APPLE_COREAUDIO_OUTPUT_DEVICE_HPP
 
@@ -54,6 +59,7 @@
 #include <cstdint>
 
 #include "apple/coreaudio_unit.hpp"
+#include "apple/endpoint_logic.hpp"
 #include "common/owned_string.hpp"
 #include "snd/base/mutex.hpp"
 #include "snd/platform/platform_output_device.hpp"
@@ -101,8 +107,10 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
   // the caller posts). true = the published info or the latency changed.
   bool RefreshRoute(bool publishInfo = true) noexcept;
   bool Reconfigure(std::uint32_t channels) noexcept;  // new client channel count (stop, re-init; not restarted)
-  // Switch, CHANGED, then restart (LOST on failure). publishInfo: RefreshRoute(publishInfo).
-  void ApplyChannelsAndAnnounce(std::uint32_t channels, bool publishInfo = true) noexcept;
+  // Re-initialise the unit with `channels` (Reconfigure). Success: the lost state ends, RefreshRoute
+  // publishes, CHANGED, then the restart (D-62). Failure: lost with cause (ii), LOST
+  // (endpoint_logic.hpp, AppleLostState).
+  void ReinitAndAnnounce(std::uint32_t channels) noexcept;
   void StopUnit() noexcept;         // AudioOutputUnitStop + wait for the last render to finish
   bool StartUnit() noexcept;
   void RefreshWorkgroup() noexcept;
@@ -128,7 +136,7 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
   bool followDefault_ = true;
   bool open_ = false;
   bool wantRunning_ = false;
-  bool lost_ = false;
+  AppleLostState lost_{false, false};  // endpoint_logic.hpp: the two causes of "lost"
 #if TARGET_OS_IPHONE
   IosAudioSession session_;
   bool sessionActive_ = false;

@@ -1,7 +1,10 @@
 // Pure decisions of the WASAPI endpoint glue (WP-03). No Windows header: this file compiles on
 // every platform and is tested on Linux (platform/test/os_glue_logic_test.cpp). The glue
 // (wasapi_guids.hpp, wasapi_notification_client.cpp, wasapi_endpoint_info.cpp,
-// wasapi_output_device.cpp) uses it, so the tested code is the code that runs on Windows.
+// wasapi_output_device.cpp) calls these functions; nothing here is a copy of glue code. The call
+// sites themselves (which arguments the glue passes, for example the stream state given to
+// NextInfoRefreshMaxNs) are only compiled (MinGW), never run: no test here covers them
+// (FINAL.md section 6).
 //
 // What is here: the property keys as plain values and the decision "does this key concern the
 // endpoint info"; the bounded FNV-1a-64 hash of an endpoint id (notification thread: no
