@@ -1,5 +1,10 @@
 // ParseBank: the valid path, typed accessors and one test per §8 check.
+#include <bit>
 #include <cstring>
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#define VT_HAVE_MXCSR 1
+#endif
 #include <string>
 #include <vector>
 
@@ -557,4 +562,64 @@ SND_TEST(BankValidate, OutputProfilesSkippedAsAnUnknownChunk) {
   SND_REQUIRE_EQ(snd::bank::ParseBank(img.data(), img.size(), ParseOptions{}, &v, nullptr), SND_OK);
   SND_CHECK_EQ(v.Rows(ch::OPRF), 0u);
   SND_CHECK_EQ(v.Rows(ch::EVNT), 3u);
+}
+
+// The OPRF float ranges (bank-format.md §6: stageAmount 0..1, latencyOffsetMs -1000..1000, transitionMs
+// <= 10000) give the same verdict with FTZ/DAZ on and off. ParseBank runs on a job worker at load,
+// where the worker pool turns DAZ on (jobs WorkerPoolConfig.flushDenormals), and without DAZ in the
+// tools: a negative subnormal stageAmount is below 0 either way, so CORRUPT either way.
+SND_TEST(BankValidate, OutputProfileRangesDoNotDependOnDaz) {
+  const struct {
+    std::uint16_t col;
+    std::uint32_t bits;
+    snd_result expected;
+  } cases[] = {
+      {c::OPRF_stageAmount, 0x80000001u, SND_ERR_CORRUPT},  // -denorm_min
+      {c::OPRF_stageAmount, 0x807FFFFFu, SND_ERR_CORRUPT},  // largest negative subnormal
+      {c::OPRF_stageAmount, 0x80800000u, SND_ERR_CORRUPT},  // -FLT_MIN
+      {c::OPRF_stageAmount, 0x80000000u, SND_OK},           // -0 is 0
+      {c::OPRF_stageAmount, 0x00000001u, SND_OK},
+      {c::OPRF_stageAmount, 0x3F800001u, SND_ERR_CORRUPT},  // next float after 1
+      {c::OPRF_latencyOffsetMs, 0x80000001u, SND_OK},
+      {c::OPRF_latencyOffsetMs, 0x00000001u, SND_OK},
+      {c::OPRF_transitionMs, 0x80000001u, SND_OK},  // below 0 = not authored, still a valid cell
+      {c::OPRF_transitionMs, 0x807FFFFFu, SND_OK},
+      {c::OPRF_transitionMs, 0x00000001u, SND_OK},
+  };
+  for (int daz = 0; daz < 2; ++daz) {
+#if defined(VT_HAVE_MXCSR)
+    const unsigned saved = _mm_getcsr();
+    if (daz != 0) {
+      _mm_setcsr(saved | 0x8040u);  // FTZ (bit 15) + DAZ (bit 6), as on the audio thread and the workers
+      volatile float sub = std::bit_cast<float>(0x80000001u);
+      const bool dazOn = sub == 0.0f;  // a negative subnormal now compares equal to 0
+      SND_CHECK_MSG(dazOn, "DAZ is not on");
+      if (!dazOn) {
+        _mm_setcsr(saved);
+        return;
+      }
+    }
+#else
+    if (daz != 0) {
+      snd::test::Note("no MXCSR on this CPU: the DAZ half is not run");
+      break;
+    }
+#endif
+    for (const auto& k : cases) {
+      Bank b = fixture::RichBank();
+      b.SetU32(ch::OPRF, k.col, 0, k.bits);
+      ParseError e;
+      const snd_result r = ParseFixture(b, &e);
+      SND_CHECK_MSG(r == k.expected, "column %u bits %08x, DAZ %s: got %d (%s), expected %d", k.col, k.bits,
+                    daz != 0 ? "on" : "off", r, e.message, k.expected);
+      if (k.expected != SND_OK && r == k.expected) {
+        SND_CHECK_EQ(e.chunk, ch::OPRF);
+        SND_CHECK_EQ(e.column, static_cast<std::uint32_t>(k.col));
+        SND_CHECK_EQ(e.row, 0u);
+      }
+    }
+#if defined(VT_HAVE_MXCSR)
+    _mm_setcsr(saved);
+#endif
+  }
 }

@@ -1,6 +1,8 @@
 // Output profiles: the pure selection (snd/core/output_profile.hpp). No core state; used by core on
 // the audio thread and by the authoring tool. Allocation-free, no global state.
+#include <bit>
 #include <cmath>
+#include <cstdint>
 
 #include "snd/core/output_profile.hpp"
 
@@ -16,7 +18,24 @@ std::uint32_t Specificity(const Candidate& c) noexcept {
 
 float Finite(float v, float fallback) noexcept { return std::isfinite(v) ? v : fallback; }
 
-float Clamp(float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
+// The selection runs on the audio thread with FTZ/DAZ on, where a subnormal compares equal to 0. The
+// helpers below give the result a comparison has without DAZ, so the resolved fields do not depend on
+// the thread's floating-point mode: a subnormal is placed by its sign (it lies strictly between
+// -FLT_MIN and +FLT_MIN); the bounds are 0 or normal.
+bool Subnormal(std::uint32_t b) noexcept { return (b & 0x7F800000u) == 0u && (b & 0x007FFFFFu) != 0u; }
+
+// v clamped to [lo, hi]; e.g. a negative subnormal stageAmount becomes +0 (lo), as without DAZ.
+float Clamp(float v, float lo, float hi) noexcept {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(v);
+  if (Subnormal(b)) {
+    if ((b & 0x80000000u) != 0u) return !(lo < 0.0f) ? lo : (hi < 0.0f ? hi : v);
+    return lo > 0.0f ? lo : (!(hi > 0.0f) ? hi : v);
+  }
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// v < 0 as without DAZ: true for every sign-set nonzero value (-0 is not below 0).
+bool BelowZero(float v) noexcept { return std::bit_cast<std::uint32_t>(v) > 0x80000000u; }
 
 bool IsSurroundLayout(std::uint32_t layout) noexcept {
   return layout == SND_SPEAKER_LAYOUT_QUAD || layout == SND_SPEAKER_LAYOUT_SURROUND_5 ||
@@ -90,7 +109,7 @@ Fields ResolveFields(const Fields& row, const DeviceInput& d) noexcept {
   f.latencyOffsetSeconds = Clamp(Finite(f.latencyOffsetSeconds, 0.0f), -1.0f, 1.0f);
   f.stageAmount = Clamp(Finite(f.stageAmount, 1.0f), 0.0f, 1.0f);
   const float t = Finite(f.transitionSeconds, -1.0f);
-  f.transitionSeconds = t < 0.0f ? -1.0f : (t > 10.0f ? 10.0f : t);
+  f.transitionSeconds = BelowZero(t) ? -1.0f : (t > 10.0f ? 10.0f : t);
   return f;
 }
 

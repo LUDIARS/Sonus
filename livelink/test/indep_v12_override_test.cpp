@@ -272,3 +272,44 @@ SND_TEST(IndepV12Override, DisconnectKeepsOrRevertsByTheSessionRule) {
     }
   }
 }
+
+// §9.2 / D-235: "同時に 1 つ … ライブリンクの開始時の状態の記録も同じ". Two enables with different profile ids leave
+// one device override in a recording's start state (the later one); enable = 0 with yet another id leaves none.
+SND_TEST(IndepV12Override, RecordingStartStateHoldsOneDeviceOverride) {
+  for (bool removeFirst : {false, true}) {
+    Game g;
+    Tool t(g.f);
+    SND_REQUIRE(t.Ready());
+    SND_CHECK_EQ(t.Ack(t.c->OverrideOutput(HpOverride(kForced), true)), SND_OK);
+    SND_CHECK_EQ(t.Ack(t.c->OverrideOutput(SpkOverride(0), true)), SND_OK);
+    if (removeFirst) SND_CHECK_EQ(t.Ack(t.c->OverrideOutput(Ov(0, 0, 0, 0, 0, 0x777u), true)), SND_OK);
+    SND_REQUIRE(Barrier(t));
+    // The record ring has one consumer: stop the server (no revertOnDisconnect: the override stays, §9.2) and read
+    // the ring here.
+    g.f.StopServer();
+    g.f.rt->RequestRecording(true);
+    SND_REQUIRE(Until(g.f, [&] { return g.f.rt->Recording(); }));
+    g.f.Step();
+    std::vector<std::uint8_t> rec;
+    Drain(g.f, rec);
+    ll::RecordReader rr(rec.data(), rec.size());
+    ll::RecordItem it;
+    bool begin = false;
+    std::vector<ll::RecordOverride> dev;
+    while (rr.Next(&it)) {
+      if (ll::IsKind(it, ll::kRecordBegin)) begin = true;
+      if (ll::IsKind(it, ll::kRecordOverride) &&
+          it.override_.overrideKind == static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice))
+        dev.push_back(it.override_);
+    }
+    SND_REQUIRE(begin);
+    if (removeFirst) {
+      SND_CHECK_MSG(dev.empty(), "%zu OutputDevice overrides after enable = 0", dev.size());
+    } else {
+      SND_REQUIRE_EQ(dev.size(), 1u);
+      SND_CHECK_EQ(dev[0].id, 0u);
+      SND_CHECK_EQ(dev[0].value, cmd::PackOutputDevice(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN,
+                                                       SND_SPEAKER_LAYOUT_STEREO, 2));
+    }
+  }
+}

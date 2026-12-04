@@ -24,6 +24,7 @@
 #include "snd/buildtool/source.hpp"
 #include "snd/buildtool/wav.hpp"
 #include "snd/core/output_profile.hpp"
+#include "snd/platform/cpu.hpp"
 #include "snd/test/rt_guard.hpp"
 
 using namespace coretest;
@@ -148,8 +149,9 @@ struct RawRow {
   snd::Id snapshot;
   std::uint32_t transitionBits;
   std::uint32_t priority;
+  std::uint32_t stageAmountBits = 0x3F800000u;  // 1.0, the column default
 };
-std::vector<std::uint8_t> RawProfileBank(snd::Id bankId, const std::vector<RawRow>& rows) {
+std::vector<std::uint8_t> RawProfileBank(snd::Id bankId, const std::vector<RawRow>& rows, std::uint32_t headerFlags = 0) {
   bt::TableBuilder oprf(bf::chunk::OPRF);
   for (const RawRow& x : rows) {
     const std::uint32_t r = oprf.AddRow();
@@ -158,11 +160,13 @@ std::vector<std::uint8_t> RawProfileBank(snd::Id bankId, const std::vector<RawRo
     oprf.U32(bf::col::OPRF_snapshot, r, x.snapshot);
     oprf.F32(bf::col::OPRF_transitionMs, r, std::bit_cast<float>(x.transitionBits));
     oprf.U32(bf::col::OPRF_priority, r, x.priority);
+    oprf.F32(bf::col::OPRF_stageAmount, r, std::bit_cast<float>(x.stageAmountBits));
   }
   bt::BankWriter w;
   w.AddTable(oprf);
   bt::BankHeaderInfo info;
   info.bankId = bankId;
+  info.flags = headerFlags;
   return w.Finish(info);
 }
 
@@ -522,4 +526,98 @@ SND_TEST(CoreOutputProfileBank, TheLastBankSlotOffersItsRows) {
   handles.back() = h.Load("Slot7.sndb", bytes.back());
   SND_REQUIRE_EQ(h.sys->GetBankState(handles.back()), SND_BANK_STATE_LOADED);
   SND_CHECK_EQ(State(h).profile, HashId("Slot7"));
+}
+
+namespace {
+
+// Part 3 of NegativeSubnormalStageAmountIsZero (a Harness with live link on and a dev bank loaded).
+void LiveCellHalf(Harness& lh) {
+  Select(lh, Dev(SND_DEVICE_KIND_HEADPHONES));
+  SND_REQUIRE_EQ(State(lh).profile, HashId("Good"));
+  SND_CHECK_EQ(State(lh).stage_amount, 0.5f);
+  snd::core::LiveCell cell{};
+  const std::uint32_t found = lh.sys->LiveFindCells(HashId("Good"), bf::chunk::OPRF, 0, &cell, 1);
+  SND_REQUIRE_EQ(found, 1u);
+  SND_REQUIRE_EQ(lh.sys->LiveWriteCell(cell, bf::chunk::OPRF, bf::col::OPRF_stageAmount, 0x80000001u, nullptr, true),
+                 SND_OK);
+  lh.Steps(2);
+  SND_CHECK_EQ(State(lh).profile, HashId("Good"));
+  SND_CHECK_MSG(std::bit_cast<std::uint32_t>(State(lh).stage_amount) == 0u,
+                "live stageAmount 80000001: stage_amount bits %08x, expected +0 (00000000)",
+                std::bit_cast<std::uint32_t>(State(lh).stage_amount));
+}
+}  // namespace
+
+// A negative subnormal stageAmount (bank-format.md §6: 0..1) does not depend on FTZ/DAZ:
+//  - through the load path with DAZ on in the loading thread (the harness runs the load jobs on the
+//    calling thread; the runtime's job workers run with DAZ on), the checker refuses the bank as it
+//    does without DAZ;
+//  - a row whose stageAmount is a negative subnormal that reaches the selection anyway (the test
+//    setter, or a live cell write, which checks only that the value is finite) resolves to 0 and
+//    publishes stage_amount == +0.0f exactly (the clamp to [0, 1] without DAZ), not a sign-set value;
+//  - a negative subnormal transitionSeconds reaching the selection is "not authored" (the config
+//    time, 250 ms), as without DAZ, not an authored 0 (the shortest fade).
+SND_TEST(CoreOutputProfileBank, NegativeSubnormalStageAmountIsZero) {
+  const std::uint32_t kNotAuthored = std::bit_cast<std::uint32_t>(-1.0f);
+  // 1. The load path, DAZ on and off.
+  for (const std::uint32_t bits : {0x80000001u, 0x807FFFFFu}) {
+    for (const bool daz : {false, true}) {
+      const std::vector<std::uint8_t> bad =
+          RawProfileBank(HashId("Bad"), {RawRow{HashId("Bad"), SND_DEVICE_KIND_SPEAKERS, 0u, kNotAuthored, 0u, bits}});
+      Harness h(Config());
+      SND_REQUIRE_EQ(h.created, SND_OK);
+      snd_bank_handle bh{};
+      {
+        const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+        if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
+        bh = h.Load("Bad.sndb", bad);
+        snd::platform::RestoreFpControl(saved);
+      }
+      SND_CHECK_MSG(h.sys->GetBankState(bh) == SND_BANK_STATE_FAILED, "stageAmount bits %08x, DAZ %s: bank state %u",
+                    bits, daz ? "on" : "off", h.sys->GetBankState(bh));
+    }
+  }
+  // 2. Rows that reach the selection: the test setter (rendered blocks run with DAZ on).
+  Harness h(Config());
+  SND_REQUIRE_EQ(h.created, SND_OK);
+  pf::Candidate rows[3];
+  rows[0].id = HashId("NegSub");
+  rows[0].kindMask = 1u << SND_DEVICE_KIND_SPEAKERS;
+  rows[0].fields.stage = SND_OUTPUT_STAGE_TELEVISION;
+  rows[0].fields.stageAmount = std::bit_cast<float>(0x80000001u);
+  rows[1].id = HashId("NegSubMax");
+  rows[1].kindMask = 1u << SND_DEVICE_KIND_HDMI;
+  rows[1].fields.stage = SND_OUTPUT_STAGE_TELEVISION;
+  rows[1].fields.stageAmount = std::bit_cast<float>(0x807FFFFFu);
+  rows[2].id = HashId("NegSubTransition");
+  rows[2].kindMask = 1u << SND_DEVICE_KIND_LINE_OUT;
+  rows[2].fields.transitionSeconds = std::bit_cast<float>(0x80000001u);
+  for (std::uint32_t r = 0; r < 3; ++r) rows[r].row = r;
+  h.sys->SetOutputProfileRowsForTesting(rows, 3u);
+  h.Step();
+  for (const auto& [kind, name] : {std::pair{SND_DEVICE_KIND_SPEAKERS, "NegSub"}, std::pair{SND_DEVICE_KIND_HDMI, "NegSubMax"}}) {
+    Select(h, Dev(kind));
+    const snd_output_profile_state s = State(h);
+    SND_CHECK_EQ(s.profile, HashId(name));
+    SND_CHECK_MSG(std::bit_cast<std::uint32_t>(s.stage_amount) == 0u, "%s: stage_amount bits %08x, expected +0 (00000000)",
+                  name, std::bit_cast<std::uint32_t>(s.stage_amount));
+  }
+  Select(h, Dev(SND_DEVICE_KIND_LINE_OUT));
+  SND_CHECK_EQ(State(h).profile, HashId("NegSubTransition"));
+  SND_CHECK_MSG(std::fabs(static_cast<double>(State(h).transition_seconds) - 0.25) < 1e-6,
+                "transitionSeconds bits 80000001: transition_seconds %.9g, expected the config time 0.25",
+                static_cast<double>(State(h).transition_seconds));
+  h.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  h.Step();
+  // 3. A live cell write into a loaded dev bank's row (the override layer exists with live link on; only
+  // finiteness is checked on that path).
+  const std::vector<std::uint8_t> good = RawProfileBank(
+      HashId("Good"), {RawRow{HashId("Good"), SND_DEVICE_KIND_HEADPHONES, 0u, kNotAuthored, 0u, 0x3F000000u}},
+      bf::kFileDevBuild);
+  snd_config live = Config();
+  live.livelink.enabled = 1;
+  Harness lh(live);
+  SND_REQUIRE_EQ(lh.created, SND_OK);
+  SND_REQUIRE_EQ(lh.sys->GetBankState(lh.Load("Good.sndb", good)), SND_BANK_STATE_LOADED);
+  LiveCellHalf(lh);
 }
