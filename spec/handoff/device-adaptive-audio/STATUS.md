@@ -411,7 +411,7 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 ほかで見つかったこと（直す）: `api/compose/config_check.cpp:82`（01 のコード ff7fa2e）の `output_profile_transition_ms < 0.0f` も DAZ に左右される。core の作成時の検査が断るので作成は失敗するが、DAZ が立っていると api の検査を通って、ゲームの割り当て関数を呼び、`Compose` に入ってから断られる（割り当てが失敗すれば `SND_ERR_OUT_OF_BUDGET` になり、DAZ が無ければ `SND_ERR_INVALID_ARGUMENT`）。結果が DAZ に左右されるので、09 の反証のあとの決まりどおり直す。10 の直しの子セッションに、追加の 1 件として頼んだ（12-04 09:13 UTC。api の検査を core と同じビット列の判断にし、DAZ を立てても立てなくても割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT` になることをテストで押さえる。api/ のうち今回足した浮動小数の検査を場所ごとに見直す）。01 は完了しているので、最後の報告の「依頼との違い」に「01 の完了のあとに変えた」と書く。
 
-api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `api/compose/config_check.cpp` の遷移時間の検査を、core と同じビット列の判断（符号が立っていて -0 でない）にした。あわせて `api/compose/device_info.cpp`（05 のコード）の遅延の符号の検査をビット列の `NotNegative` にした（`LatencyUsable` と `DeviceReportData`。-0 は範囲の中）。テストは `api_create_test.cpp`（DAZ を立てても立てなくても、割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT`）と `api_output_device_test.cpp`。05 も完了しているので、最後の報告の「依頼との違い」に「05 の完了のあとに変えた」も書く。直しの子セッションの報告（直しが無いと落ちる行、構成ごとの結果）はまだ。
+api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `api/compose/config_check.cpp` の遷移時間の検査を、core と同じビット列の判断（符号が立っていて -0 でない）にした。あわせて `api/compose/device_info.cpp`（05 のコード）の遅延の符号の検査をビット列の `NotNegative` にした（`LatencyUsable` と `DeviceReportData`。-0 は範囲の中）。テストは `api_create_test.cpp`（DAZ を立てても立てなくても、割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT`）と `api_output_device_test.cpp`。05 も完了しているので、最後の報告の「依頼との違い」に「05 の完了のあとに変えた」も書く。直しの子セッションの報告（478a486、12-04 10:38 UTC）: 直しが無いと、DAZ を立てたときに `api_create_test.cpp` の 562 行（`ValidateConfig` が通す）・569 行（割り当てが失敗する関数で -2）・571 行（ゲームの割り当て関数が呼ばれる）、`LatencyUsable` を戻すと `api_output_device_test.cpp` の 1273 行、`DeviceReportData` を戻すと 1255 行が落ちる。統括がテストの差分を読み、その行がそれぞれの判断を直接確かめていることを見た。`RefreshDeviceInfo` の `hostLatency >= 0.0` は変えていない（届くのは -1 か `DeviceReportData` が残した値だけなので、DAZ でも結果は変わらない。統括も同じ判断）。api/ のうち今回足した浮動小数の検査で、ほかに DAZ に左右されるものは無い（`snd_set_output_latency_offset` と `ValidateDeviceReport` は `isfinite` と正規の値との比べ。979a121 からの `VolumeOk` などの 1.3 より前の検査は変えていない。上の項目と同じ扱い）。64cd501 で gcc Debug・clang 18・Release・アドレス検査・スレッド検査が 347 件、ツール込みが 419 件、ac8b843 で gcc Debug が 347 件通り、Praesidium（基準 979a121）は passed（直しの子セッション）。
 
 直しのあとの独立テスト: 10 の独立テストの子セッション（`session_01K4Pd9SAhrLoRxSoGRvqLrP`）は文脈の半分以上を使っているので、新しい子セッションを `prompts/b-tester-WP-10-followup.md` で起動する（7 節） 12-04 09:14 UTC に起動した（`session_01K4Pd9QAzQFi6j7qLbyKxpi`）。
 
@@ -657,6 +657,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 5753643 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 5753643 | Praesidium | 統括 | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
 | ac8b843（03 の直し ffb5c14 と api の直し 64cd501 が入った時点） | MinGW（FINAL.md 4 節 `[mingw]`、`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、56 個）。警告は 979a121 からある `-Wnon-virtual-dtor` の 2 件だけ |
+| 64cd501（api の直し） | gcc Debug・clang 18・Release・アドレス検査・スレッド検査、全テスト | 10 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 347` |
+| 64cd501 | ツール込みの構成、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 419` |
+| ac8b843 | gcc Debug、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
+| ac8b843 | Praesidium（基準 979a121） | 10 の直し（子セッション） | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本 |
 | 5553132（10 の直し a3d8ea9 の取り込み） | gcc Debug・gcc Release・アドレス検査・スレッド検査、全テスト | 10 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 347` |
 | 5553132 | ツール込みの構成、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 419` |
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
@@ -676,6 +680,7 @@ CI の手動の実行（ジョブのログを統括が読んだ）:
 | 47271433244（手で起動、12-04 05:06 UTC） | 907197e（コードは e0ab7b8 と同じ。03 の独立テスト 0fc656f と 08 の独立テスト側の全部が入っている） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件） |
 | 47292093620（push で起動、12-04 07:47 UTC。その前の 47291440755（7874057）は次の push で取り消された） | 385f390（コードは 7874057 と同じ。03 の直し 24418cd、09 の直し b10ff97、08 の独立テスト側の全部が入っている。10 の直し a3d8ea9 は入っていない） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件、1491 秒） | 通った（347 件） |
 | 47303120669（手で起動、12-04 09:04 UTC） | ac4936c（10 の直し a3d8ea9 と 09 の保留テスト 8905b2a が入っている） | 通った（347 件） | 通った（347 件） | 通った（347 件） | 通った（347 件、1489 秒） | 通った（347 件） |
+| 47317896548（手で起動、12-04 10:38 UTC） | 19eb76d（03 の直し ffb5c14、api の直し 64cd501、10 の直しのあとの独立テスト 8c164eb が入っている） | 実行中 | 実行中 | 実行中 | 実行中 | 実行中 |
 
 `api_indep_output_profile_test` は、コードが同じ 3 回の実行（46997117305、47002096954、47056560470）で、5 つのジョブのどれかで毎回落ちている。そのあとの 3 回（47069447933、47076592635、47090595197。07・08・10 の直しが入ったあと）でも、同じ検査で落ちた。「1 チャンネルの機器の情報が 400 周期のうちに見えない」という落ち方で、テストの待ちの問題なのか、compose に情報が公開されない経路があるのかは未特定。08 の独立テスト側の子セッションに原因を調べさせる（原因が分かるまで検査は緩めない）。08 の実装側にも、そういう経路を見つけたらすぐ知らせるよう伝えてある。
 
