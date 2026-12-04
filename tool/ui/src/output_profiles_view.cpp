@@ -1,8 +1,11 @@
 // Output profiles, the fifth tab of the mixer structure screen (WP-11; project-format.md "outputProfile",
 // bank format 2.2 OPRF): the profile list (new / remove / rename), every member of the selected profile, the
 // device-kind matrix (what the runtime chooses for each kind, the winner of the selected profile highlighted),
-// the diagnostics (rows that never win, ties by name order) and the device preview ("pretend the device is X"
-// on the connected game or the preview engine) with the destination's state line.
+// the diagnostics (rows that never win, ties by name order or by bank registration order) and the device preview
+// ("pretend the device is X" on the connected game or the preview engine) with the destination's state line.
+// The matrix states what it assumes: the render channels and binaural path of the system that renders (picked
+// here), and the bank registration order (the connected game's, the preview engine's load order, or the build
+// order when neither is known).
 //
 // A thin view: every edit goes through OutputProfileEditor (one undo step, D-177), the matrix and the
 // diagnostics come from OutputProfileEditor on the document's current build, the device preview and the state
@@ -10,9 +13,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <optional>
 
 #include "editor_util.hpp"
+#include "snd/buildtool/output_profile_names.hpp"
+#include "snd/config.h"
+#include "snd/format/bank_check.hpp"
 #include "snd/tool/doc_build.hpp"
 #include "snd/tool/live_sync.hpp"
 #include "snd/tool/output_profile_editor.hpp"
@@ -27,7 +34,55 @@ namespace {
 
 constexpr float kRow = 26.0f;
 constexpr float kListW = 230.0f;
-constexpr std::uint32_t kKinds = 18, kTransports = 14, kLayouts = 7;
+namespace names = ::snd::buildtool::output_profile;
+namespace chk = ::snd::bank_format::check;
+// The counts of the build tool's names tables (dense, in value order).
+constexpr std::uint32_t kKinds = static_cast<std::uint32_t>(std::size(names::kDeviceKinds));
+constexpr std::uint32_t kTransports = static_cast<std::uint32_t>(std::size(names::kTransports));
+constexpr std::uint32_t kLayouts = static_cast<std::uint32_t>(std::size(names::kSpeakerLayouts));
+constexpr std::uint32_t kSpatialModes = static_cast<std::uint32_t>(std::size(names::kSpatialModes));
+constexpr std::uint32_t kLatencyPolicies = static_cast<std::uint32_t>(std::size(names::kLatencyPolicies));
+constexpr std::uint32_t kStages = static_cast<std::uint32_t>(std::size(names::kOutputStages));
+
+// The transition time a newly authored transition starts from: the create-time config's default.
+float DefaultTransitionMs() {
+  snd_config c;
+  snd_config_init(&c);
+  return c.output_profile_transition_ms;
+}
+
+const char* BinauralPathName(std::uint32_t p) {
+  switch (p) {
+    case SND_BINAURAL_PATH_NONE: return "none";
+    case SND_BINAURAL_PATH_VOICE: return "per voice";
+    case SND_BINAURAL_PATH_VIRTUALISER: return "virtualiser";
+    default: return "?";
+  }
+}
+
+// The bank registration order of the system that renders, and where it comes from: the connected game's (the
+// live link's order, hot reloads included), the preview engine's load order, or none (the build order is
+// assumed).
+std::vector<Id> BankOrder(App& app, std::string* source) {
+  AuditionRouter* router = app.workspace().audition;
+  const bool game = router == nullptr || router->target() == AuditionTarget::Game;
+  if (game) {
+    const LiveSync* live = app.session().live();
+    if (live != nullptr && app.session().connection().state() == LinkState::Online &&
+        live->phase() == LivePhase::Live && !live->registrationOrder().empty()) {
+      *source = "the game's registration order";
+      return live->registrationOrder();
+    }
+  } else if (app.workspace().preview != nullptr) {
+    std::vector<Id> o = app.workspace().preview->BankOrder();
+    if (!o.empty()) {
+      *source = "the preview engine's load order";
+      return o;
+    }
+  }
+  *source = "the build order (assumed: not connected)";
+  return {};
+}
 
 std::vector<PickerItem> NamesOf(std::string (*name)(std::uint32_t), std::uint32_t n) {
   std::vector<PickerItem> v;
@@ -84,18 +139,18 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
   y += 20.0f;
   ListToggles(kit, "op.kind", v.deviceKinds, kKinds, DeviceKindName,
               [d, g](std::vector<std::uint32_t> k) { return OutputProfileEditor(*d).SetDeviceKinds(g, k); }, app, 0, y, w, 3);
-  y += kRow * 6.0f;
+  y += kRow * static_cast<float>((kKinds + 2u) / 3u);
   kit.Label("op.transports.title", "Transports (none = any; a transport-only row never matches an unknown transport)", 0,
             y, w);
   y += 20.0f;
   ListToggles(kit, "op.transport", v.transports, kTransports, TransportName,
               [d, g](std::vector<std::uint32_t> t) { return OutputProfileEditor(*d).SetTransports(g, t); }, app, 0, y, w, 4);
-  y += kRow * 4.0f;
+  y += kRow * static_cast<float>((kTransports + 3u) / 4u);
   kit.Label("op.layouts.title", "Speaker layouts (none = any)", 0, y, w);
   y += 20.0f;
   ListToggles(kit, "op.layout", v.speakerLayouts, kLayouts, SpeakerLayoutName,
               [d, g](std::vector<std::uint32_t> l) { return OutputProfileEditor(*d).SetSpeakerLayouts(g, l); }, app, 0, y, w, 4);
-  y += kRow * 2.0f;
+  y += kRow * static_cast<float>((kLayouts + 3u) / 4u);
   kit.PickField("op.snapshot", "Snapshot", v.snapshot.empty() ? "(none)" : RefName(*d, "snapshot", v.snapshot), "Snapshot",
                 [d] { return DocItems(*d, "snapshot", "(none)"); },
                 [d, g, app](const std::string& s) {
@@ -103,20 +158,21 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
                 },
                 0, y, w);
   y += kRow;
-  kit.PickField("op.spatial", "Spatial", SpatialModeName(v.spatial), "Spatial mode", [] { return NamesOf(SpatialModeName, 3); },
+  kit.PickField("op.spatial", "Spatial", SpatialModeName(v.spatial), "Spatial mode",
+                [] { return NamesOf(SpatialModeName, kSpatialModes); },
                 [d, g](const std::string& s) { OutputProfileEditor(*d).SetSpatial(g, ToU32(s)); }, 0, y, w);
   y += kRow;
   const std::uint32_t latency = v.latency, stage = v.stage;
   const float offset = v.latencyOffsetMs, amount = v.stageAmount;
   kit.PickField("op.latency", "Latency", LatencyPolicyName(latency), "Latency policy",
-                [] { return NamesOf(LatencyPolicyName, 4); },
+                [] { return NamesOf(LatencyPolicyName, kLatencyPolicies); },
                 [d, g, offset](const std::string& s) { OutputProfileEditor(*d).SetLatency(g, ToU32(s), offset); }, 0, y,
                 w * 0.5f - 4.0f);
   NumberSpec os;
   os.value = offset;
   os.step = 1.0;
-  os.minValue = -1000.0;
-  os.maxValue = 1000.0;
+  os.minValue = -static_cast<double>(chk::kMaxLatencyOffsetMs);  // the bank checker's range
+  os.maxValue = static_cast<double>(chk::kMaxLatencyOffsetMs);
   os.unit = "ms";
   os.decimals = 1;
   kit.NumberField("op.offset", "Offset", os,
@@ -125,13 +181,14 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
                   },
                   w * 0.5f, y, w * 0.5f, 60.0f);
   y += kRow;
-  kit.PickField("op.stage", "Stage", OutputStageName(stage), "Output stage", [] { return NamesOf(OutputStageName, 4); },
+  kit.PickField("op.stage", "Stage", OutputStageName(stage), "Output stage",
+                [] { return NamesOf(OutputStageName, kStages); },
                 [d, g, amount](const std::string& s) { OutputProfileEditor(*d).SetStage(g, ToU32(s), amount); }, 0, y,
                 w * 0.5f - 4.0f);
   NumberSpec as;
   as.value = amount;
   as.step = 0.05;
-  as.minValue = 0.0;
+  as.minValue = 0.0;  // the bank checker's range of stageAmount
   as.maxValue = 1.0;
   as.decimals = 2;
   kit.NumberField("op.amount", "Amount", as,
@@ -142,13 +199,13 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
   y += kRow;
   const bool authored = v.transitionMs.has_value();
   kit.Toggle("op.transition.on", authored ? "transition (authored)" : "transition: the config's", authored, [d, g, authored] {
-    OutputProfileEditor(*d).SetTransitionMs(g, authored ? std::nullopt : std::optional<float>(250.0f));
+    OutputProfileEditor(*d).SetTransitionMs(g, authored ? std::nullopt : std::optional<float>(DefaultTransitionMs()));
   }, 0, y, w * 0.5f - 4.0f);
   NumberSpec ts;
   ts.value = authored ? *v.transitionMs : 0.0;
   ts.step = 10.0;
   ts.minValue = 0.0;
-  ts.maxValue = 10000.0;
+  ts.maxValue = static_cast<double>(chk::kMaxTransitionMs);
   ts.unit = "ms";
   ts.decimals = 0;
   ts.enabled = authored;
@@ -174,19 +231,39 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
 void MatrixAndDiagnostics(Kit& kit, ProjectDocument* d, const DocBuild* build, const std::string& selected, float w,
                           float height) {
   BusesView& bv = kit.app().view().buses;
+  BusesView* bvp = &bv;
   OutputProfileEditor ed(*d);
   float y = 0.0f;
   kit.Title("op.matrix.title",
             "What the runtime picks (" + TransportName(bv.previewTransport) + ", " + SpeakerLayoutName(bv.previewLayout) +
-                ", stereo render)",
+                ", " + std::to_string(bv.previewChannels) + "ch device)",
             0, y, w);
   y += 24.0f;
+  // The caps of the system that renders, as assumed here (the author picks them).
+  kit.PickField("op.caps.render", "Render", std::to_string(bv.capsRenderChannels) + "ch", "Render channels",
+                [] { return std::vector<PickerItem>{{"2ch", "2"}, {"4ch", "4"}, {"6ch", "6"}, {"8ch", "8"}}; },
+                [bvp](const std::string& s) { bvp->capsRenderChannels = ToU32(s); }, 0, y, w * 0.5f - 4.0f);
+  kit.PickField("op.caps.binaural", "Binaural path", BinauralPathName(bv.capsBinauralPath), "Binaural path",
+                [] {
+                  return std::vector<PickerItem>{{"none", std::to_string(SND_BINAURAL_PATH_NONE)},
+                                                 {"per voice", std::to_string(SND_BINAURAL_PATH_VOICE)},
+                                                 {"virtualiser", std::to_string(SND_BINAURAL_PATH_VIRTUALISER)}};
+                },
+                [bvp](const std::string& s) { bvp->capsBinauralPath = ToU32(s); }, w * 0.5f, y, w * 0.5f);
+  y += kRow;
+  std::string orderSource;
+  const std::vector<Id> order = BankOrder(kit.app(), &orderSource);
+  kit.Label("op.caps.note",
+            "Assumes: render " + std::to_string(bv.capsRenderChannels) + "ch, binaural path " +
+                BinauralPathName(bv.capsBinauralPath) + "; ties across banks by " + orderSource + ".",
+            0, y, w, 18.0f, 0.5f);
+  y += 20.0f;
   if (build == nullptr || !build->ok) {
     kit.Label("op.matrix.nobuild", "the project does not build: see the problems list", 0, y, w);
     return;
   }
-  const std::vector<OutputProfileChoice> m =
-      ed.Matrix(*build, bv.previewTransport, bv.previewLayout, bv.previewChannels, 2, SND_BINAURAL_PATH_VOICE);
+  const std::vector<OutputProfileChoice> m = ed.Matrix(*build, bv.previewTransport, bv.previewLayout, bv.previewChannels,
+                                                       bv.capsRenderChannels, bv.capsBinauralPath, order);
   for (const OutputProfileChoice& c : m) {
     OutputProfileValues v;
     const std::string who = c.guid.empty() ? (c.resolved.source == SND_OUTPUT_PROFILE_SOURCE_BANK ? "(another bank's row)"
@@ -200,7 +277,7 @@ void MatrixAndDiagnostics(Kit& kit, ProjectDocument* d, const DocBuild* build, c
     y += 18.0f;
   }
   y += 8.0f;
-  const std::vector<std::string> diag = ed.Diagnostics(*build);
+  const std::vector<std::string> diag = ed.Diagnostics(*build, order);
   kit.Title("op.diag.title", "Warnings (" + std::to_string(diag.size()) + ")", 0, y, w);
   y += 24.0f;
   const std::uint32_t per = static_cast<std::uint32_t>(std::max(1.0f, (height - y - 30.0f) / 18.0f));
@@ -266,7 +343,7 @@ void DevicePreview(Kit& kit, ProjectDocument* d, float w) {
   kit.Action("op.dp.release", "Release", [router, app] {
     const AuditionResult r = router->ReleaseOutputDevice();
     if (!r.ok) app->Message("device preview: " + r.error);
-  }, w * 0.5f, y, w * 0.5f, 22.0f, can && router->devicePreviewActive());
+  }, w * 0.5f, y, w * 0.5f, 22.0f, router != nullptr && router->ReleaseAvailable());
   y += kRow;
   if (!can) {
     kit.Label("op.dp.why", why, 0, y, w, 20.0f, 0.55f);
@@ -280,7 +357,8 @@ void DevicePreview(Kit& kit, ProjectDocument* d, float w) {
   y += 20.0f;
   kit.Label("op.dp.note",
             router != nullptr && router->target() == AuditionTarget::Preview
-                ? "The preview engine detects no device: it shows the unknown device until you pick one here."
+                ? "The preview engine detects no device: it shows the unknown device until you pick one here. It "
+                  "loads no language banks: the profiles of a language bank are not in its selection."
                 : "The game keeps a device preview after a disconnect unless released.",
             0, y, w, 20.0f, 0.5f);
 }

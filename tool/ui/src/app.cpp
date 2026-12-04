@@ -590,6 +590,8 @@ void App::OnScreen(Screen s) {
 }
 void App::OnConnectToggle() {
   if (session_.connection().IsOpen()) {
+    // The game keeps a device preview after a disconnect: release it first (the session's hook does it too).
+    if (desc_.workspace.audition != nullptr) desc_.workspace.audition->ReleaseForDisconnect();
     session_.Disconnect();
     session_.Message("disconnected");
   } else {

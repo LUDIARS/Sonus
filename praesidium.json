@@ -4622,6 +4622,88 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "tool/ui/src/app.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/ui/include",
+        "tool/preview/include",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "dsp/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
+    },
+    {
+      "file": "tool/ui/src/profiler_view.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/ui/include",
+        "tool/preview/include",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "dsp/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
+    },
+    {
+      "file": "tool/app/main.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/app",
+        "tool/ui/include",
+        "tool/preview/include",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "dsp/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "packages": [
+        "tela"
+      ]
     }
   ],
   "web": []
