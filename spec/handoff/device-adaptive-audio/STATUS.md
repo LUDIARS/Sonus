@@ -645,6 +645,31 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - W3: OPRF の `id` 列に違う値を `SetValue` すると、`SND_OK` が返る。§9.6 どおり `SND_ERR_UNSUPPORTED` にする。同じ値のときの扱いは、ほかの表の構造の列の決まり（§5）に合わせ、§9.6 に書く。（あとで取り下げられた。上の W3。コードは変えず、§9.6 の一文とテストだけ）
 - core の候補の読み（`ForEachOutputProfileRow` の、ミリ秒から秒への割り算）は、FTZ で結果が変わる。`output_profile_select.cpp` 21〜24 行のコメントは比較についてのもので、割り算はその外。選択が描画のスレッド（`ScopedFlushDenormals` の中）だけで走るかを確かめ、そうならコメントにそう書く。振る舞いは変えない。07 の完了のあとの変更なので、報告に書く。描画のスレッドの外で選択が走る経路があれば、知らせてもらう。
 
+直しの経過:
+- 直しの子セッション（W3、core のコメント、15〜17）: 3eb860b・50ba23e・0a29535、報告 `reports/WP-11-fixer.md`（サニタイザの結果は a3b00ef）。統括が差分と報告を読んだ。
+  - W3 は取り下げになったので、コードは変えていない。テスト `LivelinkV12Live.OprfIdIsNotEditable` と §9.6 の 1 文だけ。テストは今のコードで通るので、変異（`kU32Rules` に id 列を足す）で `livelink_v12_output_test.cpp:900` ほかが落ちることを示した。
+  - core のコメント（`output_profile_select.cpp`、07 の完了のあとに変えた）: 呼び出し元を全部たどった。選択は `RenderBlock` の FTZ・DAZ の範囲の中だけで走る（作成時は行が無い）。描画するスレッドはオーディオのスレッドだけではない（機器のコールバック、ツールのホスト、compose）が、どれも `RenderBlock` の中。動きは変えていない。
+  - 15（replay-2）: 説明と理由の文を直した。理由の文の前と後は報告にある。古い文を固定したテストは無かった。新しいテストは古い文で `replay_test.cpp:794` が落ちる。
+  - 16（replay-3）: `%g` で `replay_test.cpp:811` が落ちる。
+  - 17（replay-4）: 直しが無いと `replay_test.cpp:843`〜`846` が落ちる。
+  - 既存のテストは変えていない。6 構成とも全テストが通った（gcc Debug とツール込みは 0a29535、clang 18 と Release は ebcb8aa、アドレス検査とスレッド検査は c92376c。0a29535 から c92376c は STATUS.md だけ）。Praesidium は error（Tela の単位）、参考の写しは passed（単位 192）。繰り返しは、変えたテスト 2 本を単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0。
+- 実装側の 2 回目の直し（bc15b1b、6d7276c、1106313、6be51c7、774a2eb、5810ff1、画面 4af0f48、テストの分割 57b622e。push は 3fc5693）。統括が差分を読んだ。報告はまだ。
+  - editor-1: 候補は登録の順（`order`）で並ぶ。`LiveSync::registrationOrder()` は基準のビルドの順で、リロードしたバンクを最後へ動かす。`PreviewEngine::BankOrder()` は読み込んだ順。警告に「バンクの登録の順で勝つ」を足し、その負けだけの行は「勝たない」と言わない。テストは本物のゲームの選択と比べる（Main をリロードすると勝つ行が入れ替わる）。
+  - editor-2: `Candidates` と `Resolve` が `ScopedFlushDenormals` を持つ。`RuntimeCompare` は遅延のオフセット（1e-36 と -1e-40 ms）、切り替えのあとの切り替え時間、flags を比べる。既存のテストの入力の切り替え時間を 5 ms から 20 ms に変えた（core は短いフェードより短い時間を切り上げるので、比べる値が core の値と同じになるように）。前からの検査は残っている。理由を報告に書かせる。
+  - editor-3: ビルドツールの `ToFloat` を `buildtool/include/snd/buildtool/float_conversion.hpp` に出した（中身は前と同じ）。ツールの写し `NumberToFloat` は消した。ビルドツールは 09 の完了のあとに変えた。
+  - editor-4: 画面で、描画のチャンネル数（2/4/6/8）とバイノーラルの経路（無し・声ごと・バーチャライザ）を作者が選ぶ。core には経路を決める公開の関数が無い（`binaural_host.cpp` の作成の中で、出力のチャンネル数と声の数から決める）ので、関数を作らず、決まりも写していない。決定の「声の有無を選ぶ」とは違い、経路そのものを選ぶ。core では起きない組（2 チャンネルとバーチャライザ）も選べる。**統括の判断: 受け入れる**（決まりを写さないため。画面に仮定を書いている）。最後の報告に書く。
+  - editor-5〜7: 決定どおり。editor-6 の優先度は、ビルドが断る書き方のときに消して書く 1 歩になる。
+  - live-1: `Session::SetBeforeDisconnect`。`Disconnect` の最初に、つながっているときだけ呼ぶ。main.cpp は登録し、終わりでも明示して戻す（2 度目は何もしない）。`App::OnConnectToggle` も戻す。
+  - live-2: `ReleaseAvailable()`（この振り分けのプレビュー、または相手の状態の LIVE_OVERRIDE）。戻しに失敗したら `outputActive_` を残す。
+  - live-3: 1.2 のゲームにつながっている間、500 ms ごとに問い合わせる（同時に 1 つ）。強制した id が無い答え（MANUAL_NOT_FOUND）で問い合わせを止める。
+  - live-4: ログの行を `std::string` で作る。id 0 は「0 (no bank profile)」。プロファイラの画面のログも同じ関数で書く。
+  - live-5: ゲームで戻したあと、最大 250 ms、ゲームの答えから LIVE_OVERRIDE が消えるまで待つ。
+  - テストの分割 57b622e: Praesidium のコンパイラの時間の上限（1 本 120 秒）に、エディタのテストのファイル（解析に 129 秒）がかかったため、3 本に分けた。統括が全部のテストを比べた: 消えたテストは無い。本体が変わったのは、live-4 で変えたログの期待と、editor-3 の関数名だけ。`praesidium.json` は単位を 6 本足した（ほかの単位の順は同じ）。
+  - 画面の 15〜18（ルーターの `Tick` を画面の毎フレームで呼ぶ、など）は、このあとに頼んだので入っていない。
+- 直しのあとの独立テスト（途中、12-04 19:16 UTC の知らせ）: 自分のテスト 54 件は 135278b で全部通った（ツール込みの gcc Debug）。文書だけから新しいテスト 22 件を書いた（`indep_output_profile_order_test.cpp` 10 件、`indep_output_profile_fixes_test.cpp` 12 件。実装側と直し側のテストは読んでいない）。新しいコードへの変異 19 件のうち 17 件を捕まえた。残った 2 件は、N5（`BuildFloat` の `isfinite` を外す。設定の関数のどの値も無限の読みと等しくならないので、設定の関数からは見えない）と N17（再生の落ち着きの段を外す。`replay_test` だけが捕まえる。落ち着きの段の無い再生と比べるテストは足さない決まり）。**統括の判断: どちらも受け入れる**（報告に書かせる）。
+  - W6（ツール、プレビューの振り分け。検査は保留）: どのバンクにも無い id を強制したプレビュー（状態: 機器から選んだ Hp、flags は LIVE_OVERRIDE と MANUAL_NOT_FOUND）のあとで、ある id（TieMain）を強制すると、`refreshing()` が false になった時点の写しが古い状態（Hp、MANUAL_NOT_FOUND）のまま。原因は `Tick` の `notFound` の判断が、答えがこの命令のあとのものかを見ていないこと。機器の種類だけでは区別できず（前のプレビューが同じ機器のとき）、状態の構造体に求めた id の欄は無い。定期の問い合わせで `kPeriodMs` のうちに直るが、ヘッダーの約束（命令が見えるまで問い合わせる）と合わない。**統括の判断: コードの欠陥として実装側へ項目 19 で渡す**（12-04 19:18 UTC）。契約・プロトコル・状態の構造体は変えない。見つからない id を強制したときは、今までどおり上限つきで終わる。いつ終わるかをヘッダーに正確に書く。直しが無いと落ちるテストを付ける。独立テスト側は直しの push のあとで保留した検査（`IndepOutputProfileFixes.ForcedProfileNotFoundEndsTheRefresh`）を戻す。
+  - live-5 について（指摘ではない）: 同じエンジンへの切り替えのテストは、エンジンの出力が Silent（ツールの動かし方）のときだけ通る。手で描画する出力だと、`SetTarget` の待ち（`kReleaseWaitMs`）の間に描画が無く、戻しが新しいプレビューのあとに届いて消す。設計から予想される動きなので受け入れる。テストのコメントに書かせる。
+
 ## 6. この環境では確かめられないこと
 
 Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS / iOS のソースのコンパイル、Tela の画面、聞こえ方、Bluetooth の遅延の正しさ、Praesidium の Windows / Apple 向けの単位。12 の報告に「未確認」として書く。
@@ -709,8 +734,8 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 10 | 反証の指摘の直し | `session_01K4Pd9PQmMe1jEHMpTW4vd2` | 12-04 05:44 | 13 項目は終わった（09:10 UTC に報告。直し a3d8ea9、報告 dce0757）（`prompts/b-fixer-WP-10.md`）。09:13 UTC に追加の 1 件（api の検査の DAZ）を頼んだ。直し 64cd501、報告 478a486（10:38 UTC）。待機 |
 | 10 | 独立テスト（直しのあと） | `session_01K4Pd9QAzQFi6j7qLbyKxpi` | 12-04 09:14 | 完了（12:39 UTC に報告。テスト 8c164eb、取り込み 923921f、報告 4db9be6、取り込み cc46d25）（`prompts/b-tester-WP-10-followup.md`）。待機 |
 | 11 | 実装 | `session_01K4Pd9SKWBhLfKATHuZoQuX` | 12-04 12:41 | 作業中（`prompts/b-implementer-WP-11.md`） |
-| 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 報告済み（`prompts/b-tester-WP-11.md`。報告 cf7eb76。2 回目の直しのあとで検査が落ちたら行を知らせる） |
-| 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 作業中（`prompts/b-fixer-WP-11.md`。報告は `reports/WP-11-fixer.md`） |
+| 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 作業中（`prompts/b-tester-WP-11.md`。報告 cf7eb76。12-04 18:52 UTC に、直しのあとの独立テストを頼んだ: 3fc5693 で自分のテストを回す（落ちたら行を知らせ、検査は変えない）、直しが足した動きのテストを文書から書く、直しの前のコードで落ちることを確かめる） |
+| 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 報告済み（`prompts/b-fixer-WP-11.md`。直し 3eb860b・50ba23e・0a29535、報告 `reports/WP-11-fixer.md`（サニタイザの結果は a3b00ef）） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
 | 03 | 反証の指摘の直し | `session_01K4Pd9SCdBf712n2QFzDamL` | 12-04 08:38 | 完了（報告 9495e19。直し ffb5c14、報告の直し 8c26b44）（`prompts/b-fixer-WP-03.md`）。独立テスト側の追いの指摘のために待機 |
@@ -878,6 +903,17 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 416b9e6 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 416b9e6 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 416b9e6 の参考の写し（同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 192。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 67c33fd（11 の直しの子セッションの 3eb860b・50ba23e・0a29535 と、独立テスト側の報告） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 67c33fd | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 429` |
+| 67c33fd | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 67c33fd | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| 67c33fd の参考の写し（416b9e6 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 192。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 4943251（コードは 3fc5693 と同じ。11 の実装側の 2 回目の直しと、テストの分割 57b622e） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 4943251 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 431` |
+| 4943251 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 4943251 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| 4943251 の参考の写し（`tool/ui`、`tool/app/main.cpp`、`ui_buses_screen_test.cpp` を 7ea2f76 に戻し、7ea2f76 に無かった Tela の単位を外した。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 199。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 0a29535・ebcb8aa・c92376c（11 の直しの子セッションの最後の直しと取り込み。c92376c は 0a29535 に STATUS.md だけを足したもの） | gcc Debug とツール込み（0a29535）、clang 18 と Release（ebcb8aa）、アドレス検査とスレッド検査（c92376c）、全テスト | 直しの子セッション | gcc Debug 352、ほかは 352（clang 18・Release・アドレス検査・スレッド検査）とツール込み 429、どれも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 192）。変えたテスト 2 本の繰り返しは単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
