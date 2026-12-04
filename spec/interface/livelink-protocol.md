@@ -173,8 +173,8 @@ GUID は開発ビルドのバンクの `GUID` チャンクとの照合用（ID �
 
 述語（D-175）: `Replayer::BitExactExpected()` は同じ記録の 2 回の再生どうしがビットまで一致すると期待できるとき（2.5 を壊す条件
 `kReplayBreaksBitExact` が 1 つも無い）。`ReproducesRecordedRun()` は、それに加えて再生が記録した実行と一致すると期待できるとき:
-作成時からの記録、または途中からでも開始時の状態が全部入っている（`lostState` 0。開始時に core で生きていた再生は lostState に
-数える）。1.0 の記録（Begin なし）は false。開始時に見分けられない core の状態（それまでに設定したパラメータの値、エミッタ、
+作成時からの記録、または途中からでも開始時の状態が全部入っている（`lostState` 0。開始時に core で生きていた再生と、1.2 では
+途中の出力プロファイルの切り替え（§9.5）は lostState に数える）。1.0 の記録（Begin なし）は false。開始時に見分けられない core の状態（それまでに設定したパラメータの値、エミッタ、
 トランスポート、リスナー。C-04）は既定値と見なす。`kReplayMidRun` は情報として `conditions` に出るだけ。
 `Replayer::Finished()` は最後の記録ブロックを描き終えた時点（Start の後の `Blocks()` 個目、先行ブロックを含む）で true。比べる材料として、再生は
 決定のログ（`ReplayDecision`: 適用した Play / LiveAudition / Stop、再生の終わりと理由、イベントリングのマーカー・拍・エラー・警告、
@@ -383,10 +383,17 @@ BlockTiming と BlockDetail は historySeconds × 120、メータは historySeco
 
 ゲームのライブリンクのスレッドが `System::GetOutputProfileState`（書き込みの途中を読み直す方式で、どのスレッドからでもよい）を
 読み、96 バイトをそのまま送る。中身は最後に描いたブロックの状態で、`device_latency_seconds` と `timing_latency_seconds` は
-照会の時点の値。返事は 80 バイトの返事枠（`kReplyRoom`）に入らないので、`BankList` と同じく制御の送信待ちに空きがあれば
-そこへ、無ければバルクの送信待ちへ入れる。どちらにも入らなければ SND_ERR_OUT_OF_BUDGET（"OutputState did not fit the send
-buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを持つ（`LatestOutputState`、`WaitOutputState(seq)`、
-`ClientSequences::outputStates`）。
+照会の時点の値。サーバは読むフレーム 1 つごとに、制御の送信待ちに即答 1 つ分の場所を見込んで読む量を決める（§5 の背圧）。
+その見込み（`kFrameReplyRoom`）は即答のうち一番大きい `OutputState` とその Ack の組（フレームの頭 16 + 96 + 16 + 8 = 136
+バイト）で、ほかの即答（`Error` 80 バイト、`CellValue` と Ack 72 バイト、`HelloReply`、`Pong`）はこれに入る。そのため
+`QueryOutput` が続けて読まれても、同じ読みのほかの答え（Ack、Error）は落ちない。`OutputState` と Ack は同じ送信待ちに続けて
+入れ、Ack が自分の `OutputState` より先に届くことは無い: ふつうは制御の送信待ちへ入れ、そこに空きが無ければ（ツールが
+読まず送信が止まっているとき）バルクの送信待ちへ `OutputState`、続けて Ack の順に入れる。どちらにも入らなければ
+SND_ERR_OUT_OF_BUDGET（"OutputState did not fit the send buffer"）で答え、ツールは送り直す。バルクへ回った `OutputState` は、
+あとの照会の制御で送った答えより遅れて届くことがある。`Client` は最新の 1 つを持つ（`LatestOutputState`、`WaitOutputState(seq)`、
+`ClientSequences::outputStates`）。「最新」は届いた順ではなく `Client` が照会の `seq` を出した順で、持って
+いるものより古い照会への答えは持たない（`Client` が出していない `seq` は一番古いとみなす。数は `outputStates` に入る）。`WaitOutputState(seq)` は `seq` かそれより後の照会への
+答えを持てば true。
 
 ### 9.4 記録の種別 Output（D-239）
 
@@ -400,7 +407,7 @@ buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを�
 | configMode | 作成時の `output_profile_mode` | 2（OFF）以下 |
 | maxBinauralVoices | 作成時の `max_binaural_voices`（与えた値） | 65535 以下 |
 | binauralQuality | 作成時の `binaural_quality` | 1（PINNA）以下 |
-| transitionMs | 作成時の `output_profile_transition_ms` | 有限で 0〜10000 |
+| transitionMs | 作成時の `output_profile_transition_ms` | 有限で 0〜10000。0 未満かどうかはビット列で決める（符号が立ち −0 でないものは 0 未満。負の非正規数も外れ、−0 は 0）ので、非正規数を 0 とみなす設定（DAZ）のスレッドでも結果は同じ。core の作成時の検査も同じ |
 | modeWord | 開始時のモードと手動の選択。`cmd::OutputModeReserved(mode, manualKind, flags)` | 下の位が 3（variant 3）、mode 2 以下、manualKind 32 未満。flags は 0（このとき manualKind と manualProfile は 0）、Select（manualKind か manualProfile のどちらかが 0 でない）、Select と Neutral の両方（manualKind と manualProfile が 0）のどれか |
 | manualProfile | 手動で選んだ `OPRF` の id（Select のときだけ。0 = なし） | 上の規則 |
 | device | ゲーム自身の機器の入力。`cmd::PackOutputDevice(kind, transport, layout, channels)` | kind・transport 32 未満、layout 6 以下、channels は任意の 1 バイト |
@@ -408,7 +415,8 @@ buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを�
 
 これは `System::LiveOutputInputs` が作れるものちょうど（手動の選択があればいつも Select を持ち、無ければ
 `OutputModeReserved(モード, 0, 0)` ちょうど）。Output は記録に 1 つだけで、Begin の後、最初の Cell / Override / Arena の前に
-置く。Begin の前、2 つ目、最初の Arena の後にあれば再生は SND_ERR_CORRUPT。
+置く。Begin の前、2 つ目、最初の Cell / Override / Arena の後にあれば再生は SND_ERR_CORRUPT（読み手はどの種別の位置も
+調べないので、これらの並びも読める）。
 
 ### 9.5 再生の開始時の状態と設定
 
@@ -416,10 +424,13 @@ buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを�
   System を作る。Output の無い記録（契約 1.3 より前の実行側が書いたもの。出力プロファイルが無かった）には null を渡し、
   モード OFF・バイノーラル 0 になる。記録に Output があって再生の設定の 4 項目のどれかが違うと、`ReplayInfo::conditions` に
   `kReplayOutputConfig` が立ち、`ReproducesRecordedRun()` は false。同じ記録の 2 回の再生どうしは一致する
-  （`kReplayBreaksBitExact` には入れない）。
+  （`kReplayBreaksBitExact` には入れない）。4 項目はビット列で比べる（`transitionMs` の −0 と +0 は違うと判断する）。
+  `ApplyRecordedOutputConfig` はビット列をそのまま写すので、それで作った設定はいつも一致する。
 - 開始時の入力: Output の入力が、記録の設定で作ったばかりの System と違うとき（`modeWord` が `OutputModeReserved(configMode,
-  0, 0)` でない、`manualProfile`・`device`・`playerOffsetSeconds` のどれかが 0 でない、または開始時の Override に
-  OutputDevice がある）、再生は先行ブロックのアリーナの先頭に 3 つのコマンドを置く:
+  0, 0)` でない、`manualProfile`・`device` のどれかが 0 でない、`playerOffsetSeconds` のビット列が +0 でない（−0 と非正規数も
+  当てる。DAZ のスレッドでも同じ））、または開始時の状態がそれだけでプロファイルを切り替えうるとき（開始時の Override に
+  OutputDevice がある、開始時の Cell に `OPRF` のものがある。`OPRF` のセルは先行ブロックで書かれ、その書き込みが選び直させる）、
+  再生は先行ブロックのアリーナの先頭に 3 つのコマンドを置く:
   1. variant 3 `{manualProfile, 0, 0, modeWord | (kOutputModeFlagSnap << 24)}`（モードと手動の選択。Snap は、このブロックで
      決まる切り替えを最小の遷移 `shortFadeFrames` にする）
   2. variant 2 `{device の kind, 0, 0, OutputDeviceReserved(transport, layout, channels)}`
@@ -432,7 +443,15 @@ buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを�
 - 限界: ほかの core の状態と同じく（依頼 C-04）、途中からの記録で戻るのはプロファイルの入力だけで、記録の前に鳴っていた
   ものは戻らない（開始時に生きていた再生は `lostState` に数える）。再生の切り替えは Snap で短いので、状態の
   `transition_seconds`（最後の切り替えの時間）と `change_count`（作成からの切り替えの回数）は記録した実行と違う。
-  ほかの項目と、最初の記録ブロックからの音は一致する（`livelink_v12_record_test`）。
+  プロファイルの切り替えの途中（状態が `TRANSITIONING`）で始めた記録は、Output が入力しか持たないので、再生は先行ブロックで
+  切り替えを終える。そのため記録した切り替えが終わるまで（長くて遷移時間の上限の 10 秒）、記録ブロックの音と状態（`flags` の
+  `TRANSITIONING`、`transition_seconds`）が違う。これは記録が持たない開始時の状態として `lostState` に 1 つ数える
+  （`kReplayStateLost`、`ReproducesRecordedRun()` は false。2 回の再生どうしは一致するので `BitExactExpected()` は変わらない）。
+  実行側は記録を始めるブロックの終わりの状態を見るので、そのブロックの中で切り替えが終わる場合も数える（安全側）。
+  それ以外（切り替えの途中で始めていない記録）では、ほかの項目と、最初の記録ブロックからの音は一致する
+  （`livelink_v12_record_test` の `MidRunRestoresTheProfileInputs`・`OprfStartCellWithDefaultInputsIsSnapped`・
+  `OffsetOnlyStartStateIsReplayedBitForBit`・`RecordingStartedInsideATransitionCountsAsLostState`、独立テストの
+  `IndepV12Record.RecordingStartedInsideATransition`）。
 
 ### 9.6 OPRF のセルのライブ編集
 
@@ -446,7 +465,13 @@ buffer"）で答え、ツールは送り直す。`Client` は最新の 1 つを�
 | stagePreset | u32 | 3（TELEVISION）以下 |
 | latencyOffsetMs、stageAmount、transitionMs | f32 | 有限な値（範囲の外の有限な値は書けて、選択が読むときに範囲へ丸める） |
 
-`id` は書けない（SND_ERR_UNSUPPORTED）。範囲の外の u32 と有限でない f32 は SND_ERR_INVALID_ARGUMENT。core は `OPRF` を写して
+`transitionMs` の 0 以上の値（−0 も）は、ほかの切り替えと同じく core の決まり（07）で [最短のフェード `shortFadeFrames` /
+レート、10 秒] に収まる（負の値は「書かれていない」で、作成時やスナップショットの時間を使う。`bank-format.md`）。記録と再生で
+同じに効く。
+`id` は書けない（SND_ERR_UNSUPPORTED）。範囲の外の u32 と有限でない f32 は SND_ERR_INVALID_ARGUMENT。`RevertValue` と
+`revertOnDisconnect` の切断での戻しは、最初の書き込みの前にセルが持っていた値（バンクの値）を、この表の範囲にかかわらず書き戻す
+（バンクの検査は知らない列挙の値も通し、選択はそれを INHERIT と読むので、たとえば `spatialMode` 3 のバンクの値も戻る）。
+書き戻しが断られたときは、その答え（エラー）を返し、戻す項目を残す（バンクが外れた項目は従来どおり捨てる）。core は `OPRF` を写して
 持たない（選択のたびにバンクの表を読む）ので、書き込みは次のブロックで選び直させ、変わればいつもの遷移で切り替わる。
 行の追加・削除は構造の変更で、ほかの表と同じく再ビルドとホットリロード（§8.3）。プロファイルが切り替わったことは、
 既存の `EventLog` に種別 10（`notify::EventType::OutputProfile`。`id` = flags、`handleSlot` = プロファイル id、`detail` =

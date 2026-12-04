@@ -69,10 +69,15 @@ bool ValidLiveData(const RecordLiveData& h, const std::uint8_t* data) noexcept {
 }
 
 // 1.2 (S13): the recorded profile inputs differ from what a System created with the recorded
-// config starts with (or a device override exists at the start): the start state is applied.
-bool NonDefaultOutput(const RecordOutput& o, bool deviceOverride) noexcept {
+// config starts with, or the start state may switch the profile by itself (a device override or
+// a live OPRF cell at the start): the start state is applied with Snap. The offset is compared by
+// its bits: -0 is not what a fresh System holds (+0), and a subnormal is not 0 on a thread with
+// DAZ on (a value comparison would say both are 0).
+bool NonDefaultOutput(const RecordOutput& o, bool startMaySwitch) noexcept {
+  std::uint64_t offsetBits = 0;
+  std::memcpy(&offsetBits, &o.playerOffsetSeconds, sizeof(offsetBits));
   return o.modeWord != cmd::OutputModeReserved(o.configMode, 0u, 0u) || o.manualProfile != 0u || o.device != 0u ||
-         o.playerOffsetSeconds != 0.0 || deviceOverride;
+         offsetBits != 0u || startMaySwitch;
 }
 
 // The three start-state commands of a recorded Output (variant 3 with Snap, variant 2, variant 4).
@@ -191,7 +196,9 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
   bool haveBase = false;
   std::uint64_t lastBlock = 0;
   bool sawBegin = false;
-  bool deviceOverride = false;  // 1.2: a start Override of kind OutputDevice
+  // 1.2: the start state may switch the profile by itself: a start Override of kind OutputDevice,
+  // or a start Cell on OPRF (a live edit; writing it re-selects in the lead block).
+  bool startMaySwitch = false;
   {
     RecordReader rr(d.record, d.bytes);
     RecordItem it;
@@ -222,12 +229,13 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
         if (!sawBegin || info_.arenas != 0u) return SND_ERR_CORRUPT;  // starting state: after Begin
         if (k == kRecordCell) {
           ++info_.startCells;
+          if (it.cell.fourcc == bf::chunk::OPRF) startMaySwitch = true;
         } else {
           if (it.override_.overrideKind > static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice)) {
             return SND_ERR_CORRUPT;
           }
           if (it.override_.overrideKind == static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice)) {
-            deviceOverride = true;
+            startMaySwitch = true;
           }
           ++info_.startOverrides;
         }
@@ -280,7 +288,7 @@ int Replayer::Init(const ReplayDesc& d) noexcept {
   info_.lastBlock = lastBlock;
   // The starting overrides become LiveOverride commands of a first arena (relative block 0);
   // 1.2: non-default output-profile inputs become three ApplySnapshot commands ahead of them.
-  const bool outputStart = applyStart_ && info_.haveOutput && NonDefaultOutput(info_.output, deviceOverride);
+  const bool outputStart = applyStart_ && info_.haveOutput && NonDefaultOutput(info_.output, startMaySwitch);
   const bool prologue = applyStart_ && (info_.startOverrides != 0u || outputStart);
   prologue_ = prologue;
   cmdBytes += std::uint64_t{info_.startOverrides} * cmd::kWireSize<cmd::LiveOverride>;

@@ -396,6 +396,13 @@ class System {
   // Writing the value a non-editable cell already holds succeeds (no change).
   snd_result LiveWriteCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column, std::uint64_t bits,
                            std::uint64_t* previous, bool apply) noexcept;
+  // The revert of an edit (RevertValue, the disconnect revert): writes `bits` (the value the cell
+  // held before its first edit) like LiveWriteCell with apply = true and re-derives the same way, but
+  // without the value range of an edit (a bank may hold an enum value the bank checker accepts and
+  // SetValue refuses, e.g. an OPRF spatialMode above BINAURAL). The bank / table / column / row,
+  // the width, the live-editable columns and the EVNT.priority exclusion still apply (same errors).
+  snd_result LiveRestoreCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column,
+                             std::uint64_t bits) noexcept;
 
   // --- stage 3 (coverage, group 2): effects at run time ---------------------------------
   // Recording (registered threads; semantics of snd/sonus.h snd_set_effect_param,
@@ -466,6 +473,8 @@ class System {
  private:
   System() = default;
   ~System() = default;
+  snd_result WriteCell(const LiveCell& cell, std::uint32_t fourcc, std::uint32_t column, std::uint64_t bits,
+                       std::uint64_t* previous, bool apply, bool restore) noexcept;  // the two above
   Impl* impl_ = nullptr;
 };
 

@@ -6,12 +6,16 @@
 // Expected values come from the protocol (livelink_protocol.hpp, livelink-protocol.md §9), the
 // command layout (commands.hpp, D-229) and the selection rules (FINAL §1, built-ins: headphones ->
 // binaural, built-in speaker -> COMPACT_SPEAKER, HDMI -> TELEVISION), never from the implementation.
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <random>
+#include <thread>
 
 #include "livelink_v12_common.hpp"
+#include "snd/livelink/value_applier.hpp"
 
 using namespace v12;
 
@@ -950,4 +954,557 @@ SND_TEST(LivelinkV12Fuzz, RandomFramesOfTheNewTypes) {
   const snd_output_profile_state s = StateOf(*f.sys);
   SND_CHECK(s.device_kind < 32u && s.device_transport < 32u && s.device_layout <= SND_SPEAKER_LAYOUT_OTHER &&
             s.device_channels <= 8u);
+}
+
+// --- review findings (WP-10 fixes): reply room, reply order, reverts, re-selection --------------------
+
+namespace {
+
+// The frames a raw tool received, as (type, seq), without the server's Pings.
+std::vector<std::pair<std::uint16_t, std::uint32_t>> Replies(const RawPeer& p) {
+  std::vector<std::pair<std::uint16_t, std::uint32_t>> v;
+  for (const RawPeer::Frame& fr : p.frames) {
+    if (fr.header.type == static_cast<std::uint16_t>(MT::Ping)) continue;
+    v.emplace_back(fr.header.type, fr.header.seq);
+  }
+  return v;
+}
+std::size_t CountType(const RawPeer& p, MT t) {
+  std::size_t n = 0;
+  for (const RawPeer::Frame& fr : p.frames) n += fr.header.type == static_cast<std::uint16_t>(t) ? 1u : 0u;
+  return n;
+}
+void AppendFrame(std::vector<std::uint8_t>& b, MT type, std::uint16_t flags, std::uint32_t seq, const void* payload,
+                 std::uint32_t n) {
+  const std::size_t at = b.size();
+  b.resize(at + ll::kFrameHeaderBytes + n);
+  ll::EncodeHeader(b.data() + at, static_cast<std::uint16_t>(type), flags, n, seq);
+  if (n != 0u) std::memcpy(b.data() + at + ll::kFrameHeaderBytes, payload, n);
+}
+bool Handshake(Fixture& f, RawPeer& p) {
+  if (!f.StepUntil([&] { return p.Connect(f.link.connector(), 10); })) return false;
+  ll::Hello h{};
+  h.protocolMajor = 1;
+  h.protocolMinor = 2;
+  h.role = static_cast<std::uint32_t>(ll::Role::Tool);
+  h.projectBuildHash = kProjectHash;
+  if (!p.Send(MT::Hello, &h, sizeof(h))) return false;
+  return f.StepUntil([&] { return p.WaitFor(MT::HelloReply, 5) != nullptr; });
+}
+
+// The game's side of the link with a throttle on what the server sends (the tool's side reads freely):
+// allow < 0 lets everything through, otherwise the server may send that many more bytes and then
+// gets WouldBlock (a tool that reads slowly, or a stalled link).
+class ThrottledEnd final : public ll::ITransport {
+ public:
+  ll::IoStatus Send(const void* data, std::size_t bytes, std::size_t* sent) noexcept override {
+    *sent = 0;
+    const std::int64_t a = allow.load(std::memory_order_acquire);
+    if (a == 0) return ll::IoStatus::WouldBlock;
+    const std::size_t n = a < 0 ? bytes : (static_cast<std::size_t>(a) < bytes ? static_cast<std::size_t>(a) : bytes);
+    const ll::IoStatus st = inner->Send(data, n, sent);
+    if (st == ll::IoStatus::Ok && a > 0) allow.fetch_sub(static_cast<std::int64_t>(*sent), std::memory_order_acq_rel);
+    return st;
+  }
+  ll::IoStatus Recv(void* data, std::size_t capacity, std::size_t* received) noexcept override {
+    return inner->Recv(data, capacity, received);
+  }
+  bool Wait(bool wantRead, bool wantWrite, std::uint32_t timeoutMs) noexcept override {
+    return inner->Wait(wantRead, wantWrite && allow.load(std::memory_order_acquire) != 0, timeoutMs);
+  }
+  void Close() noexcept override { inner->Close(); }
+  ll::ITransport* inner = nullptr;
+  std::atomic<std::int64_t> allow{-1};
+};
+class ThrottledAcceptor final : public ll::IAcceptor {
+ public:
+  ll::ITransport* Accept(std::uint32_t timeoutMs) noexcept override {
+    ll::ITransport* t = inner->Accept(timeoutMs);
+    if (t == nullptr) return nullptr;
+    end.inner = t;
+    return &end;
+  }
+  void Release(ll::ITransport*) noexcept override { inner->Release(end.inner); }
+  void RejectPending() noexcept override { inner->RejectPending(); }
+  ll::IAcceptor* inner = nullptr;
+  ThrottledEnd end;
+};
+// A server over the fixture's memory link behind the throttle; no heartbeat Pings and no silence
+// timeout during the test (they would only add frames).
+snd_result StartThrottledServer(Fixture& f, ThrottledAcceptor& acc) {
+  if (!f.link.Init(snd::base::DefaultAllocator(), 1u << 20)) return SND_ERR_OUT_OF_BUDGET;
+  acc.inner = &f.link.acceptor();
+  ll::ServerDesc sd;
+  sd.system = f.sys;
+  sd.runtime = f.rt;
+  sd.allocator = &snd::base::DefaultAllocator();
+  sd.acceptor = &acc;
+  sd.heartbeatMs = 600000;
+  sd.timeoutMs = 600000;
+  snd_result r = ll::Server::Create(sd, &f.server);
+  if (r == SND_OK) r = f.server->Start();
+  return r;
+}
+// Waits (without rendering: the server thread does the work) until pred() or about `ms`.
+template <class Pred>
+bool WaitFor(Pred&& pred, std::uint32_t ms = 10000) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  while (!pred()) {
+    if (std::chrono::steady_clock::now() > end) return false;
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  return true;
+}
+
+}  // namespace
+
+// Finding protocol-1: a burst of QueryOutput frames read at once by the server. The read budget
+// reserves the largest immediate answer per frame (OutputState + Ack, 136 B), so every answer of the
+// burst fits the control queue: every OutputState and Ack arrives, each Ack after its state, and the
+// answers of other requests in the same read (Acks of ClearOverrides / OverrideOutput, an Error) are
+// not lost and keep the order of the requests. Each burst is one write, so the server reads it with
+// as few reads as its budget allows (one read before the fix: 3244 bytes from an empty queue).
+SND_TEST(LivelinkV12Live, QueryOutputBurstLosesNoReply) {
+  {  // 202 QueryOutput with bit0 (3232 bytes)
+    Fixture f;
+    f.Load(ProfileBank(false));
+    SND_REQUIRE_EQ(f.StartServer(), SND_OK);
+    RawPeer p;
+    SND_REQUIRE(Handshake(f, p));
+    p.frames.clear();
+    std::vector<std::uint8_t> b;
+    const std::uint32_t n = 202, first = 1000;
+    for (std::uint32_t i = 0; i < n; ++i) AppendFrame(b, MT::QueryOutput, ll::kFrameWantsAck, first + i, nullptr, 0u);
+    SND_REQUIRE(p.SendBytes(b.data(), b.size()));
+    f.StepUntil([&] {
+      p.Pump(1);
+      return CountType(p, MT::Ack) >= n;
+    });
+    p.Pump(5);
+    const auto r = Replies(p);
+    SND_CHECK_EQ(CountType(p, MT::OutputState), static_cast<std::size_t>(n));
+    SND_CHECK_EQ(CountType(p, MT::Ack), static_cast<std::size_t>(n));
+    // In the order of the queries: OutputState(seq), then Ack(seq).
+    std::size_t bad = 0;
+    for (std::uint32_t i = 0; i < n && 2u * i + 1u < r.size(); ++i) {
+      bad += r[2u * i] == std::make_pair(static_cast<std::uint16_t>(MT::OutputState), first + i) &&
+                     r[2u * i + 1u] == std::make_pair(static_cast<std::uint16_t>(MT::Ack), first + i)
+                 ? 0u
+                 : 1u;
+    }
+    SND_CHECK_EQ(r.size(), 2u * n);
+    SND_CHECK_EQ(bad, 0u);
+    SND_CHECK_EQ(f.server->Stats().controlDropped, 0u);
+  }
+  {  // 140 QueryOutput without bit0, 40 ClearOverrides with bit0, 20 OverrideOutput of 4 bytes (Error),
+     // 10 OverrideOutput with bit0 (Ack OK): one write
+    Fixture f;
+    f.Load(ProfileBank(false));
+    SND_REQUIRE_EQ(f.StartServer(), SND_OK);
+    RawPeer p;
+    SND_REQUIRE(Handshake(f, p));
+    p.frames.clear();
+    std::vector<std::uint8_t> b;
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> expected;
+    std::uint32_t seq = 2000;
+    for (int i = 0; i < 140; ++i, ++seq) {
+      AppendFrame(b, MT::QueryOutput, 0, seq, nullptr, 0u);
+      expected.emplace_back(static_cast<std::uint16_t>(MT::OutputState), seq);
+    }
+    for (int i = 0; i < 40; ++i, ++seq) {
+      AppendFrame(b, MT::ClearOverrides, ll::kFrameWantsAck, seq, nullptr, 0u);
+      expected.emplace_back(static_cast<std::uint16_t>(MT::Ack), seq);
+    }
+    const std::uint32_t four = 1u;
+    for (int i = 0; i < 20; ++i, ++seq) {
+      AppendFrame(b, MT::OverrideOutput, 0, seq, &four, 4u);
+      expected.emplace_back(static_cast<std::uint16_t>(MT::Error), seq);
+    }
+    for (int i = 0; i < 10; ++i, ++seq) {
+      const ll::OverrideOutput m = Pretend(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2,
+                                           0, static_cast<std::uint32_t>(i & 1));
+      AppendFrame(b, MT::OverrideOutput, ll::kFrameWantsAck, seq, &m, sizeof(m));
+      expected.emplace_back(static_cast<std::uint16_t>(MT::Ack), seq);
+    }
+    SND_REQUIRE(p.SendBytes(b.data(), b.size()));
+    f.StepUntil([&] {
+      p.Pump(1);
+      return Replies(p).size() >= expected.size();
+    });
+    p.Pump(5);
+    const auto r = Replies(p);
+    SND_CHECK_EQ(r.size(), expected.size());
+    std::size_t firstDiff = r.size();
+    for (std::size_t i = 0; i < r.size() && i < expected.size() && firstDiff == r.size(); ++i) {
+      if (r[i] != expected[i]) firstDiff = i;
+    }
+    SND_CHECK_MSG(firstDiff == r.size(), "reply %zu: type 0x%x seq %u", firstDiff,
+                  firstDiff < r.size() ? r[firstDiff].first : 0u, firstDiff < r.size() ? r[firstDiff].second : 0u);
+    for (const RawPeer::Frame& fr : p.frames) {
+      if (fr.header.type == static_cast<std::uint16_t>(MT::Ack)) {
+        SND_CHECK_EQ(ll::ReadFixed<ll::Ack>(fr.payload.data(), static_cast<std::uint32_t>(fr.payload.size())).result, SND_OK);
+      }
+    }
+    SND_CHECK_EQ(f.server->Stats().controlDropped, 0u);
+  }
+}
+
+// Finding protocol-2 (a): a tool that stops reading (the server's sends are throttled to 0). The
+// queries keep coming; the control queue fills up and the server answers through its bulk queue.
+// Each OutputState is followed by its own Ack in the same queue: no Ack arrives before its state,
+// every query is answered (SND_OK), none is lost. 200 pairs of 136 bytes do not fit the 16 KiB control
+// queue: that the server read all 200 queries while the link sent nothing shows that the bulk queue
+// answered some of them.
+SND_TEST(LivelinkV12Live, OutputStateStaysAheadOfItsAckThroughTheBulkQueue) {
+  ThrottledAcceptor acc;
+  Fixture f;
+  f.Load(ProfileBank(false));
+  SND_REQUIRE_EQ(StartThrottledServer(f, acc), SND_OK);
+  RawPeer p;
+  SND_REQUIRE(Handshake(f, p));
+  f.Steps(4);
+  p.Pump(5);
+  p.frames.clear();
+  const std::uint64_t framesIn = f.server->Stats().framesIn;
+  acc.end.allow.store(0);  // the link takes nothing from now on
+  const std::uint32_t n = 200, first = 3000;
+  std::vector<std::uint8_t> b;
+  for (std::uint32_t i = 0; i < n; ++i) AppendFrame(b, MT::QueryOutput, ll::kFrameWantsAck, first + i, nullptr, 0u);
+  SND_REQUIRE(p.SendBytes(b.data(), b.size()));
+  const bool allRead = WaitFor([&] { return f.server->Stats().framesIn >= framesIn + n; }, 3000);
+  SND_CHECK_MSG(allRead, "the server read %llu of %u queries while the link was stalled",
+                static_cast<unsigned long long>(f.server->Stats().framesIn - framesIn), n);
+  acc.end.allow.store(-1);
+  f.StepUntil([&] {
+    p.Pump(1);
+    return CountType(p, MT::Ack) >= n;
+  });
+  p.Pump(5);
+  std::map<std::uint32_t, std::size_t> stateAt, ackAt;
+  const auto r = Replies(p);
+  for (std::size_t i = 0; i < r.size(); ++i) {
+    if (r[i].first == static_cast<std::uint16_t>(MT::OutputState)) stateAt.emplace(r[i].second, i);
+    if (r[i].first == static_cast<std::uint16_t>(MT::Ack)) ackAt.emplace(r[i].second, i);
+  }
+  std::size_t missing = 0, ackFirst = 0;
+  for (std::uint32_t i = 0; i < n; ++i) {
+    const auto s = stateAt.find(first + i), a = ackAt.find(first + i);
+    if (s == stateAt.end() || a == ackAt.end()) {
+      ++missing;
+      continue;
+    }
+    ackFirst += a->second < s->second ? 1u : 0u;
+  }
+  SND_CHECK_EQ(missing, 0u);
+  SND_CHECK_MSG(ackFirst == 0u, "%zu Acks arrived before their OutputState", ackFirst);
+  for (const RawPeer::Frame& fr : p.frames) {
+    if (fr.header.type == static_cast<std::uint16_t>(MT::Ack)) {
+      SND_CHECK_EQ(ll::ReadFixed<ll::Ack>(fr.payload.data(), static_cast<std::uint32_t>(fr.payload.size())).result, SND_OK);
+    }
+  }
+  SND_CHECK_EQ(f.server->Stats().controlDropped, 0u);
+}
+
+// Finding protocol-2 (b): an OutputState that answers an older query than the one the Client holds is
+// not kept (it came later through the game's bulk queue): LatestOutputState never goes back, and
+// WaitOutputState(fresh) returns the fresh state. Old queries are answered through the bulk queue
+// while the link is stalled; the link then sends what the control queue held and a few states of the
+// bulk queue; a fresh query is answered through the (now empty) control queue and goes out before the
+// rest of the old states.
+SND_TEST(LivelinkV12Live, LatestOutputStateNeverGoesBack) {
+  ThrottledAcceptor acc;
+  Fixture f;
+  f.Load(ProfileBank(false));
+  SND_REQUIRE_EQ(StartThrottledServer(f, acc), SND_OK);
+  ll::Client* c = nullptr;
+  SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+  SND_REQUIRE_EQ(c->Start(), SND_OK);
+  SND_REQUIRE(f.StepUntil([&] { return c->State() == ll::ClientState::Ready && f.server->Connected(); }));
+  f.Steps(4);
+  const std::uint64_t states0 = c->Sequences().outputStates;
+  const std::uint64_t framesIn = f.server->Stats().framesIn;
+  acc.end.allow.store(0);
+  const std::uint32_t k = 296;
+  std::uint32_t lastOld = 0;
+  for (std::uint32_t i = 0; i < k; ++i) {
+    lastOld = c->QueryOutput(false);
+    SND_REQUIRE(lastOld != 0u);
+  }
+  SND_CHECK_MSG(WaitFor([&] { return f.server->Stats().framesIn >= framesIn + k; }, 3000),
+                "the server read %llu of %u queries while the link was stalled",
+                static_cast<unsigned long long>(f.server->Stats().framesIn - framesIn), k);
+  // The control queue holds at most 16384 bytes: let that much and ten states more out.
+  acc.end.allow.store(16384 + 10 * (16 + 96));
+  SND_REQUIRE(WaitFor([&] { return acc.end.allow.load() == 0; }));
+  const std::uint32_t fresh = c->QueryOutput(true);
+  SND_REQUIRE(fresh != 0u);
+  SND_REQUIRE(WaitFor([&] { return f.server->Stats().framesIn >= framesIn + k + 1u; }));
+  acc.end.allow.store(-1);
+  std::uint32_t latest = 0, wentBack = 0;
+  bool have = false;
+  SND_CHECK(WaitFor([&] {
+    std::uint32_t seq = 0;
+    if (c->LatestOutputState(nullptr, &seq)) {
+      if (have && static_cast<std::int32_t>(seq - latest) < 0) ++wentBack;
+      latest = seq;
+      have = true;
+    }
+    return c->Sequences().outputStates >= states0 + k + 1u;
+  }));
+  SND_CHECK_EQ(c->Sequences().outputStates, states0 + k + 1u);
+  SND_CHECK_EQ(wentBack, 0u);
+  std::uint32_t seq = 0;
+  SND_REQUIRE(c->LatestOutputState(nullptr, &seq));
+  SND_CHECK_MSG(seq == fresh, "latest answers query %u, the fresh query is %u (the last old one %u)", seq, fresh, lastOld);
+  snd_output_profile_state st{};
+  SND_CHECK(c->WaitOutputState(fresh, 2000, &st));
+  SND_CHECK(c->WaitOutputState(lastOld, 2000, &st));  // a later query's state answers an earlier wait too
+  std::int32_t ack = 1;
+  SND_CHECK(WaitFor([&] { return c->TakeAck(fresh, &ack); }));
+  SND_CHECK_EQ(ack, SND_OK);
+  ll::Client::Destroy(c);
+}
+
+// Finding live-3: a bank holds OPRF enum values the bank checker accepts and the live rule refuses
+// (spatialMode 3, latencyPolicy 4, stagePreset 4; read as INHERIT) and PARM.scopeMask 15 (the live
+// rule allows 7). After an edit, RevertValue and the disconnect revert write the bank's own value back:
+// the cell holds it again and the selection is the bank's again.
+SND_TEST(LivelinkV12Live, RevertRestoresBankValuesTheEditRuleRefuses) {
+  const std::vector<std::uint8_t> bank = ProfileBank(true, 3u, 4u, 4u, 15u);
+  auto cellBits = [](snd::core::System& sys, snd::Id row, std::uint32_t chunk, std::uint32_t column) -> std::uint64_t {
+    snd::core::LiveCell cells[4];
+    const std::uint32_t n = sys.LiveFindCells(row, chunk, 0u, cells, 4u);
+    std::uint64_t v = ~0ull;
+    if (n == 0u || !ll::ValueApplier::ReadBits(sys, cells[0], chunk, column, &v)) return ~0ull;
+    return v;
+  };
+  struct Case {
+    const char* what;
+    snd::Id row;
+    std::uint32_t chunk, column, original, edited;
+  };
+  const Case cases[] = {
+      {"spatialMode", kHpRow, bf::chunk::OPRF, co::OPRF_spatialMode, 3u, SND_SPATIAL_MODE_PAN},
+      {"latencyPolicy", kHpRow, bf::chunk::OPRF, co::OPRF_latencyPolicy, 4u, SND_LATENCY_POLICY_OFFSET_ONLY},
+      {"stagePreset", kHpRow, bf::chunk::OPRF, co::OPRF_stagePreset, 4u, SND_OUTPUT_STAGE_TELEVISION},
+      {"PARM.scopeMask", HashId("Knob"), bf::chunk::PARM, co::PARM_scopeMask, 15u, 1u},
+  };
+  for (const bool disconnect : {false, true}) {
+    for (const Case& k : cases) {
+      ll::ServerDesc sd;
+      sd.revertOnDisconnect = disconnect;
+      Game g(Config(), true, sd, &bank);
+      SND_REQUIRE_EQ(g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG,
+                                                  SND_SPEAKER_LAYOUT_STEREO, 2)),
+                     SND_OK);
+      SND_REQUIRE(g.Until([](const snd_output_profile_state& s) {
+        return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+      }));
+      const snd_output_profile_state bankState = g.State();
+      SND_REQUIRE_EQ(cellBits(*g.f.sys, k.row, k.chunk, k.column), std::uint64_t{k.original});
+      ll::SetValue v = Cell(k.row, k.chunk, k.column);
+      v.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+      v.value = k.edited;
+      SND_CHECK_MSG(g.Ack(g.client->SetValue(v)) == SND_OK, "%s", k.what);
+      SND_REQUIRE(g.f.StepUntil([&] { return cellBits(*g.f.sys, k.row, k.chunk, k.column) == k.edited; }));
+      if (k.chunk == bf::chunk::OPRF) {
+        SND_REQUIRE(g.Until([&](const snd_output_profile_state& s) { return s.change_count > bankState.change_count; }));
+      }
+      if (!disconnect) {
+        SND_CHECK_MSG(g.Ack(g.client->RevertValue(Cell(k.row, k.chunk, k.column))) == SND_OK, "%s", k.what);
+      } else {
+        g.client->Stop();
+        SND_REQUIRE(g.f.StepUntil([&] { return !g.f.server->Connected(); }));
+      }
+      const bool restored = g.f.StepUntil([&] { return cellBits(*g.f.sys, k.row, k.chunk, k.column) == k.original; });
+      SND_CHECK_MSG(restored, "%s, %s: cell %llu after the revert (bank %u)", k.what, disconnect ? "disconnect" : "RevertValue",
+                    static_cast<unsigned long long>(cellBits(*g.f.sys, k.row, k.chunk, k.column)), k.original);
+      if (k.chunk == bf::chunk::OPRF) {
+        SND_REQUIRE(g.Settled());
+        const snd_output_profile_state s = g.State();
+        SND_CHECK_MSG(s.profile == bankState.profile && s.spatial_requested == bankState.spatial_requested &&
+                          s.latency_policy == bankState.latency_policy && s.stage == bankState.stage &&
+                          s.stage_amount == bankState.stage_amount,
+                      "%s, %s: spatial %u/%u latency %u/%u stage %u/%u", k.what, disconnect ? "disconnect" : "RevertValue",
+                      s.spatial_requested, bankState.spatial_requested, s.latency_policy, bankState.latency_policy, s.stage,
+                      bankState.stage);
+      }
+      if (!disconnect) {  // the entry is gone: a second RevertValue restores nothing (the cell stays)
+        SND_CHECK_EQ(g.Ack(g.client->RevertValue(Cell(k.row, k.chunk, k.column))), SND_OK);
+        g.f.Steps(4);
+        SND_CHECK_EQ(cellBits(*g.f.sys, k.row, k.chunk, k.column), std::uint64_t{k.original});
+      }
+    }
+  }
+}
+
+// The restore path keeps every check but the value range of an edit (core's LiveRestoreCell): a
+// column that is not live-editable, a row or a bank that does not exist, bits wider than the column.
+SND_TEST(LivelinkV12Live, RestoreKeepsTheCellChecks) {
+  Fixture f;
+  f.Load(ProfileBank(true, 3u, 4u, 4u));
+  snd::core::LiveCell cells[4];
+  SND_REQUIRE_EQ(f.sys->LiveFindCells(kHpRow, bf::chunk::OPRF, 0u, cells, 4u), 1u);
+  const snd::core::LiveCell hp = cells[0];
+  // The range of an edit does not apply: an unknown enum value is written back.
+  SND_CHECK_EQ(f.sys->LiveWriteCell(hp, bf::chunk::OPRF, co::OPRF_spatialMode, 1u, nullptr, true), SND_OK);
+  SND_CHECK_EQ(f.sys->LiveWriteCell(hp, bf::chunk::OPRF, co::OPRF_spatialMode, 3u, nullptr, true), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(hp, bf::chunk::OPRF, co::OPRF_spatialMode, 3u), SND_OK);
+  std::uint64_t v = 0;
+  SND_CHECK(ll::ValueApplier::ReadBits(*f.sys, hp, bf::chunk::OPRF, co::OPRF_spatialMode, &v));
+  SND_CHECK_EQ(v, 3u);
+  // Everything else is checked as for an edit.
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(hp, bf::chunk::OPRF, co::OPRF_id, 7u), SND_ERR_UNSUPPORTED);  // not live-editable
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(hp, bf::chunk::OPRF, co::OPRF_spatialMode, 0x100000003ull), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(snd::core::LiveCell{hp.bankSlot, 99u}, bf::chunk::OPRF, co::OPRF_spatialMode, 3u),
+               SND_ERR_NOT_FOUND);
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(snd::core::LiveCell{hp.bankSlot + 7u, hp.row}, bf::chunk::OPRF, co::OPRF_spatialMode, 3u),
+               SND_ERR_NOT_FOUND);
+  SND_CHECK_EQ(f.sys->LiveRestoreCell(hp, bf::chunk::OPRF, 0xFFFFu, 3u), SND_ERR_NOT_FOUND);
+}
+
+// Finding live-5: a live write of one OPRF column alone re-selects, for every column the selection
+// reads: the applied profile switches (change_count + 1, exactly one OutputProfile event), and
+// RevertValue switches back. Headphones are reported; TvRow is first made to match headphones too, so
+// HpRow (earlier row, same specificity and priority) is selected and TvRow is the runner-up. The flags
+// column is not read by the selection.
+SND_TEST(LivelinkV12Live, EveryOprfColumnReselectsAlone) {
+  Game g(Config(), true);
+  SND_CHECK_EQ(g.Ack(g.client->SetProfilerMask(ll::kProfEventLog, 0, true)), SND_OK);
+  SND_REQUIRE_EQ(g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)),
+                 SND_OK);
+  SND_CHECK_EQ(g.Ack(g.client->SetValue(OprfU32(kTvRow, co::OPRF_kindMask, Bit(SND_DEVICE_KIND_HEADPHONES)))), SND_OK);
+  SND_REQUIRE(g.Until([](const snd_output_profile_state& s) {
+    return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }));
+  // Profile events in the client's EventLog up to the n-th "Blip" Play entry (a marker: the log is in order).
+  std::vector<ll::LogSample> log(8192);
+  std::uint32_t markers = 0;
+  auto eventsUpToMarker = [&]() -> std::uint32_t {
+    SND_CHECK(g.f.sys->Play(HashId("Blip"), snd_emitter_handle{0}, nullptr).value != 0u);
+    ++markers;
+    std::uint32_t profile = 0;
+    const bool seen = g.f.StepUntil([&] {
+      const std::uint32_t n = g.client->CopyEventLog(log.data(), static_cast<std::uint32_t>(log.size()));
+      std::uint32_t plays = 0;
+      profile = 0;
+      for (std::uint32_t i = 0; i < n && i < log.size() && plays < markers; ++i) {
+        const ll::LogEntry& e = log[i].entry;
+        if (e.kind == static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile)) ++profile;
+        if (e.kind == (0x8000u | static_cast<std::uint32_t>(cmd::CommandType::Play)) && e.id == HashId("Blip")) ++plays;
+      }
+      return plays >= markers;
+    });
+    SND_CHECK(seen);
+    return profile;
+  };
+  struct Case {
+    const char* what;
+    snd::Id row;
+    std::uint32_t column;
+    bool f32;
+    std::uint32_t bits;
+    snd::Id expectProfile;  // the profile selected after the write
+  };
+  const Case cases[] = {
+      {"priority", kTvRow, co::OPRF_priority, false, 5u, kTvRow},
+      {"transportMask", kTvRow, co::OPRF_transportMask, false, Bit(SND_DEVICE_TRANSPORT_ANALOG), kTvRow},
+      {"layoutMask", kTvRow, co::OPRF_layoutMask, false, Bit(SND_SPEAKER_LAYOUT_STEREO), kTvRow},
+      {"kindMask", kHpRow, co::OPRF_kindMask, false, Bit(SND_DEVICE_KIND_HDMI), kTvRow},
+      {"snapshot", kHpRow, co::OPRF_snapshot, false, HashId("NoSuchSnapshot"), kHpRow},
+      {"spatialMode", kHpRow, co::OPRF_spatialMode, false, SND_SPATIAL_MODE_BINAURAL, kHpRow},
+      {"latencyPolicy", kHpRow, co::OPRF_latencyPolicy, false, SND_LATENCY_POLICY_OFFSET_ONLY, kHpRow},
+      {"stagePreset", kHpRow, co::OPRF_stagePreset, false, SND_OUTPUT_STAGE_TELEVISION, kHpRow},
+      {"stageAmount", kHpRow, co::OPRF_stageAmount, true, Bits(0.25f), kHpRow},
+      {"latencyOffsetMs", kHpRow, co::OPRF_latencyOffsetMs, true, Bits(100.0f), kHpRow},
+      {"transitionMs", kHpRow, co::OPRF_transitionMs, true, Bits(40.0f), kHpRow},
+  };
+  for (const Case& k : cases) {
+    const std::uint32_t eventsBefore = eventsUpToMarker();
+    const snd_output_profile_state before = g.State();
+    const ll::SetValue v = k.f32 ? OprfCell(k.row, k.column, static_cast<std::uint32_t>(ll::ValueType::F32), k.bits)
+                                 : OprfU32(k.row, k.column, k.bits);
+    SND_CHECK_MSG(g.Ack(g.client->SetValue(v)) == SND_OK, "%s", k.what);
+    const bool switched = g.Until([&](const snd_output_profile_state& s) {
+      return s.change_count == before.change_count + 1u && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+    });
+    SND_CHECK_MSG(switched, "%s: no switch (change_count %u, before %u)", k.what, g.State().change_count, before.change_count);
+    if (!switched) {  // put the cell back so that the next cases start from the same selection
+      g.Ack(g.client->RevertValue(Cell(k.row, bf::chunk::OPRF, k.column)));
+      g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2));
+      g.Settled();
+      continue;
+    }
+    const snd_output_profile_state after = g.State();
+    SND_CHECK_MSG(after.profile == k.expectProfile, "%s: profile %08x", k.what, after.profile);
+    SND_CHECK_MSG(eventsUpToMarker() == eventsBefore + 1u, "%s: OutputProfile events", k.what);
+    // RevertValue switches back.
+    SND_CHECK_MSG(g.Ack(g.client->RevertValue(Cell(k.row, bf::chunk::OPRF, k.column))) == SND_OK, "%s", k.what);
+    SND_CHECK_MSG(g.Until([&](const snd_output_profile_state& s) {
+      return s.change_count == before.change_count + 2u && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+    }), "%s: no switch back", k.what);
+    const snd_output_profile_state back = g.State();
+    SND_CHECK_MSG(back.profile == before.profile && back.snapshot == before.snapshot &&
+                      back.spatial_requested == before.spatial_requested && back.latency_policy == before.latency_policy &&
+                      back.stage == before.stage && back.stage_amount == before.stage_amount &&
+                      back.latency_offset_seconds == before.latency_offset_seconds,
+                  "%s: not back", k.what);
+    SND_CHECK_MSG(eventsUpToMarker() == eventsBefore + 2u, "%s: OutputProfile events after the revert", k.what);
+  }
+}
+
+// The order the Client keeps OutputStates in is the order it issued the query seqs: an OutputState
+// whose seq this client never issued (a peer's mistake, or a fuzzer) counts as the oldest and does not
+// hide the answer to a real query; the answer to a later query replaces the stored one.
+SND_TEST(LivelinkV12Compat, OutputStateOfASeqNeverIssuedIsTheOldest) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 20));
+  ll::Client* c = nullptr;
+  SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(link), &c), SND_OK);
+  SND_REQUIRE_EQ(c->Start(), SND_OK);
+  RawGame game;
+  SND_REQUIRE(game.Accept(link.acceptor()));
+  const RawGame::Frame* hello = game.WaitFor(MT::Hello);
+  SND_REQUIRE(hello != nullptr);
+  ll::HelloReply r{};
+  r.protocolMajor = 1;
+  r.protocolMinor = 2;
+  r.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+  r.runtimeBuildHash = kProjectHash;
+  SND_REQUIRE(game.Send(MT::HelloReply, &r, sizeof(r), hello->header.seq));
+  SND_REQUIRE(c->WaitReady(2000));
+  auto stateWith = [](std::uint32_t profile) {
+    snd_output_profile_state s{};
+    s.struct_size = 96;
+    s.profile = profile;
+    return s;
+  };
+  auto latest = [&](std::uint64_t count) -> std::uint32_t {  // the stored profile once `count` states arrived
+    SND_CHECK(WaitFor([&] { return c->Sequences().outputStates >= count; }));
+    snd_output_profile_state s{};
+    return c->LatestOutputState(&s) ? s.profile : 0u;
+  };
+  const std::uint32_t q1 = c->QueryOutput(false);
+  SND_REQUIRE(q1 != 0u);
+  // A seq ahead of everything the client issued (serially "newer" than q1), then the real answer.
+  snd_output_profile_state s = stateWith(1u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1 + 1000u));
+  SND_CHECK_EQ(latest(1), 1u);  // nothing stored before: kept
+  s = stateWith(2u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
+  SND_CHECK_EQ(latest(2), 2u);  // the real answer replaces the never-issued one
+  snd_output_profile_state got{};
+  SND_CHECK(c->WaitOutputState(q1, 2000, &got));
+  SND_CHECK_EQ(got.profile, 2u);
+  s = stateWith(3u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1 + 2000u));
+  SND_CHECK_EQ(latest(3), 2u);  // and does not hide it afterwards
+  const std::uint32_t q2 = c->QueryOutput(false);
+  s = stateWith(4u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q2));
+  SND_CHECK_EQ(latest(4), 4u);  // a later query's answer replaces it
+  s = stateWith(5u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
+  SND_CHECK_EQ(latest(5), 4u);  // an older query's answer does not
+  ll::Client::Destroy(c);
 }

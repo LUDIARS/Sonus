@@ -266,8 +266,12 @@ void Dropped(Impl& im, const cmd::ApplySnapshot& c) noexcept { PostWarning(im, S
 
 snd_result InitOutputProfile(Impl& im) noexcept {
   const snd_config& c = im.config;
+  // Below 0 on the bits (sign set, not -0): a negative subnormal compares equal to 0 on a thread with
+  // DAZ on, and creating on such a thread must refuse what every other thread refuses (the value is
+  // written into recordings, whose readers refuse it on every thread).
   if (c.output_profile_mode > SND_OUTPUT_PROFILE_OFF || !std::isfinite(c.output_profile_transition_ms) ||
-      c.output_profile_transition_ms < 0.0f || c.output_profile_transition_ms > 10000.0f) {
+      std::bit_cast<std::uint32_t>(c.output_profile_transition_ms) > 0x80000000u ||
+      c.output_profile_transition_ms > 10000.0f) {
     return SND_ERR_INVALID_ARGUMENT;
   }
   OutputProfilePriv& p = im.prof;

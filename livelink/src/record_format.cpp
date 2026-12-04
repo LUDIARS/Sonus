@@ -228,8 +228,13 @@ bool RecordReader::Next(RecordItem* out) noexcept {
 }
 
 bool CheckRecordOutput(const RecordOutput& r) noexcept {
+  // transitionMs < 0 decided on the bits (sign set, not -0): a negative subnormal compares equal to 0
+  // on a thread with DAZ on, and the verdict must not depend on the reading thread. The upper bound
+  // and the offset's bounds are normal numbers that no subnormal reaches, with or without DAZ.
+  std::uint32_t transitionBits = 0;
+  std::memcpy(&transitionBits, &r.transitionMs, sizeof(transitionBits));
   if (r.kind != kRecordOutput || r.configMode > SND_OUTPUT_PROFILE_OFF || r.maxBinauralVoices > 65535u ||
-      r.binauralQuality > SND_BINAURAL_QUALITY_PINNA || !std::isfinite(r.transitionMs) || r.transitionMs < 0.0f ||
+      r.binauralQuality > SND_BINAURAL_QUALITY_PINNA || !std::isfinite(r.transitionMs) || transitionBits > 0x80000000u ||
       r.transitionMs > 10000.0f) {
     return false;
   }

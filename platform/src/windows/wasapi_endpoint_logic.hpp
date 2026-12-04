@@ -120,6 +120,14 @@ constexpr std::uint32_t EndpointRefreshWaitMs(bool pending, bool haveDevice, boo
   return static_cast<std::uint32_t>((remaining + 999999u) / 1000000u);
 }
 
+// DeviceStats::infoRefreshMaxNs is "the longest endpoint re-read on a running stream"
+// (platform_output_device.hpp, FINAL.md S2): a re-read with no stream running (notify branch, timed
+// retry) costs no buffer refill and is not counted (WP-03 fix R-2). Returns the new maximum.
+constexpr std::uint64_t NextInfoRefreshMaxNs(std::uint64_t currentMaxNs, std::uint64_t readNs,
+                                             bool streamRunning) noexcept {
+  return streamRunning && readNs > currentMaxNs ? readNs : currentMaxNs;
+}
+
 // A property-only re-read (no topology) first resets the fields it reads. The KSJACK description
 // (topology) is kept: it describes hardware that cannot change without a re-open. The bus is kept
 // too and only replaced when the enumerator property is read (ChooseBus): at open it may have come

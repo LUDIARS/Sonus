@@ -203,6 +203,9 @@ struct Client::Impl final : FrameReader::Handler {
     if (seqOut == 0u) seqOut = 1u;  // 0 means "no seq" in the API
     return seqOut++;
   }
+  // How many seqs ago `seq` was issued (1 = the last one). A seq this client never issued (at or after
+  // seqOut) wraps to a large age: it counts as the oldest. Mutex held.
+  std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return seqOut - seq; }
   std::uint32_t QueueLocked(bool control, MessageType type, bool wantAck, const void* a, std::uint32_t na,
                             const void* b = nullptr, std::uint32_t nb = 0) noexcept {
     if (conn == nullptr) return 0;
@@ -366,10 +369,15 @@ struct Client::Impl final : FrameReader::Handler {
         seqs.details = details.written;
         return;
       case MessageType::OutputState:  // 1.2: the answer to QueryOutput (a shorter payload reads as zero-filled)
-        outputState = ReadFixed<snd_output_profile_state>(p, n);
-        outputStateSeq = h.seq;
-        outputStateNs = now;
-        haveOutputState = true;
+        // Kept only when it answers a query not older than the stored one's (by the order in which this
+        // client issued the seqs): a state the game sent through its bulk queue can arrive after a newer
+        // one. A seq this client never issued counts as the oldest.
+        if (!haveOutputState || AgeOf(h.seq) <= AgeOf(outputStateSeq)) {
+          outputState = ReadFixed<snd_output_profile_state>(p, n);
+          outputStateSeq = h.seq;
+          outputStateNs = now;
+          haveOutputState = true;
+        }
         ++seqs.outputStates;
         return;
       case MessageType::ReloadStatus:
@@ -736,8 +744,13 @@ bool Client::LatestOutputState(snd_output_profile_state* out, std::uint32_t* rep
 bool Client::WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept {
   const std::uint64_t end = platform::MonotonicNanoseconds() + std::uint64_t{timeoutMs} * kMs;
   for (;;) {
-    std::uint32_t got = 0;
-    if (seq != 0u && LatestOutputState(out, &got) && got == seq) return true;
+    if (seq != 0u) {
+      base::LockGuard g(impl_->mutex);
+      if (impl_->haveOutputState && impl_->AgeOf(impl_->outputStateSeq) <= impl_->AgeOf(seq)) {
+        if (out != nullptr) *out = impl_->outputState;
+        return true;
+      }
+    }
     if (platform::MonotonicNanoseconds() >= end) return false;
     platform::SleepFor(kMs / 2u);
   }

@@ -254,3 +254,48 @@ SND_TEST(IndepOutputProfilePipeline, ProjectProfileReachesTheStateThroughThePubl
   SND_CHECK_EQ(r.State().stage, SND_OUTPUT_STAGE_TELEVISION);
   SND_CHECK_EQ(r.State().latency_policy, SND_LATENCY_POLICY_DEVICE);
 }
+
+// project-format.md: `-0` is 0 (stageAmount 0..1; "transitionMs: -0 は書かれた 0 ms"), a `null` optional member
+// is the omitted member; STATUS.md 5 (09): a written stageAmount -0 is published as -0. Through the public API:
+// the row carries the authored zero transition (the shortest fade, not the 250 ms create-time default) and
+// stage_amount -0.
+SND_TEST(IndepOutputProfilePipeline, MinusZeroAndNullThroughThePublicApi) {
+  Source src = Project();
+  src.files["outputProfiles/Zeros.json"] =
+      R"({"type": "outputProfile", "guid": "0e2e0000-0000-4000-8000-000000000006", "name": "Zeros", "bank": "Main",
+          "deviceKinds": ["speakers"], "stage": "compactSpeaker", "stageAmount": -0, "transitionMs": -0,
+          "latencyOffsetMs": null, "priority": null, "transports": null})";
+  std::vector<bt::OutputFile> out;
+  bt::BuildOptions o;
+  o.projectDir = "mem";
+  o.source = &src;
+  o.memoryOutput = &out;
+  bt::Diagnostics d;
+  bt::BuildResult br;
+  INDEP_REQUIRE_MSG(bt::Build(o, d, &br), "build failed:\n%s", Dump(d).c_str());
+  const std::vector<std::uint8_t>* bank = nullptr;
+  for (const bt::OutputFile& f : out) {
+    if (f.path == "Main.sndb") bank = &f.bytes;
+  }
+  INDEP_REQUIRE_MSG(bank != nullptr, "no Main.sndb");
+  Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  r.fs.AddFile("Main.sndb", *bank);
+  const snd_bank_handle h = snd_load_bank_async(r.sys, "Main.sndb");
+  INDEP_REQUIRE_MSG(r.WaitFor([&] { return snd_get_bank_state(r.sys, h) == SND_BANK_STATE_LOADED; }),
+                    "bank not loaded (state %u)", snd_get_bank_state(r.sys, h));
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_TRANSPORT_USB, 0x3u), SND_OK);
+  if (!r.WaitFor([&] { return r.State().profile == snd_hash_id("Zeros"); })) {
+    Describe("the profile was not selected", r.State());
+    return;
+  }
+  const snd_output_profile_state s = r.State();
+  std::uint32_t amountBits = 0;
+  std::memcpy(&amountBits, &s.stage_amount, 4);
+  SND_CHECK_MSG(amountBits == 0x80000000u, "stage_amount bits 0x%08x, expected -0", amountBits);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+  SND_CHECK_MSG(s.transition_seconds >= 0.0f && s.transition_seconds < 0.05f,
+                "authored 0 ms gave %.9g s (the default is 0.25 s)", double(s.transition_seconds));
+  SND_CHECK_EQ(s.latency_offset_seconds, 0.0);  // null = omitted = 0
+  SND_CHECK_EQ(s.device_transport, SND_DEVICE_TRANSPORT_USB);  // transports null = any
+}

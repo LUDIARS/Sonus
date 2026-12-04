@@ -16,6 +16,10 @@
 //    (run under the address + undefined sanitizer); ParseBank and CheckBank always agree.
 // Float edge values are written as bit patterns (no libm).
 #include "snd/test/aligned_alloc.hpp"
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#define INDEP_HAVE_MXCSR 1
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -741,4 +745,69 @@ SND_TEST(IndepOprf, ASingleRowIsCheckedToo) {
   one = ValidRows(1);
   one[0].transitionMs = F(0x461C4001u);
   ExpectNamed(BankWithRows(one), kTransition, 0, "single row, transition beyond 10000");
+}
+
+// The ranges are real-number ranges (bank-format.md §6 OPRF, §8.5): a negative subnormal is below 0, -0 is
+// 0. The verdict and the bits read back must not depend on the calling thread's FTZ/DAZ (MXCSR bits 15 and
+// 6; the loading job workers run with them on). transitionMs below 0 is "not authored", a valid cell.
+SND_TEST(IndepOprf, NegativeSubnormalsAndMinusZeroDoNotDependOnDaz) {
+  struct Case {
+    std::uint16_t column;
+    std::uint32_t bits;
+    bool ok;
+  };
+  const Case cases[] = {
+      {kStageAmount, 0x80000001u, false}, {kStageAmount, 0x807FFFFFu, false}, {kStageAmount, 0x80000000u, true},
+      {kStageAmount, 0x00000001u, true},  {kStageAmount, 0x007FFFFFu, true},
+      {kTransition, 0x80000001u, true},   {kTransition, 0x807FFFFFu, true},   {kTransition, 0x80000000u, true},
+      {kTransition, 0x00000001u, true},
+      {kLatencyOffset, 0x80000001u, true}, {kLatencyOffset, 0x807FFFFFu, true}, {kLatencyOffset, 0x80000000u, true},
+  };
+  for (int daz = 0; daz < 2; ++daz) {
+#if defined(INDEP_HAVE_MXCSR)
+    const unsigned saved = _mm_getcsr();
+    if (daz != 0) {
+      _mm_setcsr(saved | 0x8040u);
+      volatile float sub = F(0x80000001u);
+      const bool on = sub == 0.0f;
+      SND_CHECK_MSG(on, "DAZ is not on");
+      if (!on) {
+        _mm_setcsr(saved);
+        return;
+      }
+    }
+#else
+    if (daz != 0) {
+      snd::test::Note("no MXCSR on this CPU: the DAZ half is not run");
+      break;
+    }
+#endif
+    for (const Case& c : cases) {
+      std::vector<Row> rows = ValidRows(2);
+      float* field = c.column == kLatencyOffset ? &rows[1].latencyOffsetMs
+                     : c.column == kStageAmount ? &rows[1].stageAmount
+                                                : &rows[1].transitionMs;
+      *field = F(c.bits);
+      const std::vector<std::uint8_t> b = BankWithRows(rows);
+      char what[96];
+      std::snprintf(what, sizeof(what), "column %u bits 0x%08x DAZ %s", c.column, c.bits, daz != 0 ? "on" : "off");
+      if (c.ok) {
+        ck::CheckError err;
+        SND_CHECK_MSG(Check(b, &err) == SND_OK, "%s rejected: %s", what, err.message);
+        const Parsed p = ParseAndRead(b);
+        SND_CHECK_MSG(p.result == SND_OK && p.rows == 2u, "%s: parse %d", what, static_cast<int>(p.result));
+        if (p.rows == 2u) {
+          const Row& x = p.read[1];
+          const float got = c.column == kLatencyOffset ? x.latencyOffsetMs : c.column == kStageAmount ? x.stageAmount
+                                                                                                        : x.transitionMs;
+          SND_CHECK_MSG(Bits(got) == c.bits, "%s read back as 0x%08x", what, Bits(got));  // the cell is not rewritten
+        }
+      } else {
+        ExpectNamed(b, c.column, 1, what);
+      }
+    }
+#if defined(INDEP_HAVE_MXCSR)
+    _mm_setcsr(saved);
+#endif
+  }
 }

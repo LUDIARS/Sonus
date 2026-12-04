@@ -363,3 +363,53 @@ SND_TEST(OsGlueApple, RouteRefreshResult) {
   SND_CHECK(coreaudio::RouteRefreshChanged(false, 100u, 100u, 0.01, 0.02));
   SND_CHECK(coreaudio::RouteRefreshChanged(false, 100u, 100u, 0.02, 0.01));
 }
+
+// ---- fixes after the independent test (reports/WP-03.md, R-1 and R-2) ----
+
+// R-1: reason 7 (no suitable route) gives LOST without a channel switch and without a publish, in
+// both branches (also when the channel count changed); nothing is published while the media
+// services are lost; otherwise the behaviour of 979a121 (switch when the count differs, else
+// refresh and decide by RouteChangeEvent) with a publish.
+SND_TEST(OsGlueApple, IosRouteChangePlan) {
+  using coreaudio::IosRouteAction;
+  using coreaudio::PlanIosRouteChange;
+  for (bool mediaLost : {false, true}) {
+    for (bool channelsDiffer : {false, true}) {
+      const auto p = PlanIosRouteChange(7u, mediaLost, channelsDiffer);
+      SND_CHECK(p.action == IosRouteAction::LostOnly);
+      SND_CHECK(!p.publishInfo);
+    }
+  }
+  for (std::uint32_t r : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u}) {
+    auto p = PlanIosRouteChange(r, false, true);
+    SND_CHECK(p.action == IosRouteAction::SwitchChannels);
+    SND_CHECK(p.publishInfo);
+    p = PlanIosRouteChange(r, false, false);
+    SND_CHECK(p.action == IosRouteAction::Refresh);
+    SND_CHECK(p.publishInfo);
+    p = PlanIosRouteChange(r, true, true);
+    SND_CHECK(p.action == IosRouteAction::SwitchChannels);
+    SND_CHECK(!p.publishInfo);
+    p = PlanIosRouteChange(r, true, false);
+    SND_CHECK(p.action == IosRouteAction::Refresh);
+    SND_CHECK(!p.publishInfo);
+  }
+}
+
+// R-2: Stats().infoRefreshMaxNs counts only re-reads on a running stream (the DeviceStats comment
+// and FINAL.md S2).
+SND_TEST(OsGlueWasapi, RefreshMaxCountsOnlyRunningStream) {
+  using wasapi::NextInfoRefreshMaxNs;
+  SND_CHECK_EQ(NextInfoRefreshMaxNs(0u, 5000000u, false), 0u);         // stopped: unchanged
+  SND_CHECK_EQ(NextInfoRefreshMaxNs(1000u, 5000000u, false), 1000u);
+  SND_CHECK_EQ(NextInfoRefreshMaxNs(0u, 5000000u, true), 5000000u);    // running: a new maximum
+  SND_CHECK_EQ(NextInfoRefreshMaxNs(7000u, 5000u, true), 7000u);       // running: smaller, kept
+  SND_CHECK_EQ(NextInfoRefreshMaxNs(7000u, 7000u, true), 7000u);
+  // A sequence: a slow read while stopped, then faster reads while running.
+  std::uint64_t m = 0;
+  m = NextInfoRefreshMaxNs(m, 90000000u, false);
+  m = NextInfoRefreshMaxNs(m, 200000u, true);
+  m = NextInfoRefreshMaxNs(m, 300000u, true);
+  m = NextInfoRefreshMaxNs(m, 250000u, true);
+  SND_CHECK_EQ(m, 300000u);
+}

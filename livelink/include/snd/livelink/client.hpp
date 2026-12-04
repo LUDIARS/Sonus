@@ -246,9 +246,13 @@ class Client {
   std::uint32_t CopyStreams(StreamInfo* out, std::uint32_t capacity, std::uint64_t* receivedNs = nullptr) const noexcept;
   std::uint32_t CopyBlockDetails(BlockDetailSample* out, std::uint32_t capacity) const noexcept;
   // 1.2: the latest OutputState (*replySeq: the QueryOutput seq it answered); false before the first.
+  // "Latest" is by the order in which this client issued the query seqs, not by arrival: a state
+  // that answers an older query than the stored one (it came later through the game's bulk queue) is
+  // not kept, so the stored state never goes back; a seq this client never issued counts as the
+  // oldest. Sequences().outputStates counts every OutputState received.
   bool LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq = nullptr,
                          std::uint64_t* receivedNs = nullptr) const noexcept;
-  // Waits until the latest OutputState answers QueryOutput `seq` (false on timeout).
+  // Waits until the latest OutputState answers QueryOutput `seq` or a later query (false on timeout).
   bool WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept;
   ClientSequences Sequences() const noexcept;
   std::uint32_t CopyTimingsSince(std::uint64_t after, TimingSample* out, std::uint32_t capacity,

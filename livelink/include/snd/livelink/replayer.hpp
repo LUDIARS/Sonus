@@ -42,13 +42,18 @@
 // (output_profile_mode, max_binaural_voices, binaural_quality, output_profile_transition_ms) and on
 // inputs set before the recording; a 1.2 recording carries them in its RecordOutput (Info().output).
 // The replaying System must be created with the recorded four values (ApplyRecordedOutputConfig);
-// otherwise Info().conditions has kReplayOutputConfig and ReproducesRecordedRun() is false. When the
-// recorded inputs are not what a fresh System has (a mid-run recording after a device report, a mode
-// or manual choice, a latency offset, or a device override at the start), the lead block applies
-// them as three ApplySnapshot commands (variant 3 with kOutputModeFlagSnap, variant 2, variant 4)
-// ahead of the start overrides, and leadBlocks becomes at least 1 + ceil(shortFadeFrames /
-// block_size) so the snapped switch has ended before the first recorded block. What sounded before
-// a mid-run recording is not restored (C-04): only the profile inputs are.
+// otherwise Info().conditions has kReplayOutputConfig and ReproducesRecordedRun() is false (the four
+// values are compared by their bits, -0 and +0 differ; ApplyRecordedOutputConfig copies the bits).
+// When the recorded inputs are not what a fresh System has (a mid-run recording after a device
+// report, a mode or manual choice, a latency offset whose bits are not +0, -0 included), or the start
+// state may switch the profile by itself (a device override, or a live OPRF cell, at the start), the
+// lead block applies them as three ApplySnapshot commands (variant 3 with kOutputModeFlagSnap,
+// variant 2, variant 4) ahead of the start overrides, and leadBlocks becomes at least
+// 1 + ceil(shortFadeFrames / block_size) so the snapped switch (the start cells' re-selection too:
+// they are written in the same lead block) has ended before the first recorded block. What sounded
+// before a mid-run recording is not restored (C-04): only the profile inputs are. A recording started
+// while a profile switch runs counts that switch in lostState (the record holds the inputs only; the
+// replay finishes the switch in its lead blocks): ReproducesRecordedRun() is false for it.
 //
 // LOD and stalls (2.5 conditions): the replay does not reproduce recorded LOD changes or
 // stalls (core has no way to force them, request C-05); it reports them
@@ -60,7 +65,8 @@
 //   ReproducesRecordedRun()  in addition, a replay is expected to render what the recorded
 //                            run rendered: the recording starts from creation, or mid-run with
 //                            its whole starting state in it (lostState 0: the override cells,
-//                            the live overrides, and no playback alive in core at the start).
+//                            the live overrides, no playback alive in core and no output-profile
+//                            switch running at the start).
 //                            False for a 1.0 recording (no Begin). Core state that is not
 //                            detectable at the start (parameter values, emitters, transports,
 //                            listeners set before it; C-04) is assumed at its defaults.

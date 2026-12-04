@@ -8,13 +8,17 @@
 // §9.4), the selection rules (headphones -> binaural, capacity 0 -> BINAURAL_FALLBACK), and the lead
 // block formula with the config defaults: shortFadeFrames = round(5 ms x 48 kHz) = 240, block 256 ->
 // 1 + ceil(240 / 256) = 2.
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <map>
 #include <random>
+#include <thread>
 
 #include "livelink_v12_common.hpp"
+#include "snd/platform/cpu.hpp"
 
 using namespace v12;
 
@@ -107,7 +111,9 @@ struct Replayed {
 
 // Replay with the host's config `cfg` (as the tool's ReplayConfigFor builds it); applyHelper: the
 // recorded config through ApplyRecordedOutputConfig first.
-void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp, bool applyStart = true) {
+// rows: the replay host loads the bank with the OPRF rows (a recording made with them).
+void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp, bool applyStart = true,
+            bool rows = false) {
   {  // the four values the helper writes come from the recording (an Info() before Create needs a parse)
     ll::RecordReader rr(rec.bytes.data(), rec.bytes.size());
     ll::RecordItem it;
@@ -133,7 +139,7 @@ void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp,
   {
     Fixture f(Hooks::Replay, cfg, r);
     SND_REQUIRE_EQ(f.created, SND_OK);
-    f.Load(ProfileBank(false));
+    f.Load(ProfileBank(rows));
     const std::uint64_t lead = r->Info().leadBlocks;
     SND_REQUIRE(f.sys->LastBlock().block + 1u + lead <= r->Info().firstBlock);
     while (f.sys->LastBlock().block + 1u + lead < r->Info().firstBlock) f.Step();
@@ -382,7 +388,14 @@ void RecordMidRun(bool withInputs, bool pretend, MidRun* m) {
   }
   if (pretend) SND_CHECK_EQ(ack(c->OverrideOutput(Pretend(SND_DEVICE_KIND_HEADPHONES))), SND_OK);
   for (int i = 0; i < 4; ++i) StepT(f, t);
-  SND_REQUIRE(UntilT(f, t, [&] { return (StateOf(*f.sys).flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u; }));
+  // The OverrideOutput Ack is sent before the server publishes the command's arena (the Ack is the
+  // check result, §5): wait until core shows the override, so that it is in the start state, and
+  // then for the end of the switch it starts.
+  SND_REQUIRE(UntilT(f, t, [&] {
+    const std::uint32_t fl = StateOf(*f.sys).flags;
+    return (!pretend || (fl & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u) &&
+           (fl & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }));
   SND_REQUIRE_EQ(f.sys->Stop(tone, 0.0f, nullptr), SND_OK);
   SND_REQUIRE(UntilT(f, t, [&] {
     snd_stats st{};
@@ -764,4 +777,422 @@ SND_TEST(LivelinkV12Fuzz, RandomRecordOutputPayloads) {
     SND_CHECK((r == SND_OK) == ok);
   }
   SND_CHECK(accepted > 0u);
+}
+
+// --- review findings (WP-10 fixes): start state that switches by itself, transitions, offsets ---------
+
+namespace {
+
+// A mid-run recording made after `before` ran (inputs, live edits through the client), with or without
+// sound before it, with or without waiting for the end of a profile switch before StartRecording.
+struct MidRunPlan {
+  bool rows = false;         // the bank has the OPRF rows (the replay must load the same bank)
+  bool tone = false;         // "Tone" plays before the recording (stopped before it starts)
+  bool waitSettled = true;   // StartRecording only once no profile switch runs
+  int blocks = 48;           // rendered blocks after the scene; a closing command keeps them all recorded
+  std::function<void(Fixture&, ll::Client&, const std::function<std::int32_t(std::uint32_t)>&)> before;
+};
+void RecordMidRunWith(const MidRunPlan& plan, MidRun* m) {
+  Fixture f(Hooks::Live, BaseConfig());
+  SND_REQUIRE_EQ(f.created, SND_OK);
+  Track& t = m->rec.track;
+  m->rec.blockSamples = f.sys->BlockFrames() * f.sys->OutputChannels();
+  LoadT(f, t, ProfileBank(plan.rows));
+  SND_REQUIRE_EQ(f.StartServer(), SND_OK);
+  ll::Client* c = nullptr;
+  SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+  c->Start();
+  SND_REQUIRE(UntilT(f, t, [&] { return c->State() == ll::ClientState::Ready; }));
+  const std::function<std::int32_t(std::uint32_t)> ack = [&](std::uint32_t seq) -> std::int32_t {
+    std::int32_t r = 1;
+    if (seq == 0u || !UntilT(f, t, [&] { return c->TakeAck(seq, &r); })) return 3;
+    return r;
+  };
+  snd_playback_handle tone{};
+  if (plan.tone) tone = f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
+  for (int i = 0; i < 8; ++i) StepT(f, t);
+  if (plan.before) plan.before(f, *c, ack);
+  if (plan.tone) SND_REQUIRE_EQ(f.sys->Stop(tone, 0.0f, nullptr), SND_OK);
+  if (plan.waitSettled) {
+    SND_REQUIRE(UntilT(f, t, [&] { return (StateOf(*f.sys).flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u; }));
+  }
+  SND_REQUIRE(UntilT(f, t, [&] {
+    snd_stats st{};
+    f.sys->GetStats(&st);
+    return st.playbacks == 0u;
+  }));
+  {  // StartRecording without rendering while its Ack comes (the server requests the recording before it
+     // answers): the recording starts in the next rendered block, whatever the server thread's pace.
+    const std::uint32_t seq = c->StartRecording(true);
+    std::int32_t r = 1;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (seq != 0u && !c->TakeAck(seq, &r) && std::chrono::steady_clock::now() < end) {
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    SND_REQUIRE_EQ(r, SND_OK);
+  }
+  StepT(f, t);
+  SND_REQUIRE(f.rt->Recording());
+  Scene(f);
+  for (int i = 0; i < plan.blocks; ++i) StepT(f, t);
+  {  // a closing command: the recorded span (first to last arena) covers every block rendered above
+    const snd_listener_desc l{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 0, 0}, 1.0f, 1u};
+    SND_REQUIRE_EQ(f.sys->SetListener(0, &l), SND_OK);
+    StepT(f, t);
+  }
+  SND_REQUIRE_EQ(ack(c->StopRecording(true)), SND_OK);
+  SND_REQUIRE(UntilT(f, t, [&] { return !f.rt->Recording(); }));
+  std::uint64_t last = 0;
+  UntilT(f, t, [&] {
+    const std::uint64_t n = c->RecordingBytes();
+    const bool stable = n == last && n != 0u && f.server->Stats().recordBytes == n;
+    last = n;
+    return stable;
+  });
+  m->rec.bytes.resize(c->RecordingBytes());
+  c->CopyRecording(m->rec.bytes.data(), m->rec.bytes.size());
+  SND_CHECK_EQ(f.server->Stats().recordsDropped, 0u);
+  m->rec.out = f.all;
+  ll::Client::Destroy(c);
+}
+
+ll::SetValue OprfValue(snd::Id row, std::uint32_t column, std::uint32_t valueType, std::uint32_t bits) {
+  ll::SetValue v = Cell(row, bf::chunk::OPRF, column);
+  v.valueType = valueType;
+  v.value = bits;
+  return v;
+}
+
+ll::RecordBegin BeginOf(const std::vector<std::uint8_t>& bytes) {
+  ll::RecordReader rr(bytes.data(), bytes.size());
+  ll::RecordItem it;
+  while (rr.Next(&it)) {
+    if (ll::IsKind(it, ll::kRecordBegin)) return it.begin;
+  }
+  return ll::RecordBegin{};
+}
+ll::RecordOutput OutputOf(const std::vector<std::uint8_t>& bytes) {
+  ll::RecordReader rr(bytes.data(), bytes.size());
+  ll::RecordItem it;
+  while (rr.Next(&it)) {
+    if (ll::IsKind(it, ll::kRecordOutput)) return it.output;
+  }
+  return ll::RecordOutput{};
+}
+std::uint64_t Bits64(double d) {
+  std::uint64_t b = 0;
+  std::memcpy(&b, &d, sizeof(b));
+  return b;
+}
+
+}  // namespace
+
+// Finding live-1 / replay-1: a mid-run recording whose profile inputs are what a fresh System has (no
+// device reported, AUTO, no choice, offset +0, no device override) and whose start state holds a live
+// OPRF edit that changed the applied profile. The start Cell re-selects when it is written in the lead
+// block: the replay applies the start state with Snap and SnapLeadBlocks (§9.5), so that switch has
+// ended before the first recorded block, as it had in the recorded run. The edit makes the HpRow
+// match every device kind (kindMask all bits, so also UNKNOWN): the selection for the unknown device
+// goes from the built-in neutral profile to HpRow (stage COMPACT_SPEAKER 0.5). Two row transitions:
+// the row's 20 ms and 1000 ms (both longer than the snapped lead: 2 blocks of 256 at 48 kHz).
+SND_TEST(LivelinkV12Record, OprfStartCellWithDefaultInputsIsSnapped) {
+  for (const float transitionMs : {20.0f, 1000.0f}) {
+    MidRun m;
+    MidRunPlan plan;
+    plan.rows = true;
+    plan.blocks = 200;  // longer than the 1000 ms transition (188 blocks)
+    plan.before = [&](Fixture& f, ll::Client& c, const std::function<std::int32_t(std::uint32_t)>& ack) {
+      SND_CHECK_EQ(ack(c.SetValue(OprfValue(kHpRow, co::OPRF_kindMask, static_cast<std::uint32_t>(ll::ValueType::U32),
+                                            0xFFFFFFFFu))),
+                   SND_OK);
+      if (transitionMs != 20.0f) {
+        SND_CHECK_EQ(ack(c.SetValue(OprfValue(kHpRow, co::OPRF_transitionMs, static_cast<std::uint32_t>(ll::ValueType::F32),
+                                              Bits(transitionMs)))),
+                     SND_OK);
+      }
+      SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+        const snd_output_profile_state s = StateOf(*f.sys);
+        return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+      }));
+    };
+    RecordMidRunWith(plan, &m);
+    const ll::RecordOutput o = OutputOf(m.rec.bytes);
+    SND_CHECK_EQ(o.modeWord, cmd::OutputModeReserved(o.configMode, 0, 0));  // default inputs
+    SND_CHECK_EQ(o.manualProfile, 0u);
+    SND_CHECK_EQ(o.device, 0u);
+    SND_CHECK_EQ(Bits64(o.playerOffsetSeconds), 0u);
+    SND_CHECK_EQ(BeginOf(m.rec.bytes).lostState, 0u);
+    std::uint32_t oprfCells = 0;
+    {
+      ll::RecordReader rr(m.rec.bytes.data(), m.rec.bytes.size());
+      ll::RecordItem it;
+      while (rr.Next(&it)) oprfCells += ll::IsKind(it, ll::kRecordCell) && it.cell.fourcc == bf::chunk::OPRF ? 1u : 0u;
+    }
+    SND_CHECK_EQ(oprfCells, transitionMs != 20.0f ? 2u : 1u);
+    Replayed rp;
+    Replay(m.rec, BaseConfig(), true, &rp, true, true);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    SND_CHECK_MSG(rp.info.leadBlocks == ExpectedSnapLead(BaseConfig()), "%g ms: leadBlocks %u", static_cast<double>(transitionMs),
+                  rp.info.leadBlocks);
+    SND_CHECK_EQ(rp.info.conditions, static_cast<std::uint32_t>(ll::kReplayMidRun));
+    SND_CHECK(rp.reproduces);
+    SND_REQUIRE(rp.states.size() > 200u);  // every rendered block of the recording is compared
+    std::size_t transitioning = 0;
+    for (const snd_output_profile_state& s : rp.states) {
+      SND_CHECK_EQ(s.profile, kHpRow);
+      transitioning += (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u ? 1u : 0u;
+    }
+    SND_CHECK_MSG(transitioning == 0u, "%g ms: %zu recorded blocks replayed TRANSITIONING", static_cast<double>(transitionMs),
+                  transitioning);
+    // The fields §9.5 names (change_count, transition_seconds) aside, every block is bit for bit.
+    SND_CHECK_MSG(StateDifferences(m.rec, rp, true, true) == 0u, "%g ms: %zu blocks of state differ",
+                  static_cast<double>(transitionMs), StateDifferences(m.rec, rp, true, true));
+    SND_CHECK_MSG(AudioDifferences(m.rec, rp) == 0u, "%g ms: %zu samples differ", static_cast<double>(transitionMs),
+                  AudioDifferences(m.rec, rp));
+  }
+}
+
+// Finding live-2 / replay-2: a recording started while a profile switch runs does not carry that
+// switch (the record holds the inputs only), so it counts as lost state: Begin.lostState >= 1,
+// kReplayStateLost, ReproducesRecordedRun() false; two replays still agree (BitExactExpected()). The
+// same recording started after the switch ended: nothing lost.
+SND_TEST(LivelinkV12Record, RecordingStartedInsideATransitionCountsAsLostState) {
+  for (const bool inside : {true, false}) {
+    MidRun m;
+    MidRunPlan plan;
+    plan.waitSettled = !inside;
+    plan.before = [&](Fixture& f, ll::Client&, const std::function<std::int32_t(std::uint32_t)>&) {
+      // headphones: the built-in binaural profile, over the config's 250 ms (47 blocks)
+      SND_REQUIRE_EQ(f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG,
+                                                SND_SPEAKER_LAYOUT_STEREO, 2)),
+                     SND_OK);
+      SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+        return (StateOf(*f.sys).flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+      }));
+    };
+    RecordMidRunWith(plan, &m);
+    Replayed rp;
+    Replay(m.rec, BaseConfig(), true, &rp);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    SND_REQUIRE(rp.states.size() >= 49u);  // the scene's 48 blocks and the closing one
+    SND_REQUIRE(rp.info.firstBlock != 0u);
+    // What the recorded run showed in the block the recording started after (its start state).
+    const auto at = m.rec.track.states.find(rp.info.firstBlock - 1u);
+    SND_REQUIRE(at != m.rec.track.states.end());
+    const bool wasTransitioning = (at->second.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+    SND_CHECK_EQ(wasTransitioning, inside);
+    const ll::RecordBegin b = BeginOf(m.rec.bytes);
+    if (inside) {
+      SND_CHECK_EQ(b.lostState, 1u);  // nothing else was lost: no sound, no cell, no override
+      SND_CHECK_EQ(rp.info.lostState, 1u);
+      SND_CHECK(rp.info.conditions & ll::kReplayStateLost);
+      SND_CHECK(!rp.reproduces);
+      SND_CHECK(rp.bitExact);
+      SND_CHECK(AudioDifferences(m.rec, rp) > 0u);  // what the condition reports
+    } else {
+      SND_CHECK_EQ(b.lostState, 0u);
+      SND_CHECK_EQ(rp.info.conditions & ll::kReplayStateLost, 0u);
+      SND_CHECK(rp.reproduces);
+      SND_CHECK_EQ(AudioDifferences(m.rec, rp), 0u);
+      SND_CHECK_EQ(StateDifferences(m.rec, rp, true, true), 0u);
+    }
+  }
+}
+
+// Findings replay-4 and replay-3 (M9, M13): a mid-run recording whose only non-default input is the
+// player offset, with the DEVICE latency policy (no device reported: the built-in neutral profile),
+// where the reported latency_offset_seconds is the player offset itself. -0 is not what a fresh System
+// holds (+0): the start state is applied (bits, not a value comparison), and the replay's state is the
+// recorded one bit for bit in every recorded block, -0 included. A negative offset keeps its sign.
+// The offset alone re-selects without a switch (no event, change_count kept): every field equal.
+SND_TEST(LivelinkV12Record, OffsetOnlyStartStateIsReplayedBitForBit) {
+  const double offsets[] = {-0.0, -0.25, -1.0, 0.25, std::numeric_limits<double>::denorm_min()};
+  for (const double x : offsets) {
+    MidRun m;
+    MidRunPlan plan;
+    plan.before = [&](Fixture& f, ll::Client&, const std::function<std::int32_t(std::uint32_t)>&) {
+      SND_REQUIRE_EQ(f.sys->SetOutputLatencyOffset(x), SND_OK);
+      SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+        return Bits64(StateOf(*f.sys).latency_offset_seconds) == Bits64(x);
+      }));
+    };
+    RecordMidRunWith(plan, &m);
+    const ll::RecordOutput o = OutputOf(m.rec.bytes);
+    SND_CHECK_EQ(Bits64(o.playerOffsetSeconds), Bits64(x));
+    SND_CHECK_EQ(o.device, 0u);
+    SND_CHECK_EQ(o.modeWord, cmd::OutputModeReserved(o.configMode, 0, 0));
+    Replayed rp;
+    Replay(m.rec, BaseConfig(), true, &rp);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    SND_CHECK_MSG(rp.info.leadBlocks == ExpectedSnapLead(BaseConfig()), "offset %a: leadBlocks %u", x, rp.info.leadBlocks);
+    SND_CHECK(rp.reproduces);
+    SND_REQUIRE(rp.states.size() >= 49u);  // the scene's 48 blocks and the closing one
+    SND_CHECK_EQ(rp.states[0].latency_policy, SND_LATENCY_POLICY_DEVICE);
+    SND_CHECK_MSG(Bits64(rp.states[0].latency_offset_seconds) == Bits64(x), "offset %a: replayed %a", x,
+                  rp.states[0].latency_offset_seconds);
+    SND_CHECK_MSG(StateDifferences(m.rec, rp) == 0u, "offset %a: %zu blocks of state differ", x, StateDifferences(m.rec, rp));
+    SND_CHECK_EQ(AudioDifferences(m.rec, rp), 0u);
+    // The decision does not depend on the thread's DAZ: a replayer created with FTZ/DAZ on sees the
+    // subnormal offset as non-default too (a value comparison would read it as 0 there).
+    for (const bool daz : {false, true}) {
+      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+      const snd_config cfg = BaseConfig();
+      ll::ReplayDesc rd;
+      rd.config = &cfg;
+      rd.allocator = &snd::base::DefaultAllocator();
+      rd.record = m.rec.bytes.data();
+      rd.bytes = m.rec.bytes.size();
+      ll::Replayer* r = nullptr;
+      const int res = ll::Replayer::Create(rd, &r);
+      const std::uint32_t lead = r != nullptr ? r->Info().leadBlocks : 0u;
+      ll::Replayer::Destroy(r);
+      snd::platform::RestoreFpControl(saved);
+      SND_CHECK_EQ(res, SND_OK);
+      SND_CHECK_MSG(lead == ExpectedSnapLead(cfg), "offset %a, DAZ %d: leadBlocks %u", x, daz ? 1 : 0, lead);
+    }
+  }
+}
+
+// Finding replay-3 (M8, M8c): the replay's config differs from the recorded one in one of the four
+// values only: kReplayOutputConfig, ReproducesRecordedRun() false.
+SND_TEST(LivelinkV12Record, EachOfTheFourConfigValuesIsCompared) {
+  Recorded rec;
+  RecordFromCreation(BaseConfig(), Dev(SND_DEVICE_KIND_HEADPHONES, 2, 2, 2), &rec);
+  const ll::RecordOutput o = OutputOf(rec.bytes);
+  struct Change {
+    const char* what;
+    void (*set)(snd_config&);
+  };
+  const Change changes[] = {
+      {"none", [](snd_config&) {}},
+      {"max_binaural_voices", [](snd_config& c) { c.max_binaural_voices = c.max_binaural_voices != 0u ? 0u : 16u; }},
+      {"output_profile_mode", [](snd_config& c) {
+         c.output_profile_mode = c.output_profile_mode != SND_OUTPUT_PROFILE_OFF ? SND_OUTPUT_PROFILE_OFF : SND_OUTPUT_PROFILE_AUTO;
+       }},
+      {"binaural_quality", [](snd_config& c) {
+         c.binaural_quality = c.binaural_quality != SND_BINAURAL_QUALITY_BASIC ? SND_BINAURAL_QUALITY_BASIC : SND_BINAURAL_QUALITY_PINNA;
+       }},
+      {"output_profile_transition_ms", [](snd_config& c) { c.output_profile_transition_ms += 1.0f; }},
+  };
+  for (const Change& k : changes) {
+    snd_config cfg = BaseConfig();
+    ll::ApplyRecordedOutputConfig(&o, &cfg);
+    k.set(cfg);
+    Replayed rp;
+    Replay(rec, cfg, false, &rp);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    const bool same = std::strcmp(k.what, "none") == 0;
+    SND_CHECK_MSG(((rp.info.conditions & ll::kReplayOutputConfig) == 0u) == same, "%s: conditions 0x%x", k.what,
+                  rp.info.conditions);
+    if (!same) SND_CHECK_MSG(!rp.reproduces, "%s", k.what);
+  }
+}
+
+// Findings protocol-4 / replay-5 / live-7 (and M16): Output after the first start Cell, or after a start
+// Override in a recording without Cells, is refused by the replay (SND_ERR_CORRUPT); the reader, which
+// checks no record's position, accepts both.
+SND_TEST(LivelinkV12Record, OutputAfterAStartCellOrOverrideIsCorrupt) {
+  auto moveOutputAfter = [](const std::vector<std::uint8_t>& bytes, std::uint32_t kind) -> std::vector<std::uint8_t> {
+    const std::vector<Item> items = Items(bytes);
+    const Item* out = Find(items, ll::kRecordOutput);
+    const Item* after = Find(items, kind);
+    SND_CHECK(out != nullptr && after != nullptr && out->at < after->at);
+    if (out == nullptr || after == nullptr || out->at >= after->at) return {};
+    std::vector<std::uint8_t> v;
+    v.insert(v.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(out->at));
+    v.insert(v.end(), bytes.begin() + static_cast<std::ptrdiff_t>(out->at + out->size),
+             bytes.begin() + static_cast<std::ptrdiff_t>(after->at + after->size));
+    v.insert(v.end(), bytes.begin() + static_cast<std::ptrdiff_t>(out->at),
+             bytes.begin() + static_cast<std::ptrdiff_t>(out->at + out->size));
+    v.insert(v.end(), bytes.begin() + static_cast<std::ptrdiff_t>(after->at + after->size), bytes.end());
+    return v;
+  };
+  {  // start Cells, no Override
+    MidRun m;
+    MidRunPlan plan;
+    plan.rows = true;
+    plan.before = [&](Fixture&, ll::Client& c, const std::function<std::int32_t(std::uint32_t)>& ack) {
+      SND_CHECK_EQ(ack(c.SetValue(OprfValue(kHpRow, co::OPRF_priority, static_cast<std::uint32_t>(ll::ValueType::U32), 3u))),
+                   SND_OK);
+    };
+    RecordMidRunWith(plan, &m);
+    const std::vector<Item> items = Items(m.rec.bytes);
+    SND_REQUIRE(Find(items, ll::kRecordCell) != nullptr);
+    SND_REQUIRE(Find(items, ll::kRecordOverride) == nullptr);
+    SND_CHECK_EQ(ReplayCreate(m.rec.bytes), SND_OK);
+    const std::vector<std::uint8_t> v = moveOutputAfter(m.rec.bytes, ll::kRecordCell);
+    SND_CHECK(ReaderError(v) == ll::RecordError::None);
+    SND_CHECK_EQ(ReplayCreate(v), SND_ERR_CORRUPT);
+  }
+  {  // a start Override, no Cell
+    MidRun m;
+    RecordMidRun(false, true, &m);
+    const std::vector<Item> items = Items(m.rec.bytes);
+    SND_REQUIRE(Find(items, ll::kRecordOverride) != nullptr);
+    SND_REQUIRE(Find(items, ll::kRecordCell) == nullptr);
+    SND_CHECK_EQ(ReplayCreate(m.rec.bytes), SND_OK);
+    const std::vector<std::uint8_t> v = moveOutputAfter(m.rec.bytes, ll::kRecordOverride);
+    SND_CHECK(ReaderError(v) == ll::RecordError::None);
+    SND_CHECK_EQ(ReplayCreate(v), SND_ERR_CORRUPT);
+  }
+}
+
+// Finding protocol-3: the record check of transitionMs gives the same verdict with and without
+// FTZ/DAZ: a negative subnormal is below 0 (refused), -0 and +0 are 0 (accepted), and the bounds.
+SND_TEST(LivelinkV12Record, OutputCheckDoesNotDependOnDaz) {
+  Recorded rec;
+  RecordFromCreation(BaseConfig(), Dev(SND_DEVICE_KIND_HEADPHONES, 2, 2, 2), &rec);
+  const std::vector<Item> items = Items(rec.bytes);
+  const Item* out = Find(items, ll::kRecordOutput);
+  SND_REQUIRE(out != nullptr);
+  const ll::RecordOutput valid = OutputOf(rec.bytes);
+  struct Case {
+    std::uint32_t bits;
+    bool ok;
+  };
+  const Case cases[] = {{0x80000001u, false}, {0x807FFFFFu, false}, {0x80800000u, false}, {0x80000000u, true},
+                        {0x00000000u, true},  {0x00000001u, true},  {0x461C4000u, true},  {0x461C4001u, false}};
+  for (const Case& k : cases) {
+    ll::RecordOutput o = valid;
+    std::memcpy(&o.transitionMs, &k.bits, 4);
+    const std::vector<std::uint8_t> v = WithOutput(rec.bytes, *out, o);
+    for (const bool daz : {false, true}) {
+      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+      const bool check = ll::CheckRecordOutput(o);
+      const ll::RecordError e = ReaderError(v);
+      const int replay = ReplayCreate(v);
+      snd::platform::RestoreFpControl(saved);
+      SND_CHECK_MSG(check == k.ok, "bits %08x, DAZ %d: CheckRecordOutput %d", k.bits, daz ? 1 : 0, check ? 1 : 0);
+      SND_CHECK_MSG((e == ll::RecordError::None) == k.ok, "bits %08x, DAZ %d: reader", k.bits, daz ? 1 : 0);
+      SND_CHECK_MSG((replay == SND_OK) == k.ok, "bits %08x, DAZ %d: replay %d", k.bits, daz ? 1 : 0, replay);
+    }
+  }
+}
+
+// Finding protocol-3 (core, WP-07's create check): the create-time output_profile_transition_ms is
+// checked on its bits as well: a System created on a thread with FTZ/DAZ on refuses a negative
+// subnormal as every other thread does; -0, +0 and the bounds as without DAZ.
+SND_TEST(LivelinkV12Record, CreateCheckOfTheTransitionDoesNotDependOnDaz) {
+  struct Case {
+    std::uint32_t bits;
+    bool ok;
+  };
+  const Case cases[] = {{0x80000001u, false}, {0x807FFFFFu, false}, {0xBF800000u, false}, {0x80000000u, true},
+                        {0x00000000u, true},  {0x00000001u, true},  {0x461C4000u, true},  {0x461C4001u, false}};
+  for (const Case& k : cases) {
+    for (const bool daz : {false, true}) {
+      snd_config cfg = BaseConfig();
+      std::memcpy(&cfg.output_profile_transition_ms, &k.bits, 4);
+      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+      if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
+      snd_result created = SND_OK;
+      {
+        Fixture f(Hooks::None, cfg);
+        created = f.created;
+      }
+      snd::platform::RestoreFpControl(saved);
+      SND_CHECK_MSG((created == SND_OK) == k.ok, "bits %08x, DAZ %d: create %d", k.bits, daz ? 1 : 0, created);
+      if (!k.ok) SND_CHECK_MSG(created == SND_ERR_INVALID_ARGUMENT, "bits %08x: %d", k.bits, created);
+    }
+  }
 }

@@ -44,7 +44,13 @@ inline std::vector<float> NoiseSamples() {
   return v;
 }
 
-inline std::vector<std::uint8_t> ProfileBank(bool rows) {
+// hpSpatial / hpLatency / hpStage: the HpRow's enum values (an unknown value, above the last one the
+// live rule accepts, is accepted by the bank checker and read as INHERIT); knobScope: PARM "Knob"
+// scopeMask when not 0. The defaults give the bank described above.
+inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial = SND_SPATIAL_MODE_PAN,
+                                             std::uint32_t hpLatency = SND_LATENCY_POLICY_INHERIT,
+                                             std::uint32_t hpStage = SND_OUTPUT_STAGE_COMPACT_SPEAKER,
+                                             std::uint32_t knobScope = 0u) {
   bt::BankWriter w;
   bt::TableBuilder ev(bf::chunk::EVNT), tr(bf::chunk::TRAK), cl(bf::chunk::CLIP), bu(bf::chunk::BUSS),
       as(bf::chunk::ASST), pa(bf::chunk::PARM), op(bf::chunk::OPRF);
@@ -98,15 +104,17 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows) {
   r = pa.AddRow();
   pa.U32(co::PARM_id, r, HashId("Knob"));
   pa.F32(co::PARM_maxValue, r, 1.0f);
-  auto row = [&](snd::Id id, std::uint32_t kindMask, std::uint32_t stage, float amount, float transitionMs) {
+  if (knobScope != 0u) pa.U32(co::PARM_scopeMask, r, knobScope);
+  auto row = [&](snd::Id id, std::uint32_t kindMask, std::uint32_t spatial, std::uint32_t latency, std::uint32_t stage,
+                 float amount, float transitionMs) {
     const std::uint32_t o = op.AddRow();
     op.U32(co::OPRF_id, o, id);
     op.U32(co::OPRF_kindMask, o, kindMask);
     op.U32(co::OPRF_transportMask, o, 0u);
     op.U32(co::OPRF_layoutMask, o, 0u);
     op.U32(co::OPRF_snapshot, o, 0u);
-    op.U32(co::OPRF_spatialMode, o, SND_SPATIAL_MODE_PAN);
-    op.U32(co::OPRF_latencyPolicy, o, SND_LATENCY_POLICY_INHERIT);
+    op.U32(co::OPRF_spatialMode, o, spatial);
+    op.U32(co::OPRF_latencyPolicy, o, latency);
     op.F32(co::OPRF_latencyOffsetMs, o, 0.0f);
     op.U32(co::OPRF_stagePreset, o, stage);
     op.F32(co::OPRF_stageAmount, o, amount);
@@ -115,8 +123,9 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows) {
     op.U32(co::OPRF_flags, o, 0u);
   };
   if (rows) {
-    row(kHpRow, Bit(SND_DEVICE_KIND_HEADPHONES), SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0.5f, 20.0f);
-    row(kTvRow, Bit(SND_DEVICE_KIND_HDMI), SND_OUTPUT_STAGE_TELEVISION, 1.0f, -1.0f);
+    row(kHpRow, Bit(SND_DEVICE_KIND_HEADPHONES), hpSpatial, hpLatency, hpStage, 0.5f, 20.0f);
+    row(kTvRow, Bit(SND_DEVICE_KIND_HDMI), SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_TELEVISION,
+        1.0f, -1.0f);
   }
   w.AddTable(ev);
   w.AddTable(tr);
@@ -163,8 +172,11 @@ inline bool SameState(const snd_output_profile_state& a, const snd_output_profil
 struct Game {
   Fixture f;
   ll::Client* client = nullptr;
-  explicit Game(const snd_config& cfg = Config(), bool rows = true, ll::ServerDesc sd = {}) : f(Hooks::Live, cfg) {
-    f.Load(ProfileBank(rows));
+  // bank: the bank to load instead of ProfileBank(rows).
+  explicit Game(const snd_config& cfg = Config(), bool rows = true, ll::ServerDesc sd = {},
+                const std::vector<std::uint8_t>* bank = nullptr)
+      : f(Hooks::Live, cfg) {
+    f.Load(bank != nullptr ? *bank : ProfileBank(rows));
     SND_REQUIRE_EQ(f.StartServer(sd), SND_OK);
     SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &client), SND_OK);
     SND_REQUIRE_EQ(client->Start(), SND_OK);
