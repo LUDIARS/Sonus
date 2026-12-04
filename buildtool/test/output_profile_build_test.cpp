@@ -5,7 +5,11 @@
 // never from the build's output. Banks are read back through the runtime's ParseBank, so every
 // bank checked here is also one the runtime accepts.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,6 +28,11 @@
     SND_CHECK_MSG(op_ok_, __VA_ARGS__); \
     SND_REQUIRE(op_ok_);                \
   } while (0)
+
+// contract/public/include/snd/types.h, read at run time (CMake passes the absolute path).
+#ifndef SND_OP_TYPES_H
+#define SND_OP_TYPES_H "contract/public/include/snd/types.h"
+#endif
 
 namespace bf = snd::bank_format;
 namespace bk = snd::bank;
@@ -397,4 +406,199 @@ SND_TEST(OutputProfileBuild, AliasesAndUnknownMembers) {
                     Profile("HeadphonesBt", "\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"]", Guid12(8)));
   bt::Diagnostics d2;
   SND_CHECK(!bt::Build(Options(proj, "out2"), d2, &r));
+}
+
+// The names tables of output_profile_names.hpp against snd/types.h, read at run time: every
+// `#define <prefix>NAME <n>u` of each of the six families has exactly one entry of value n in its
+// table. A value appended to the contract without a name fails here and names the table to extend
+// (the contract's own test, contract_indep13_test, notices the new define but not the table).
+SND_TEST(OutputProfileNames, TablesCoverEveryValueOfTypesH) {
+  namespace n = bt::output_profile;
+  std::ifstream in(SND_OP_TYPES_H);
+  OP_REQUIRE_MSG(in.good(), "cannot read %s", SND_OP_TYPES_H);
+  std::vector<std::pair<std::string, std::uint32_t>> defines;  // macro name, value
+  std::string line;
+  while (std::getline(in, line)) {
+    std::istringstream ls(line);
+    std::string hash, name, value;
+    if (!(ls >> hash >> name >> value) || hash != "#define") continue;
+    if (value.empty() || value.back() != 'u' || value.find_first_not_of("0123456789") != value.size() - 1) continue;
+    defines.emplace_back(name, static_cast<std::uint32_t>(std::strtoul(value.c_str(), nullptr, 10)));
+  }
+  struct Family {
+    const char* prefix;
+    const char* table;
+    const n::NameValue* entries;
+    std::size_t count;
+  };
+  const Family families[] = {
+      {"SND_DEVICE_KIND_", "kDeviceKinds", n::kDeviceKinds, std::size(n::kDeviceKinds)},
+      {"SND_DEVICE_TRANSPORT_", "kTransports", n::kTransports, std::size(n::kTransports)},
+      {"SND_SPEAKER_LAYOUT_", "kSpeakerLayouts", n::kSpeakerLayouts, std::size(n::kSpeakerLayouts)},
+      {"SND_SPATIAL_MODE_", "kSpatialModes", n::kSpatialModes, std::size(n::kSpatialModes)},
+      {"SND_LATENCY_POLICY_", "kLatencyPolicies", n::kLatencyPolicies, std::size(n::kLatencyPolicies)},
+      {"SND_OUTPUT_STAGE_", "kOutputStages", n::kOutputStages, std::size(n::kOutputStages)},
+  };
+  std::size_t total = 0;
+  for (const Family& f : families) {
+    std::size_t found = 0;
+    for (const auto& [name, value] : defines) {
+      if (name.rfind(f.prefix, 0) != 0) continue;
+      ++found;
+      std::size_t hits = 0;
+      for (std::size_t i = 0; i < f.count; ++i) hits += f.entries[i].value == value ? 1u : 0u;
+      SND_CHECK_MSG(hits == 1u,
+                    "%s = %u (types.h) has %zu entries in %s: extend buildtool/include/snd/buildtool/"
+                    "output_profile_names.hpp (%s) and the name list in spec/interface/project-format.md",
+                    name.c_str(), value, hits, f.table, f.table);
+    }
+    SND_CHECK_MSG(found == f.count,
+                  "types.h defines %zu values with prefix %s, table %s has %zu entries: extend "
+                  "buildtool/include/snd/buildtool/output_profile_names.hpp (%s)",
+                  found, f.prefix, f.table, f.count, f.table);
+    total += found;
+  }
+  SND_CHECK_EQ(total, 50u);  // 18 kinds + 14 transports + 7 layouts + 3 + 4 + 4 (types.h of contract 1.3)
+}
+
+// JSON null in an outputProfile (project-format.md "outputProfile"): an optional member written as
+// null is the same as the member left out (its default); deviceKinds: null is the same error as a
+// missing deviceKinds; aliases: null and a null item inside an array are errors; a duplicate key is an
+// error whatever its value.
+SND_TEST(OutputProfileBuild, NullMembers) {
+  // Every optional member null: the row holds the defaults of the column table (project-format.md):
+  // masks 0, no snapshot, inherit, latencyOffsetMs 0, stageAmount 1, transitionMs -1, priority 0.
+  {
+    const fs::path proj = sample::MakeProject("op-null-row");
+    sample::WriteText(proj / "outputProfiles/Nul.json",
+                      Profile("Nul",
+                              "\"bank\": \"Common\", \"deviceKinds\": [\"lineOut\"], \"transports\": null, "
+                              "\"speakerLayouts\": null, \"snapshot\": null, \"spatial\": null, \"latency\": null, "
+                              "\"latencyOffsetMs\": null, \"stage\": null, \"stageAmount\": null, "
+                              "\"transitionMs\": null, \"priority\": null, \"notes\": null",
+                              Guid12(21)));
+    bt::BuildResult r;
+    bt::Diagnostics d;
+    OP_REQUIRE_MSG(bt::Build(Options(proj, "out"), d, &r), "%s", Dump(d).c_str());
+    for (const bt::Diagnostic& x : d.items()) {  // no warning either
+      SND_CHECK_MSG(x.file.find("Nul.json") == std::string::npos, "%s", Dump(d).c_str());
+    }
+    Parsed common(sample::ReadFile(proj.parent_path() / "out" / "Common.sndb"));
+    SND_REQUIRE_EQ(common.result, SND_OK);
+    const bk::BankView& v = common.view;
+    std::uint32_t row = 0xFFFFFFFFu;
+    for (std::uint32_t i = 0; i < v.Rows(bf::chunk::OPRF); ++i) {
+      if (v.Column<col::OPRF_id>()[i] == HashId("Nul")) row = i;
+    }
+    SND_REQUIRE(row != 0xFFFFFFFFu);
+    SND_CHECK_EQ(v.Column<col::OPRF_kindMask>()[row], Bit(SND_DEVICE_KIND_LINE_OUT));
+    SND_CHECK_EQ(v.Column<col::OPRF_transportMask>()[row], 0u);
+    SND_CHECK_EQ(v.Column<col::OPRF_layoutMask>()[row], 0u);
+    SND_CHECK_EQ(v.Column<col::OPRF_snapshot>()[row], 0u);
+    SND_CHECK_EQ(v.Column<col::OPRF_spatialMode>()[row], SND_SPATIAL_MODE_INHERIT);
+    SND_CHECK_EQ(v.Column<col::OPRF_latencyPolicy>()[row], SND_LATENCY_POLICY_INHERIT);
+    SND_CHECK_EQ(v.Column<col::OPRF_latencyOffsetMs>()[row], 0.0f);
+    SND_CHECK_EQ(v.Column<col::OPRF_stagePreset>()[row], SND_OUTPUT_STAGE_INHERIT);
+    SND_CHECK_EQ(v.Column<col::OPRF_stageAmount>()[row], 1.0f);
+    SND_CHECK_EQ(v.Column<col::OPRF_transitionMs>()[row], -1.0f);
+    SND_CHECK_EQ(v.Column<col::OPRF_priority>()[row], 0u);
+    // The same bank as with the members left out.
+    sample::WriteText(proj / "outputProfiles/Nul.json",
+                      Profile("Nul", "\"bank\": \"Common\", \"deviceKinds\": [\"lineOut\"]", Guid12(21)));
+    bt::Diagnostics d2;
+    OP_REQUIRE_MSG(bt::Build(Options(proj, "out2"), d2, &r), "%s", Dump(d2).c_str());
+    SND_CHECK(sample::ReadFile(proj.parent_path() / "out" / "Common.sndb") ==
+              sample::ReadFile(proj.parent_path() / "out2" / "Common.sndb"));
+  }
+  // "bank": null is a profile without a bank (the warning of a missing "bank").
+  {
+    bt::Diagnostics d;
+    SND_CHECK_MSG(BuildWith("op-null-bank", "outputProfiles/Loose.json",
+                            Profile("Loose", "\"bank\": null, \"deviceKinds\": [\"hdmi\"]", Guid12(23)), &d),
+                  "%s", Dump(d).c_str());
+    SND_CHECK_MSG(Has(d, bt::Severity::Warning, "outputProfiles/Loose.json",
+                      "outputProfile without \"bank\" is not built into any bank"),
+                  "%s", Dump(d).c_str());
+  }
+  // Errors.
+  const struct {
+    const char* members;
+    const char* text;
+  } errors[] = {
+      {"\"bank\": \"Common\", \"deviceKinds\": null", "outputProfile needs \"deviceKinds\""},
+      {"\"bank\": \"Common\", \"deviceKinds\": [null]", "unknown deviceKinds name (non-string)"},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\", null]", "unknown deviceKinds name (non-string)"},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], \"transports\": [null]", "unknown transports name (non-string)"},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [null]",
+       "unknown speakerLayouts name (non-string)"},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], \"aliases\": null", "\"aliases\" must be an array of strings"},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], \"stageAmount\": null, \"stageAmount\": 0.5",
+       "duplicate member \"stageAmount\""},
+      {"\"bank\": \"Common\", \"deviceKinds\": [\"hdmi\"], \"transitionMs\": null, \"transitionMs\": null",
+       "duplicate member \"transitionMs\""},
+  };
+  std::uint32_t i = 0;
+  for (const auto& c : errors) {
+    bt::Diagnostics d;
+    const bool ok =
+        BuildWith("op-null-err" + std::to_string(i++), "outputProfiles/Bad.json", Profile("Bad", c.members, Guid12(22)), &d);
+    SND_CHECK_MSG(!ok, "%s: the build succeeded", c.members);
+    SND_CHECK_MSG(Has(d, bt::Severity::Error, "outputProfiles/Bad.json", c.text), "%s: no error '%s' in\n%s", c.members,
+                  c.text, Dump(d).c_str());
+  }
+}
+
+// A renamed profile (project-format.md §5, bank-format.md NAME): the NAME row of the alias carries
+// the current id (kind = Alias, the string is the old name), like every other kind; the old id
+// appears only in ALIS (old id -> current id, kind = OutputProfile).
+SND_TEST(OutputProfileBuild, AliasRowsCarryTheCurrentId) {
+  const fs::path proj = sample::MakeProject("op-alias-id");
+  sample::WriteText(proj / "outputProfiles/Headphones.json",
+                    "{\"type\": \"outputProfile\", \"guid\": \"5a0e0000-0000-4000-8000-000000000101\", "
+                    "\"name\": \"Cans\", \"aliases\": [\"Headphones\", \"HeadphonesOld\"], \"bank\": \"Common\", "
+                    "\"deviceKinds\": [\"headphones\"]}");
+  bt::BuildResult r;
+  bt::Diagnostics d;
+  OP_REQUIRE_MSG(bt::Build(Options(proj, "out"), d, &r), "%s", Dump(d).c_str());
+  Parsed common(sample::ReadFile(proj.parent_path() / "out" / "Common.sndb"));
+  SND_REQUIRE_EQ(common.result, SND_OK);
+  const bk::BankView& v = common.view;
+  const snd::Id now = HashId("Cans");
+  // NAME: one row of kind OutputProfile for the current name, one of kind Alias per old name.
+  const auto nid = v.Column<col::NAME_id>();
+  const auto nkind = v.Column<col::NAME_kind>();
+  const auto nstr = v.Column<col::NAME_stringOffset>();
+  std::uint32_t current = 0, aliases = 0;
+  for (std::uint32_t i = 0; i < nid.rows(); ++i) {
+    const char* text = v.String(nstr[i]);
+    SND_REQUIRE(text != nullptr);
+    const std::string t(text);
+    if (t == "Cans") {
+      ++current;
+      SND_CHECK_EQ(nid[i], now);
+      SND_CHECK_EQ(nkind[i], static_cast<std::uint32_t>(bf::NameKind::OutputProfile));
+    } else if (t == "Headphones" || t == "HeadphonesOld") {
+      ++aliases;
+      SND_CHECK_MSG(nid[i] == now, "NAME alias row '%s': id %08x, expected the current id %08x (not %08x)", text, nid[i],
+                    now, HashId(t.c_str()));
+      SND_CHECK_EQ(nkind[i], static_cast<std::uint32_t>(bf::NameKind::Alias));
+    }
+  }
+  SND_CHECK_EQ(current, 1u);
+  SND_CHECK_EQ(aliases, 2u);
+  // ALIS: old id -> current id, kind OutputProfile.
+  const auto oldId = v.Column<col::ALIS_oldId>();
+  const auto aid = v.Column<col::ALIS_id>();
+  const auto akind = v.Column<col::ALIS_kind>();
+  std::uint32_t renames = 0;
+  for (std::uint32_t i = 0; i < oldId.rows(); ++i) {
+    if (oldId[i] != HashId("Headphones") && oldId[i] != HashId("HeadphonesOld")) continue;
+    ++renames;
+    SND_CHECK_EQ(aid[i], now);
+    SND_CHECK_EQ(akind[i], static_cast<std::uint32_t>(bf::NameKind::OutputProfile));
+  }
+  SND_CHECK_EQ(renames, 2u);
+  SND_CHECK_EQ(v.ResolveAlias(HashId("Headphones")), now);
+  SND_CHECK_EQ(v.ResolveAlias(HashId("HeadphonesOld")), now);
+  SND_CHECK_EQ(v.Column<col::OPRF_id>()[0], now);
 }
