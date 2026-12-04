@@ -690,6 +690,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
 | 最後のコード（a3d8ea9） | Praesidium | 10 の直し（子セッション） | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本 |
 | a3d8ea9 | 繰り返し | 10 の直し（子セッション） | `livelink_v12_record_test` は単独 200 回・4 並列 × 50 回・CI の条件で 100 回・スレッド検査で 10 回、`livelink_v12_output_test` は単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0。途中の全体の実行で、5 節の負荷で落ちることがあるテスト（`physics_indep_review`、`physics_indep_recheck`、`livelink_indep_s7_live_test` の `StopAllStopsOnlyAuditions`）が落ちたことがあり、単独で 5〜10 回回して全部通った |
+| f38895f（03 の直しの報告と取り込み。コードは 510f35c と同じ） | gcc Debug・clang 18・Release・アドレス検査・スレッド検査、全テスト | 03 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 351` |
+| f38895f | ツール込みの構成、全テスト | 03 の直し（子セッション） | `100% tests passed, 0 tests failed out of 423` |
+| f38895f | Praesidium（基準 979a121） | 03 の直し（子セッション） | passed。指摘 0、単位 168。解析できなかった単位は OS の 7 本 |
+| 8c26b44 | MinGW（`sonus_platform` と `sonus`） | 03 の直し（子セッション） | 通った。警告は既知の `-Wnon-virtual-dtor` 2 件だけ（3313151 と同じ） |
+| 8c26b44 | 繰り返し | 03 の直し（子セッション） | `platform_os_glue_logic_test` は単独 50 回・4 並列 × 20 回・CI の条件で 20 回、失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
