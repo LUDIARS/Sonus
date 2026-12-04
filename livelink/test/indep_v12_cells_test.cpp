@@ -4,6 +4,7 @@
 // them; only a live SetValue can): finite values out of range are written and the selection brings
 // them into the range when it reads them; non-finite values are refused.
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -198,7 +199,14 @@ SND_TEST(IndepV12Cells, OutOfRangeFloatsAreBroughtIntoTheRange) {
   };
   for (const TransitionCase& c : {TransitionCase{99999.0f, 10.0}, TransitionCase{-50.0f, 0.040},
                                   TransitionCase{10000.0f, 10.0}, TransitionCase{-1e30f, 0.040},
-                                  TransitionCase{250.0f, 0.250}, TransitionCase{3.4e38f, 10.0}}) {
+                                  TransitionCase{250.0f, 0.250}, TransitionCase{3.4e38f, 10.0},
+                                  // bank-format.md OPRF after the 09 fix: every value below 0 is "not authored",
+                                  // negative subnormals included (FTZ / DAZ on the audio thread); -0 is an authored 0,
+                                  // which the selection clamps to the minimum transition shortFadeFrames / rate (WP-07
+                                  // brief: T in [shortFadeFrames / rate, 10 s]; 5 ms at 48 kHz = 240 frames).
+                                  TransitionCase{std::bit_cast<float>(0x80000001u), 0.040},
+                                  TransitionCase{-0.0f, double(ShortFadeFrames(g.f.cfg_)) / double(g.f.cfg_.sample_rate)},
+                                  TransitionCase{std::bit_cast<float>(0x807FFFFFu), 0.040}}) {
     const std::uint32_t before = g.S().change_count;
     SND_CHECK_EQ(write(co::OPRF_transitionMs, c.ms), SND_OK);
     SND_REQUIRE(Barrier(t));
