@@ -753,6 +753,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | bf53967 | Praesidium（基準 979a121） | 統括 | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json"}`（画面の Tela の単位。3 節） |
 | 7ea2f76（画面のコミットの 1 つ前。コードは 5b5edbf と同じ） | Praesidium（基準 979a121） | 統括 | passed。指摘 0、単位 186。解析できなかった単位は OS の 7 本 |
 | bf53967 の参考の写し（`tool/ui` と `ui_buses_screen_test.cpp` を 7ea2f76 に戻し、画面の新しい単位 3 本を外した。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 186。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| 27cf536（11 の独立テスト f702642 の取り込み） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 27cf536 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 429` |
+| 27cf536 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 27cf536 | Praesidium（基準 979a121） | 統括 | error（inspection incomplete。画面の Tela の単位。bf53967 と同じ文） |
+| 27cf536 の参考の写し（`tool/ui` と `ui_buses_screen_test.cpp` を 7ea2f76 に戻し、画面の単位 3 本を外した。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 190。解析できなかった単位は OS の 7 本。passed とはみなさない |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
