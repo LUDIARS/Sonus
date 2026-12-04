@@ -147,8 +147,8 @@ ctest result lines (each `ctest -j4`, whole suite):
 | tool-core (`-DSND_BUILD_TOOL_CORE=ON`, gcc Debug) | 0a29535 | `100% tests passed, 0 tests failed out of 429` |
 | clang 18 | ebcb8aa | `100% tests passed, 0 tests failed out of 352` (0a29535: built, no warnings; suite not rerun) |
 | gcc Release | ebcb8aa | `100% tests passed, 0 tests failed out of 352` (0a29535: built; suite not rerun) |
-| address+undefined | c92376c | running (not yet reported) |
-| thread | c92376c | running (not yet reported) |
+| address+undefined | c92376c | `100% tests passed, 0 tests failed out of 352` |
+| thread | c92376c | `100% tests passed, 0 tests failed out of 352` |
 
 0a29535 → c92376c changes only STATUS.md. Earlier rounds: 50ba23e gcc Debug 352/352, tool-core 429/429;
 d523081 gcc Debug 352/352, tool-core 429/429.
@@ -168,7 +168,7 @@ Repetitions (tool-core gcc Debug binaries at c92376c):
 - `livelink_v12_output_test`: 50 alone 0 failures; 20 × 4 in parallel 0; 100 under
   `setpriv --bounding-set -sys_nice --inh-caps -sys_nice taskset -c 0` 0.
 - `tool_replay_test`: 50 alone 0; 20 × 4 parallel 0; 100 under the CI condition 0.
-- thread sanitizer, 10 runs: running (not yet reported)
+- thread sanitizer, 10 runs each: `livelink_v12_output_test` (build-tsan, c92376c) 0 failures; `tool_replay_test` (a tsan + tool-core build of that target only, c92376c sources) 0 failures, no ThreadSanitizer report.
 
 ## Not checked
 
