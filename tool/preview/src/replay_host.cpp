@@ -190,7 +190,7 @@ bool Replay(const Recording& rec, const std::vector<ReportBank>& banks, const Re
   const std::uint64_t lead = info.leadBlocks;
   const std::uint32_t ch = host.Channels();
   std::vector<float> block(std::size_t{host.BlockFrames()} * ch);
-  out->blockNumbersKept = host.BlocksRendered() + lead <= info.firstBlock &&
+  out->blockNumbersKept = o.alignBlockNumbers && host.BlocksRendered() + lead <= info.firstBlock &&
                           info.firstBlock - (host.BlocksRendered() + lead) <= maxAlign;
   while (out->blockNumbersKept && host.BlocksRendered() + lead < info.firstBlock) host.Step(block.data());
   r->Start();

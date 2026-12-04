@@ -3,6 +3,7 @@
 #include "snd/tool/file_open.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -377,8 +378,13 @@ bool JsonEqual(const Value& a, const Value& b) {
 
 std::string FormatNumber(double v) {
   if (!std::isfinite(v)) return "0";  // last guard (D-176c): edits refuse non-finite numbers before this
-  if (v == 0.0) return std::signbit(v) ? "-0" : "0";  // D-176b: the sign of zero survives
-  if (std::fabs(v) < 9007199254740992.0 && v == std::trunc(v)) {
+  // Decided on the bits, not by comparisons: with DAZ on (a thread that renders, a job), a double subnormal
+  // compares equal to 0 and would be written as "0" / "-0".
+  const std::uint64_t bits = std::bit_cast<std::uint64_t>(v);
+  const std::uint64_t magnitude = bits & 0x7FFFFFFFFFFFFFFFull;
+  if (magnitude == 0u) return (bits >> 63) != 0u ? "-0" : "0";  // D-176b: the sign of zero survives
+  const bool subnormal = (bits & 0x7FF0000000000000ull) == 0u;
+  if (!subnormal && std::fabs(v) < 9007199254740992.0 && v == std::trunc(v)) {
     char b[32];
     std::snprintf(b, sizeof b, "%.0f", v);
     return b;
@@ -386,9 +392,35 @@ std::string FormatNumber(double v) {
   char b[40];
   for (int prec = 1; prec <= 17; ++prec) {
     std::snprintf(b, sizeof b, "%.*g", prec, v);
-    if (std::strtod(b, nullptr) == v) break;
+    if (std::bit_cast<std::uint64_t>(std::strtod(b, nullptr)) == bits) break;
   }
   return b;
+}
+
+float NumberToFloat(double v) {
+  const std::uint64_t b = std::bit_cast<std::uint64_t>(v);
+  const std::uint32_t e = static_cast<std::uint32_t>((b >> 52) & 0x7FFu);
+  if (e >= 1023u - 126u) return static_cast<float>(v);  // |v| >= FLT_MIN (or inf / NaN): FTZ does not apply
+  const std::uint32_t sign = (b >> 63) != 0u ? 0x80000000u : 0u;
+  if (e == 0u) return std::bit_cast<float>(sign);  // 0 or a double subnormal (< 2^-1022): rounds to +-0
+  // |v| = m * 2^(e - 1075) = m * 2^(e - 926) units of the smallest float subnormal (2^-149).
+  const std::uint64_t m = (b & 0x000FFFFFFFFFFFFFull) | (1ull << 52);
+  const std::uint32_t s = 926u - e;  // > 29, since e < 897
+  if (s > 54u) return std::bit_cast<float>(sign);  // m < 2^53 <= half a unit: rounds to +-0
+  std::uint64_t q = m >> s;
+  const std::uint64_t rem = m & ((1ull << s) - 1u), half = 1ull << (s - 1u);
+  if (rem > half || (rem == half && (q & 1u) != 0u)) ++q;  // nearest, ties to even (q = 2^23 is FLT_MIN)
+  return std::bit_cast<float>(sign | static_cast<std::uint32_t>(q));
+}
+
+double FloatToNumber(float f) {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(f);
+  // A float subnormal: m * 2^-149 built from integers (a conversion of the float would read it as 0 under DAZ).
+  if ((b & 0x7F800000u) == 0u && (b & 0x007FFFFFu) != 0u) {
+    const double m = std::ldexp(static_cast<double>(b & 0x007FFFFFu), -149);
+    return (b & 0x80000000u) != 0u ? -m : m;
+  }
+  return static_cast<double>(f);  // normal, +-0, inf, NaN: exact, no subnormal operand
 }
 
 Value Number(double v) {

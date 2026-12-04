@@ -225,6 +225,10 @@ void AuditionRouter::SetTarget(AuditionTarget t) {
 bool AuditionRouter::DevicePreviewAvailable(std::string* why) const {
   std::string w;
   bool ok = Ready(&w);
+  if (ok && target_ == AuditionTarget::Preview && !preview_->SupportsOutputDevice()) {
+    ok = false;
+    w = "the preview engine has no device preview";
+  }
   if (ok && target_ == AuditionTarget::Game) {
     const ll::Client* c = game_->client();
     ok = c->Supports(ll::MessageType::OverrideOutput) && c->PeerMinor() >= 2u;
