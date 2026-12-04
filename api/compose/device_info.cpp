@@ -1,7 +1,9 @@
 // Output device facts (1.3, CONTRACTS.md D-223..D-226). See device_info.hpp for the thread rules.
 #include "device_info.hpp"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 #include "snd/base/atomic.hpp"
@@ -16,7 +18,12 @@ namespace {
 constexpr std::uint32_t kPassedFlags =
     SND_DEVICE_INFO_NAME_TRUNCATED | SND_DEVICE_INFO_NAME_REPLACED | SND_DEVICE_INFO_MULTIPLE_OUTPUTS;
 
-bool LatencyUsable(double v) noexcept { return std::isfinite(v) && v >= 0.0 && v < 60.0; }
+// v >= 0 decided on the bits (+0, -0 and every positive value; a sign-set nonzero value is negative):
+// a negative subnormal compares equal to 0 on a thread with DAZ on, and the reporting, owner and
+// device threads must agree whatever their floating-point mode. The bound 60 is normal (no DAZ effect).
+bool NotNegative(double v) noexcept { return std::bit_cast<std::uint64_t>(v) <= 0x8000000000000000ull; }
+
+bool LatencyUsable(double v) noexcept { return std::isfinite(v) && NotNegative(v) && v < 60.0; }
 
 std::uint32_t SourceOf(const snd_system& sys) noexcept {
   if (sys.ownDevice == nullptr) return SND_DEVICE_INFO_SOURCE_NONE;
@@ -84,7 +91,7 @@ HostDeviceReportSlot::Data DeviceReportData(const snd_output_device_report& r) n
     }
   }
   f.flags |= platform::SanitizeDeviceName(r.name, SND_DEVICE_NAME_BYTES, f.name);
-  d.latency = r.output_latency_seconds >= 0.0 ? r.output_latency_seconds : -1.0;
+  d.latency = NotNegative(r.output_latency_seconds) ? r.output_latency_seconds : -1.0;
   return d;
 }
 
@@ -193,7 +200,7 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
   in.renderChannels = sys.coreChannels;
   in.lost = sys.deviceEvents.lostNow.load(std::memory_order_acquire) != 0u;
   double latency = sys.device->OutputLatencySeconds();
-  if (hostLatency >= 0.0) {
+  if (hostLatency >= 0.0) {  // -1 or a value DeviceReportData kept (never a negative subnormal)
     latency = hostLatency;
     in.latencyReported = true;
   }

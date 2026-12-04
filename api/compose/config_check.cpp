@@ -1,7 +1,9 @@
 // snd_create's configuration check (config_check.hpp).
 #include "config_check.hpp"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 namespace snd::compose {
@@ -79,7 +81,10 @@ snd_result ValidateConfig(const snd_config& c, bool liveLink) noexcept {
   }
   // 1.3 (D-228, D-232, D-236).
   if (c.output_profile_mode > SND_OUTPUT_PROFILE_OFF) return SND_ERR_INVALID_ARGUMENT;
-  if (!std::isfinite(c.output_profile_transition_ms) || c.output_profile_transition_ms < 0.0f ||
+  // Below 0 on the bits (sign set, not -0), as core's create check: a negative subnormal compares equal
+  // to 0 on a thread with DAZ on, and the verdict must not depend on the calling thread.
+  if (!std::isfinite(c.output_profile_transition_ms) ||
+      std::bit_cast<std::uint32_t>(c.output_profile_transition_ms) > 0x80000000u ||
       c.output_profile_transition_ms > 10000.0f) {
     return SND_ERR_INVALID_ARGUMENT;
   }
