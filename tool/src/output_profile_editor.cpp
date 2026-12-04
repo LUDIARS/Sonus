@@ -480,7 +480,7 @@ std::string OutputStateText(const snd_output_profile_state& s, const OutputProfi
   if (s.source == SND_OUTPUT_PROFILE_SOURCE_BANK) {
     const std::string g = nameOf != nullptr ? nameOf->ProfileOfId(s.profile) : std::string();
     OutputProfileValues v;
-    if (!g.empty() && nameOf->Get(g, &v)) {
+    if (nameOf != nullptr && !g.empty() && nameOf->Get(g, &v)) {
       who = "profile " + Quote(v.name);
     } else {
       char b[24];
