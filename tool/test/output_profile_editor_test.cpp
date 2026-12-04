@@ -620,3 +620,21 @@ SND_TEST(OutputProfileEditor, EveryOprfColumnOfAHandMadeBankMirrorsCoresEditRule
   SND_CHECK_EQ(compared, 13u);  // bank-format.md OPRF: id .. flags
   SND_CHECK(LiveWritableColumn(bf::chunk::OPRF, c::OPRF_flags));  // core's kU32Rules has flags
 }
+// Item 16: the view uses LiveSync's build. currentRevision() says which document revision current() is: the
+// latest after a good build, the last good one after a failed build (current() is kept), the latest again after
+// the fix.
+SND_TEST(OutputProfileEditor, LiveSyncSaysWhichRevisionItsBuildIs) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  SND_CHECK_EQ(rig.sync->currentRevision(), rig.doc.revision());
+  const std::uint64_t good = rig.doc.revision();
+  SND_REQUIRE(rig.doc.SetNumber(G(52), "stageAmount", 5.0));  // outside [0, 1]: the build refuses it
+  SND_REQUIRE(rig.Run([&] { return rig.sync->builtRevision() == rig.doc.revision(); }));
+  SND_CHECK_EQ(rig.sync->currentRevision(), good);
+  SND_CHECK(rig.sync->current().ok);
+  SND_REQUIRE(rig.doc.SetNumber(G(52), "stageAmount", 0.5));
+  SND_CHECK(rig.Run([&] { return rig.sync->currentRevision() == rig.doc.revision(); }));
+  SND_CHECK(rig.sync->current().ok);
+}

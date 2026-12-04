@@ -53,6 +53,9 @@ class Session {
   // that a device preview the tool set does not stay in the game (the protocol keeps it after a disconnect
   // unless the session asked for the revert). Null: none.
   void SetBeforeDisconnect(std::function<void()> fn) { beforeDisconnect_ = std::move(fn); }
+  // Runs last in every Tick, after the connection, the profiler and LiveSync were ticked: e.g. AuditionRouter::Tick,
+  // so that its state refreshes (and the periodic state query) run every frame whatever screen is shown. Null: none.
+  void SetAfterTick(std::function<void()> fn) { afterTick_ = std::move(fn); }
   // `nowNs` must be on NowNs()'s clock: the profiler compares it with the receive times the
   // live link client stamps (meter staleness, peak hold, recording settle).
   void Tick(std::uint64_t nowNs);
@@ -119,6 +122,7 @@ class Session {
   std::uint64_t ticks_ = 0;
   std::unique_ptr<LiveSync> live_;
   std::function<void()> beforeDisconnect_;
+  std::function<void()> afterTick_;
   ProfilerStreams streams_;
   bool streamsOn_ = false;
   std::size_t problemsSeen_ = 0;

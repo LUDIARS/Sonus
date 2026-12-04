@@ -204,6 +204,7 @@ bool LiveSync::Build(std::uint64_t nowNs) {
     return false;
   }
   current_ = std::move(b);
+  currentRevision_ = builtRevision_;
   if (!haveBaseline_) SetBaseline(current_);
   return true;
 }

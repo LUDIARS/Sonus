@@ -68,6 +68,7 @@ void Session::Tick(std::uint64_t nowNs) {
     for (; problemsSeen_ < p.size(); ++problemsSeen_) Message("live: " + p[problemsSeen_].message);
   }
   if (streamsOn_) streams_.Poll(c, nowNs);
+  if (afterTick_) afterTick_();
 }
 
 void Session::AttachDocument(const ProjectDocument* doc, LiveSyncOptions options) {

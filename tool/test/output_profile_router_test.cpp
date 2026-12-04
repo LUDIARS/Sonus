@@ -710,3 +710,38 @@ SND_TEST(OutputProfileEditor, AForcedMissingIdAfterANotFoundPreviewOnAnotherDevi
   SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_HEADPHONES));
   SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u);
 }
+
+// Item 15: the router ticks from the session's tick (the app's frame loop), whatever screen is shown: with only
+// Session::Tick called, a device command's refresh ends and the copied state shows the override.
+SND_TEST(OutputProfileEditor, TheRouterTicksFromTheSessionsTick) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  Session session;
+  ConnectionDesc d;
+  d.connector = rig.engine->connector();
+  d.name = "session-tick-test";
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  d.projectBuildHash = rig.gameBuild.buildHash;
+  SND_REQUIRE(session.Connect(d) == SND_OK);
+  AuditionRouter router;
+  router.Bind(&session.connection(), rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  session.SetAfterTick([&router] { router.Tick(); });
+  auto run = [&](auto pred) {
+    for (int i = 0; i < 20000 && !pred(); ++i) {
+      rig.engine->Render(1, nullptr);
+      session.Tick(livetest::Now());
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return pred();
+  };
+  SND_REQUIRE(run([&] { return session.connection().state() == LinkState::Online; }));
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0).ok);
+  SND_CHECK(run([&] { return !router.refreshing(); }));
+  snd_output_profile_state s{};
+  SND_CHECK(router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u &&
+            s.device_kind == static_cast<std::uint32_t>(SND_DEVICE_KIND_HDMI));
+  session.SetAfterTick(nullptr);
+  session.Disconnect();
+}

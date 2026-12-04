@@ -279,6 +279,11 @@ class LiveSync {
   // --- state ------------------------------------------------------------------------------
   const DocBuild& current() const { return current_; }  // the latest build
   std::uint64_t builtRevision() const { return builtRevision_; }
+  // The document revision current() was built from: builtRevision() when the latest build succeeded; older when
+  // it failed (current() keeps the last good build); ~0 before the first good build. LiveSync builds the attached
+  // document at every Tick (thinned by options.throttleMs), connected or not, so other views can use current()
+  // instead of building the document themselves.
+  std::uint64_t currentRevision() const { return currentRevision_; }
   bool buildOk() const { return current_.ok; }
   std::vector<LiveItem> items() const;
   const LiveItem* Find(const std::string& guid, const std::string& member = std::string()) const;
@@ -362,6 +367,7 @@ class LiveSync {
   SyncCheck check_;
   DocBuild current_;
   std::uint64_t builtRevision_ = ~0ull;
+  std::uint64_t currentRevision_ = ~0ull;  // currentRevision()
   std::uint64_t lastBuildNs_ = 0;
   bool flush_ = false, resync_ = false;
   bool haveBaseline_ = false;
