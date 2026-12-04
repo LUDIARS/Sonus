@@ -185,10 +185,14 @@ SND_TEST(IndepV12Cells, OutOfRangeFloatsAreBroughtIntoTheRange) {
     float in, out;
   };
   for (const AmountCase& c : {AmountCase{7.0f, 1.0f}, AmountCase{-2.0f, 0.0f}, AmountCase{1e30f, 1.0f},
-                              AmountCase{-1e-30f, 0.0f}, AmountCase{0.75f, 0.75f}}) {
+                              AmountCase{-1e-30f, 0.0f}, AmountCase{0.75f, 0.75f},
+                              // 09 fix (STATUS 5): a negative subnormal is used and published as exactly +0.0f, also
+                              // when the selection runs with FTZ / DAZ on (compared by bits: -0 would compare equal).
+                              AmountCase{std::bit_cast<float>(0x80000001u), 0.0f},
+                              AmountCase{std::bit_cast<float>(0x807FFFFFu), 0.0f}}) {
     SND_CHECK_EQ(write(co::OPRF_stageAmount, c.in), SND_OK);
     SND_REQUIRE(Barrier(t));
-    SND_CHECK_MSG(g.S().stage_amount == c.out, "stageAmount %g -> %g, expected %g", double(c.in),
+    SND_CHECK_MSG(std::bit_cast<std::uint32_t>(g.S().stage_amount) == std::bit_cast<std::uint32_t>(c.out), "stageAmount %g -> %g, expected %g", double(c.in),
                   double(g.S().stage_amount), double(c.out));
   }
   // transitionMs: every write changes the resolved fields of the active profile (a switch), whose transition is
