@@ -202,11 +202,20 @@ class AuditionRouter {
   // Whether the destination can take a device preview (false + why: no 1.2 game, an engine without it).
   bool DevicePreviewAvailable(std::string* why = nullptr) const;
   // UI thread, once per frame: asks a newly connected 1.2 game for its state (once per session) and, after a
-  // device-preview command, keeps asking (one query in flight, at most one per Tick, at most kMaxRefreshes) until
-  // the answer shows the command applied and no transition (or MANUAL_NOT_FOUND for a forced profile the game
-  // does not have): the game answers QueryOutput at once on its live link thread, before the audio thread applied
-  // a command sent just before it. Otherwise it asks every kPeriodMs while bound to an online 1.2 game (one
-  // query in flight), so the state follows live edits, hot reloads and the game's own changes.
+  // device-preview command (set or release) to the game, refreshes the copied state. The game answers QueryOutput
+  // at once on its live link thread with the state of the last block it rendered, so an answer can predate a
+  // command sent just before it, and the state alone cannot tell (a forced profile the game does not have can
+  // leave every field as it was). The refresh therefore first orders itself after the command: it sends a
+  // ReadCell of a cell no game has (OPRF id column, runtime id 0; answered when the audio thread handles it,
+  // after the command recorded before it) and, once that is answered, a second one (handled in a later block,
+  // so the block that applied the command has been rendered); a ReadCell answered with anything but SND_OK or
+  // SND_ERR_NOT_FOUND was not recorded and is sent again. Then it asks for the state and keeps asking (one query
+  // in flight, at most one per Tick) until an answer to a query sent after the second ReadCell's answer shows
+  // the command: a set with LIVE_OVERRIDE, the command's device kind, transport, layout and channels, and the
+  // forced profile (or MANUAL_NOT_FOUND when the game has no row with that id; with profile 0, any); a release
+  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then; it also ends
+  // after kMaxRefreshes queries and ReadCells. Otherwise Tick asks every kPeriodMs while bound to an online 1.2
+  // game (one query in flight), so the state follows live edits, hot reloads and the game's own changes.
   void Tick();
   static constexpr std::uint32_t kMaxRefreshes = 2000;
   // The latest output-profile state of the destination (game: the last OutputState received, false before
@@ -242,10 +251,13 @@ class AuditionRouter {
   std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game)
   std::chrono::steady_clock::time_point lastPeriodic_{};  // the last periodic query
   std::uint32_t refreshLeft_ = 0;         // queries left until the state shows the last device command
-  bool expectActive_ = false;             // ... with the override on (and expectKind_) or off
-  std::uint32_t expectKind_ = 0;
+  bool expectActive_ = false;             // ... with the override on (expectDevice_) or off
+  core::profile::DeviceInput expectDevice_{};  // the device of a set
   Id expectProfile_ = 0;                  // a forced profile (0: any)
-  void Refresh(bool active, std::uint32_t kind, Id profile);
+  std::uint32_t barrier_ = 0;             // 1 / 2: waiting for the first / second ordering ReadCell
+  std::uint32_t barrierSeq_ = 0;          // its seq
+  void Refresh(bool active, const core::profile::DeviceInput& device, Id profile);
+  bool SendBarrier();
 };
 
 }  // namespace snd::tool

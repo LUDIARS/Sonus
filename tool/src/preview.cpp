@@ -6,6 +6,7 @@
 #include <thread>
 #include <cmath>
 
+#include "snd/format/bank_format.hpp"
 #include "snd/livelink/client.hpp"
 #include "snd/tool/connection.hpp"
 
@@ -289,7 +290,7 @@ AuditionResult AuditionRouter::SetOutputDevice(const core::profile::DeviceInput&
     r.seq = c->OverrideOutput(m, true);
     r.ok = r.seq != 0u;
     if (!r.ok) r.error = "could not send the device preview";
-    if (r.ok) Refresh(true, device.kind, profile);
+    if (r.ok) Refresh(true, device, profile);
   }
   if (r.ok) {
     outputActive_ = true;
@@ -315,7 +316,7 @@ AuditionResult AuditionRouter::ReleaseOutputDevice() {
     r.seq = c->OverrideOutput(m, true);
     r.ok = r.seq != 0u;
     if (!r.ok) r.error = "could not send the release";
-    if (r.ok) Refresh(false, 0, 0);
+    if (r.ok) Refresh(false, core::profile::DeviceInput{}, 0);
   }
   if (r.ok && outputTarget_ == target_) outputActive_ = false;
   return r;
@@ -362,13 +363,28 @@ AuditionResult AuditionRouter::QueryOutputState() {
   return r;
 }
 
-void AuditionRouter::Refresh(bool active, std::uint32_t kind, Id profile) {
+void AuditionRouter::Refresh(bool active, const core::profile::DeviceInput& device, Id profile) {
   expectActive_ = active;
-  expectKind_ = kind;
+  expectDevice_ = device;
   expectProfile_ = profile;
   refreshLeft_ = kMaxRefreshes;
-  const std::uint32_t seq = game_->client()->QueryOutput(false);
+  barrier_ = 1;
+  if (!SendBarrier()) barrier_ = 0;  // no ReadCell: the answers are taken as they come (best effort)
+  const std::uint32_t seq = game_->client()->QueryOutput(false);  // the copy follows meanwhile
   if (seq != 0u) lastQuery_ = seq;
+}
+
+// W6: a ReadCell of a cell no game has (runtime id 0) orders the refresh after the command recorded before it.
+bool AuditionRouter::SendBarrier() {
+  ll::Client* c = game_->client();
+  if (!c->Supports(ll::MessageType::ReadCell)) return false;
+  ll::SetValue cell{};
+  cell.runtimeId = 0;
+  cell.chunk = bank_format::chunk::OPRF;
+  cell.column = bank_format::col::OPRF_id;
+  cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+  barrierSeq_ = c->ReadCell(cell, false);
+  return barrierSeq_ != 0u;
 }
 
 void AuditionRouter::Tick() {
@@ -395,16 +411,35 @@ void AuditionRouter::Tick() {
     }
     return;
   }
+  if (barrier_ != 0u) {
+    // W6: wait for the ordering ReadCells (see the header); answers before them may predate the command.
+    ll::CellValue cv{};
+    if (!c->TakeCell(barrierSeq_, &cv)) return;
+    if (cv.result != SND_OK && cv.result != SND_ERR_NOT_FOUND) {  // not recorded: send it again
+      --refreshLeft_;
+      if (refreshLeft_ == 0u || !SendBarrier()) barrier_ = 0;
+      return;
+    }
+    if (barrier_ == 1u) {
+      barrier_ = 2u;
+      if (!SendBarrier()) barrier_ = 0;
+      return;
+    }
+    barrier_ = 0;
+    const std::uint32_t seq = c->QueryOutput(false);  // the first query that answers after the command
+    if (seq != 0u) lastQuery_ = seq;
+    return;
+  }
   if (!answered) return;  // the last query is not answered yet
   const bool active = (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u;
-  const bool shown = lastQuery_ != 0u && active == expectActive_ &&
-                     (!expectActive_ || (s.device_kind == expectKind_ && (expectProfile_ == 0u || s.profile == expectProfile_))) &&
-                     (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
-  // A forced profile the game does not have (MANUAL_NOT_FOUND) is answered as such: the command is applied.
-  const bool notFound = expectActive_ && expectProfile_ != 0u && active &&
-                        (s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u &&
-                        (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
-  if (shown || notFound) {
+  const bool still = (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  const bool device = s.device_kind == expectDevice_.kind && s.device_transport == expectDevice_.transport &&
+                      s.device_layout == expectDevice_.layout && s.device_channels == expectDevice_.channels;
+  const bool notFound = (s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u;
+  const bool shown = lastQuery_ != 0u && still && active == expectActive_ &&
+                     (!expectActive_ ||
+                      (device && (expectProfile_ == 0u || s.profile == expectProfile_ || notFound)));
+  if (shown) {
     refreshLeft_ = 0;
     lastPeriodic_ = std::chrono::steady_clock::now();
     return;

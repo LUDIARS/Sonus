@@ -635,3 +635,78 @@ SND_TEST(OutputProfileEditor, TheEventLogLineIsNotCut) {
   SND_CHECK(want.size() > 160u);
   SND_CHECK_EQ(LogEntryText(e), want);
 }
+
+// W6: the refresh after a device command ends only on an answer that follows the command. A not-found preview
+// (forced id in no bank) is active on headphones; forcing an existing profile on the same device: the first
+// answers still show the old state (headphones, MANUAL_NOT_FOUND), which must not end the refresh.
+namespace {
+bool RefreshEnds(ProfileRig& rig, AuditionRouter& router) {
+  return rig.Run([&] {
+    router.Tick();
+    return !router.refreshing();
+  });
+}
+const prof::DeviceInput kPhones{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2};
+const prof::DeviceInput kHdmi{SND_DEVICE_KIND_HDMI, 0, kStereo, 2};
+}  // namespace
+
+SND_TEST(OutputProfileEditor, FromANotFoundPreviewToAnExistingForcedProfileTheRefreshWaitsForTheCommand) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(kPhones, 0xDEADBEEFu).ok);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u);
+  SND_REQUIRE(router.SetOutputDevice(kPhones, snd::HashId("TieA")).ok);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK_EQ(s.profile, snd::HashId("TieA"));
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, 0u);
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u);
+}
+
+// W6: a forced id in no bank after a not-found preview on the same device: every field of the answer may stay as
+// it was; the refresh still ends (bounded), with MANUAL_NOT_FOUND in the copied state.
+SND_TEST(OutputProfileEditor, AForcedMissingIdAfterANotFoundPreviewOnTheSameDeviceEndsTheRefresh) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(kPhones, 0xDEADBEEFu).ok);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.SetOutputDevice(kPhones, 0xFEEDF00Du).ok);
+  SND_CHECK(router.refreshing());
+  SND_CHECK(RefreshEnds(rig, router));
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u);
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u);
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_HEADPHONES));
+}
+
+// W6: the same after a not-found preview on another device: the refresh ends on the new device's answer.
+SND_TEST(OutputProfileEditor, AForcedMissingIdAfterANotFoundPreviewOnAnotherDeviceEndsOnTheNewDevice) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(kHdmi, 0xDEADBEEFu).ok);
+  SND_REQUIRE(RefreshEnds(rig, router));
+  SND_REQUIRE(router.SetOutputDevice(kPhones, 0xFEEDF00Du).ok);
+  SND_CHECK(RefreshEnds(rig, router));
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_HEADPHONES));
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u);
+}
