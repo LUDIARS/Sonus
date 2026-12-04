@@ -938,7 +938,7 @@ SND_TEST(OutputProfileEditor, EventLogDecodesAProfileSwitchAndKeepsUnknownKindsR
   e.handleSlot = 0;
   e.id = 0;
   e.detail = 40u | (99u << 8);
-  SND_CHECK_EQ(LogEntryText(e), std::string("output profile  profile built-in  device 40/99/unknown/0ch  flags -"));
+  SND_CHECK_EQ(LogEntryText(e), std::string("output profile  profile 0 (no bank profile)  device 40/99/unknown/0ch  flags -"));
   ll::LogEntry u{};
   u.kind = 999;
   u.id = 0x12;
@@ -1673,4 +1673,25 @@ SND_TEST(OutputProfileEditor, ATargetSwitchWithNoGameReleasesOnThePreviewEngine)
   std::string why;
   SND_CHECK(!router.DevicePreviewAvailable(&why));
   SND_CHECK(!router.ReleaseAvailable());
+}
+
+// live-4: a long line is not cut (every flag set, the longest names): the whole text is there.
+SND_TEST(OutputProfileEditor, TheEventLogLineIsNotCut) {
+  ll::LogEntry e{};
+  e.kind = static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile);
+  e.id = SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE | SND_OUTPUT_PROFILE_FLAG_TRANSITIONING |
+         SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING | SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE |
+         SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK | SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK |
+         SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND | 0x80000000u;
+  e.handleSlot = 0x0a1b2c3du;
+  e.detail = snd::cmd::PackOutputDevice(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH,
+                                        SND_SPEAKER_LAYOUT_SURROUND_7, 8);
+  // Names from the build tool's tables (DeviceKindName etc.); flags in the order LogEntryText lists them.
+  const std::string want = "output profile  profile 0a1b2c3d  device " + DeviceKindName(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES) +
+                           "/" + TransportName(SND_DEVICE_TRANSPORT_BLUETOOTH) + "/" +
+                           SpeakerLayoutName(SND_SPEAKER_LAYOUT_SURROUND_7) +
+                           "/8ch  flags device preview, transitioning, snapshot missing, surround, surround fallback, "
+                           "binaural fallback, manual profile not found, 0x80000000";
+  SND_CHECK(want.size() > 160u);
+  SND_CHECK_EQ(LogEntryText(e), want);
 }
