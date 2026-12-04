@@ -244,8 +244,12 @@ RecordingDescription DescribeRecording(const std::uint8_t* data, std::uint64_t b
       d.lostState = item.begin.lostState;
       d.beginBlock = item.begin.block;
     } else if (kind == ll::kRecordOutput) {
-      d.hasOutput = true;
-      d.output = item.output;
+      if (d.hasOutput) {
+        ++d.extraOutputs;  // only the first one is used (a replay refuses the recording, §9.4)
+      } else {
+        d.hasOutput = true;
+        d.output = item.output;
+      }
     } else if (kind == ll::kRecordCell) {
       ++d.startCells;
     } else if (kind == ll::kRecordOverride) {
@@ -299,6 +303,10 @@ std::string RecordingDescription::Text() const {
     }
     std::snprintf(t, sizeof t, "%.17g", output.playerOffsetSeconds);
     o << ", player offset " << t << " s\n";
+    if (extraOutputs != 0u) {
+      o << extraOutputs << " extra Output record" << (extraOutputs == 1u ? "" : "s")
+        << " (a replay refuses this recording, §9.4)\n";
+    }
   } else if (hasBegin) {
     o << "output profiles: no Output record (recorded before contract 1.3: replayed with profiles off)\n";
   }
@@ -397,7 +405,9 @@ ReplayComparison CompareRuns(const ReplayRun& a, const ReplayRun& b) {
     c.reasons.push_back("the output bits differ although 2.5's conditions hold");
   }
   if (!a.blockNumbersKept || !b.blockNumbersKept) {
-    c.reasons.push_back("the replay could not keep the recorded block numbers (bank loading took longer)");
+    c.reasons.push_back(
+        "the replay could not keep the recorded block numbers (loading the banks and settling the output profile "
+        "took more blocks than the recording's start allows, or the start is beyond maxAlignBlocks)");
   }
   c.ok = c.decisionsMatch && (c.bitsMatch || !c.bitExactExpected);
   return c;

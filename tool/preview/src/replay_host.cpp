@@ -174,6 +174,8 @@ bool Replay(const Recording& rec, const std::vector<ReportBank>& banks, const Re
   // no longer TRANSITIONING; registration and selection run in the same block). The alignment below often
   // renders enough blocks by itself, but not when the recording starts early or is not aligned. Bounded by
   // the longest transition core makes (10 s, livelink-protocol.md §9.6) and one more second.
+  // From-creation recordings are not settled: their banks load inside the recording
+  // (kReplayBankChanges, outside design.md 2.5).
   if (info.origin == static_cast<std::uint32_t>(ll::RecordOrigin::MidRun)) {
     std::vector<float> settle(std::size_t{host.BlockFrames()} * host.Channels());
     const std::uint64_t maxSettle = std::uint64_t{11} * replayCfg.sample_rate / bf + 1u;
