@@ -1736,6 +1736,207 @@ SND_TEST(IndepOutputProfile, DeviceInputSurvivesAFullCommandArena) {
   SND_CHECK(n > 10u);
 }
 
+namespace {
+// Fills the owner's command arena (and its reserve) with player-offset commands until the recorder refuses one:
+// a game that uses every byte of the arena. Returns the last offset that was accepted (bounded, named failure).
+double FillArena(snd_system* sys, std::uint32_t salt, bool* full) {
+  double last = -2.0;
+  *full = false;
+  for (std::uint32_t n = 0; n < 1000000u; ++n) {
+    const double x = 0.0001 * static_cast<double>((n + salt) % 1000u);
+    const snd_result res = snd_set_output_latency_offset(sys, x);
+    if (res == SND_ERR_COMMAND_BUFFER_FULL) {
+      *full = true;
+      return last;
+    }
+    if (res != SND_OK) break;
+    last = x;
+  }
+  SND_CHECK_MSG(*full, "the arena never reported COMMAND_BUFFER_FULL");
+  return last;
+}
+}  // namespace
+
+// The callback-order sentence and its exception (sonus.h, snd_set_device_callback): when the owner's command
+// arena is full, the automatic profile input of an update "is recorded again at the end of the same
+// snd_update(), after fn, and applies one update later". A game that fills the arena completely before EVERY
+// update therefore still gets the new device's profile: the report made before update k is in the device info
+// and the callback of update k, its input is recorded at the end of update k (core's publish has just emptied
+// the arena) and published by update k + 1, so the block rendered after update k + 1 applies it. Each later
+// device change follows the same way: the state never stays on an old device.
+SND_TEST(IndepOutputProfile, GameFillingTheArenaEveryUpdateStillGetsTheNewDevice) {
+  ProfRig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  DeviceCalls calls;
+  calls.sys = r.sys;
+  SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
+  r.Tick(2);
+  const std::uint32_t kinds[] = {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI,
+                                 SND_DEVICE_KIND_HEADPHONES};
+  std::uint32_t salt = 0;
+  // One frame of the game: fill the arena, then update and render one period.
+  const auto frame = [&](bool* full) {
+    const double last = FillArena(r.sys, salt++, full);
+    r.Tick();
+    return last;
+  };
+  for (const std::uint32_t kind : kinds) {
+    bool full = false;
+    frame(&full);  // the arena is full before the report as well
+    SND_REQUIRE(full);
+    const std::size_t before = calls.calls.size();
+    double last = FillArena(r.sys, salt++, &full);
+    SND_REQUIRE(full);
+    SND_REQUIRE_EQ(r.Report(kind), SND_OK);
+    r.Tick();  // update k: the arena is full when the input is first recorded
+    // The device info and the callback of update k already show the new device.
+    SND_CHECK_MSG(QueryDevice(r.sys).kind == kind, "kind %u: device info %u after update k", kind,
+                  QueryDevice(r.sys).kind);
+    SND_CHECK_MSG(calls.calls.size() == before + 1u && calls.calls.back().kind == kind,
+                  "kind %u: callbacks %zu (from %zu)", kind, calls.calls.size(), before);
+    last = frame(&full);  // update k + 1, with the arena full again before it
+    SND_REQUIRE(full);
+    const snd_output_profile_state s = r.State();
+    SND_CHECK_MSG(s.device_kind == kind, "kind %u: device_kind %u after update k + 1 (arena full before every update)",
+                  kind, s.device_kind);
+    CheckBuiltin(s, BuiltinOf(kind, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), "arena full every update");
+    // The game's own commands of that frame applied as well (nothing was lost to make room).
+    SND_CHECK_MSG(s.latency_offset_seconds == last, "kind %u: offset %.17g, last accepted %.17g", kind,
+                  s.latency_offset_seconds, last);
+    // It stays.
+    for (std::uint32_t t = 0; t < 6u; ++t) frame(&full);
+    SND_CHECK_EQ(r.State().device_kind, kind);
+  }
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
+}
+
+// A-1 as sonus.h now words it: snd_select_output_profile(kind != UNKNOWN, an id that is not loaded) gives
+// MANUAL_NOT_FOUND and "what it would choose for that kind" (not the device's choice), and a later device
+// change does not move it (MANUAL).
+SND_TEST(IndepOutputProfile, ManualKindWithAnIdNotLoadedUsesThatKind) {
+  struct Case {
+    std::uint32_t device, kind;
+  };
+  const Case cases[] = {{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER},
+                        {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HEADPHONES},
+                        {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_HDMI},
+                        {SND_DEVICE_KIND_HDMI, SND_DEVICE_KIND_SPEAKERS}};
+  for (const Case& k : cases) {
+    ProfRig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE_EQ(r.Report(k.device), SND_OK);
+    r.Tick();
+    r.SettleProfile();
+    SND_REQUIRE_EQ(snd_select_output_profile(r.sys, k.kind, 0xDEADBEEFu), SND_OK);
+    r.Tick();
+    r.SettleProfile();
+    char what[64];
+    std::snprintf(what, sizeof(what), "device %u, manual kind %u + unknown id", k.device, k.kind);
+    snd_output_profile_state s = r.State();
+    SND_CHECK_MSG(s.mode == SND_OUTPUT_PROFILE_MANUAL, "%s: mode %u", what, s.mode);
+    SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u, "%s: no MANUAL_NOT_FOUND", what);
+    SND_CHECK_MSG(s.source == SND_OUTPUT_PROFILE_SOURCE_BUILTIN && s.profile == 0u, "%s: source %u profile %u", what,
+                  s.source, s.profile);
+    SND_CHECK_MSG(s.device_kind == k.kind, "%s: device_kind %u", what, s.device_kind);
+    CheckBuiltin(s, BuiltinOf(k.kind, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), what);
+    // A later device change: still that kind, still not found.
+    SND_REQUIRE_EQ(r.Report(k.device == SND_DEVICE_KIND_HEADPHONES ? SND_DEVICE_KIND_HDMI : SND_DEVICE_KIND_HEADPHONES),
+                   SND_OK);
+    r.Tick(3);
+    r.SettleProfile();
+    s = r.State();
+    SND_CHECK_MSG(s.device_kind == k.kind, "%s: device_kind %u after a device change", what, s.device_kind);
+    SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u, "%s: flag lost", what);
+    CheckBuiltin(s, BuiltinOf(k.kind, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), what);
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  }
+}
+
+// The three setters themselves return SND_ERR_COMMAND_BUFFER_FULL when the arena and its reserve are full
+// (sonus.h: "the command was dropped at record time"; snd_set_output_profile_mode names it), and a refused
+// call changes nothing: after the next updates the mode, the selection and the offset are those of the last
+// accepted calls.
+SND_TEST(IndepOutputProfile, SettersReportAFullArenaAndChangeNothing) {
+  ProfRig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
+  r.Tick();
+  r.SettleProfile();
+  bool full = false;
+  const double last = FillArena(r.sys, 7u, &full);
+  SND_REQUIRE(full);
+  SND_CHECK_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_ERR_COMMAND_BUFFER_FULL);
+  SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_HEADPHONES, 0u), SND_ERR_COMMAND_BUFFER_FULL);
+  SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0u), SND_ERR_COMMAND_BUFFER_FULL);
+  SND_CHECK_EQ(snd_set_output_latency_offset(r.sys, 0.5), SND_ERR_COMMAND_BUFFER_FULL);
+  SND_CHECK(snd::SetOutputProfileMode(r.sys, snd::OutputProfileMode::Manual) == snd::Result::CommandBufferFull);
+  SND_CHECK(snd::SelectOutputProfile(r.sys, snd::DeviceKind::Hdmi) == snd::Result::CommandBufferFull);
+  SND_CHECK(snd::SetOutputLatencyOffset(r.sys, -0.5) == snd::Result::CommandBufferFull);
+  r.Tick(3);
+  r.SettleProfile();
+  const snd_output_profile_state s = r.State();
+  SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_AUTO);
+  SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
+  CheckBuiltin(s, BuiltinOf(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), "after FULL");
+  SND_CHECK_MSG(s.latency_offset_seconds == last, "offset %.17g, last accepted %.17g", s.latency_offset_seconds, last);
+  // With room again the same calls are accepted and apply.
+  SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_HEADPHONES, 0u), SND_OK);
+  r.Tick();
+  SND_CHECK_EQ(r.State().mode, SND_OUTPUT_PROFILE_MANUAL);
+  SND_CHECK_EQ(r.State().device_kind, SND_DEVICE_KIND_HEADPHONES);
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
+}
+
+// "Both 0: keep what is active now" called from inside the device callback, in the update that reports a new
+// device. The callback runs after that update's automatic input was recorded, but the state it can see (and
+// "what is active now") is the latest rendered block: the previous device's profile. The keep therefore keeps
+// that profile: MANUAL with the previous device's kind, no switch to the new device and back (change_count and
+// TRANSITIONING unchanged at every tick), while the device info shows the new device.
+SND_TEST(IndepOutputProfile, KeepFromInsideTheDeviceCallbackKeepsWhatWasActive) {
+  struct Case {
+    std::uint32_t from, to;
+  };
+  const Case cases[] = {{SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HEADPHONES},
+                        {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_HDMI}};
+  for (const Case& k : cases) {
+    ProfRig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE_EQ(r.Report(k.from), SND_OK);
+    r.Tick();
+    r.SettleProfile();
+    const snd_output_profile_state active = r.State();
+    DeviceCalls calls;
+    calls.sys = r.sys;
+    std::vector<snd_result> results;
+    calls.inside = [&](DeviceCalls& d, const snd_output_device_info& info) {
+      if (info.kind == k.to) results.push_back(snd_select_output_profile(d.sys, SND_DEVICE_KIND_UNKNOWN, 0u));
+    };
+    SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
+    SND_REQUIRE_EQ(r.Report(k.to), SND_OK);
+    for (std::uint32_t t = 0; t < kTransitionTicks + 8u; ++t) {
+      r.Tick();
+      const snd_output_profile_state s = r.State();
+      char what[64];
+      std::snprintf(what, sizeof(what), "keep inside the callback %u -> %u, tick %u", k.from, k.to, t);
+      SND_CHECK_MSG(s.device_kind == k.from, "%s: device_kind %u", what, s.device_kind);
+      SND_CHECK_MSG(s.change_count == active.change_count, "%s: change_count %u (was %u)", what, s.change_count,
+                    active.change_count);
+      SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u, "%s: TRANSITIONING", what);
+      CheckBuiltin(s, BuiltinOf(k.from, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), what);
+      if (t == 0u) SND_CHECK_MSG(s.mode == SND_OUTPUT_PROFILE_MANUAL, "%s: mode %u", what, s.mode);
+    }
+    SND_CHECK_EQ(QueryDevice(r.sys).kind, k.to);
+    SND_CHECK_EQ(calls.calls.size(), 1u);
+    SND_CHECK_EQ(results.size(), 1u);
+    for (const snd_result x : results) SND_CHECK_EQ(x, SND_OK);
+    SND_CHECK_EQ(calls.stateInside.size(), 1u);
+    if (!calls.stateInside.empty()) {
+      SND_CHECK_EQ(calls.stateInside[0].device_kind, k.from);  // what the game could see inside fn
+    }
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  }
+}
+
 // ================================================================================================
 // Threads: queries during switches, a second registered thread selecting while the owner updates (TSan)
 // ================================================================================================
@@ -1750,7 +1951,8 @@ SND_TEST(IndepOutputProfile, QueriesFromOtherThreadsDuringSwitchesAreNeverTorn) 
   std::atomic<std::uint32_t> badState{0};
   std::atomic<std::uint32_t> badPair{0};
   std::atomic<std::uint32_t> badBinaural{0};
-  auto querier = [&] {
+  std::atomic<std::uint32_t> readsOf[2] = {0u, 0u};
+  auto querier = [&](std::uint32_t who) {
     while (!stop.load()) {
       const snd_output_profile_state s = QueryState(r.sys);
       if (!StateWellFormed(s) || s.mode != SND_OUTPUT_PROFILE_AUTO) badState.fetch_add(1);
@@ -1764,30 +1966,46 @@ SND_TEST(IndepOutputProfile, QueriesFromOtherThreadsDuringSwitchesAreNeverTorn) 
       }
       if (!pair) badPair.fetch_add(1);
       const snd_binaural_info b = QueryBinaural(r.sys);
+      // The relations types.h defines between the fields of one snd_binaural_info, for the scene's single real
+      // voice on the VOICE path: capacity / path / quality / render fixed at create; mode_weight in [0, 1];
+      // requested 0 or 1; voice_limit "capacity, LOD" so at most capacity; voices_binaural "real voices with
+      // weight > 0" so at most the one real voice (and the documented capacity + max(1, capacity / 2));
+      // voices_full "weight 1" so never above voices_binaural (F-2, fixed in core 5b08c93: now asserted).
       const bool binOk = b.struct_size == kBinauralSize && b.mode_weight >= 0.0f && b.mode_weight <= 1.0f &&
                          b.voices_binaural <= b.capacity + std::max(1u, b.capacity / 2u) &&
-                         b.path == SND_BINAURAL_PATH_VOICE && b.capacity == 16u;
+                         b.path == SND_BINAURAL_PATH_VOICE && b.capacity == 16u && b.render_channels == 2u &&
+                         b.quality == SND_BINAURAL_QUALITY_PINNA && b.requested <= 1u && b.voice_limit <= b.capacity &&
+                         b.voices_binaural <= 1u;
       if (!binOk) badBinaural.fetch_add(1);
-      // voices_full <= voices_binaural holds within one block; a reader can see fields of two blocks (reported
-      // to the orchestrator, finding F-2): counted here, not asserted.
       if (b.voices_full > b.voices_binaural) bad.fetch_add(1);
       reads.fetch_add(1);
+      readsOf[who].fetch_add(1);
     }
   };
-  std::thread q1(querier);
-  std::thread q2(querier);
-  for (std::uint32_t i = 0; i < 40u || reads.load() < 1000u; ++i) {  // at least 1000 reads, whatever the load
+  std::thread q1(querier, 0u);
+  std::thread q2(querier, 1u);
+  // At least 40 device switches, and at least kMinReads reads by EACH reader while they run (bounded: a reader
+  // that never gets there fails by name).
+  constexpr std::uint32_t kMinReads = 1000u;
+  bool enough = false;
+  for (std::uint32_t i = 0; i < 40u || !enough; ++i) {
+    if (i >= 20000u) break;
     SND_REQUIRE_EQ(r.Report(i % 2u == 0u ? SND_DEVICE_KIND_HEADPHONES : SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
     r.Tick(1u + i % 7u);
+    enough = readsOf[0].load() >= kMinReads && readsOf[1].load() >= kMinReads;
   }
   stop.store(true);
   q1.join();
   q2.join();
+  SND_CHECK_MSG(enough, "reads per reader %u / %u, at least %u each expected", readsOf[0].load(), readsOf[1].load(),
+                kMinReads);
   SND_CHECK_EQ(badState.load(), 0u);
   SND_CHECK_EQ(badPair.load(), 0u);
   SND_CHECK_EQ(badBinaural.load(), 0u);
+  SND_CHECK_MSG(bad.load() == 0u, "voices_full > voices_binaural in %u of %u reads", bad.load(), reads.load());
   if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
-    std::printf("queries: %u reads, voices_full > voices_binaural in %u\n", reads.load(), bad.load());
+    std::printf("queries: %u reads (%u / %u), voices_full > voices_binaural in %u\n", reads.load(),
+                readsOf[0].load(), readsOf[1].load(), bad.load());
   }
   SND_CHECK(reads.load() > 0u);
   SND_CHECK_EQ(r.refillTimeouts, 0u);
