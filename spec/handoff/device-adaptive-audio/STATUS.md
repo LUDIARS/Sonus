@@ -231,7 +231,7 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 ### 負荷がかかると落ちることがあるテスト（main にもとからある）
 
 - `livelink_v11_record_test`（`TwoReplaysMakeTheSameDecisions`、`stops == 1` の検査）: 負荷をかけて 300 回ずつ回すと、main（979a121）で 1 回、06 を入れたあとで 2 回落ちた。同じ検査で落ちる。サンプルの不一致ではなく、判断の記録のタイミングの揺れ。今回の変更が原因ではない。メモリ検査（初期化されていない値の読み出し）でもエラーは無い。
-- `physics_indep_recheck`: clang で全テストを 4 並列で回したときに 1 回落ちた。今回の変更は physics に触っていない。
+- `physics_indep_recheck`: clang で全テストを 4 並列で回したときに 1 回落ちた。今回の変更は physics に触っていない。2026-12-03 の CI 47229610798 の clang でも 1 回落ちた（`CoreStateIsNoneUntilApplied`、`indep_recheck_test.cpp:113`、`early == 0u`、実際は 1）。CI の条件（CAP_SYS_NICE を外して 1 コア、7 節）で統括が 11b26c4 の gcc Debug のバイナリを 30 回回して、落ちたのは 0 回。`api_indep_output_profile_test` とは別の原因と見る（未特定）。
 - `physics_indep_play`、`physics_bank_test`、`physics_playback_test`、`livelink_indep_s7_live_test`、`api_indep_runtime_test`: 全テストを並列で回したときに、それぞれ 1 回ずつ落ちた。どれも単独では 5 回中 5 回通る。今回の変更は physics と livelink に触っていない（api_indep_runtime_test は既存のテスト）。
 
 - `physics_indep_final`（`IndepFinal.Defect_LongSuspendWithPhysicsCannotResume`、`indep_final_test.cpp:425` の `f.Ok()`）: 2026-12-03 に 09 の独立テスト側が gcc の Release（-O3）で全テストを 4 並列で回したとき（ほかのビルドも同時に動いていた）に 1 回落ちた。単独では 5 回中 5 回通った。今回の変更は physics に触っていない。
