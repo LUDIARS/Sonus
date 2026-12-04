@@ -128,6 +128,7 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 - Praesidium は実行した場所に `logs/contracts.jsonl` を書く。リポジトリの外から実行し、`logs/` をコミットしない。
 - Praesidium の基準は 979a121（`FINAL.md` の「base 979a121 (= origin/main)」）。12-04 07:51 UTC に main が 608b615 へ進んだので、`--base origin/main` では main 側の変更（`dsp/test/indep_convolution_test.cpp` など）まで差分に入り、`native.configuration-required` の error になる（統括が 5753643 で確かめた: status error、nativeUnits 0）。それより前の結果の「基準 origin/main」は 979a121 のこと。基準の参照がクローンに無いと、変更分だけでなくリポジトリ全体を対象にしてエラーを返す: 浅いクローンでは 979a121 まで取得する。
 - Praesidium は clang の静的解析も走らせる。テストで `new` したものを検査のマクロの前に生のポインタで持つと、途中で抜ける経路があるので「解放漏れの可能性」として落ちる。確保は必ず RAII で持つ。
+- Tela の画面の単位（`tool/ui/src/kit.cpp`、`image_file.cpp` と 11 が足す画面のファイル）は `"packages": ["tela"]` を持つ。この環境には Tela のヘッダの包みが無いので、これらの単位が差分に入ると Praesidium は全体を `error`（inspection incomplete、`header package not installed on inspection host`）で返す。ツールの core のヘッダを変えただけでは入らない（統括が fdcedb8 の写しで `tool/include/snd/tool/preview.hpp` にコメントを 1 行足して確かめた: passed、単位 170、`tool/ui` の単位は入らなかった）。11 の画面のコミットのあとは、この環境の Praesidium は error になる。そのときは、(1) 結果をそのまま書く、(2) 画面のコミットの 1 つ前のコミットでの passed の行を並べて書く、(3) それより後のコードの変更は、`tool/ui` のファイルを画面のコミットの前の状態に戻し、画面の新しい単位を `praesidium.json` から外した写し（push しない）で回し、「参考（Tela の単位を外した写し）」として書く。この参考の結果を passed とはみなさず、完了の条件にも数えない。単位を外したり偽の包みを置いたりしたものを push しない。Tela のヘッダは持ち込まない（オーナーの判断待ち、下の「オーナーに決めてもらうこと」）。
 - 凍結ヘッダの差分は追加だけであること: `git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'` に出るのは、指示書が名指しした行だけ。
 - ほかの構成（clang、サニタイザ、ツール、MinGW）は `FINAL.md` 4 節。MinGW は `-DSND_WERROR=OFF` が要る（既存のコードが警告を出す）。
 - 反証をかけるときは、対象のコミットを `git worktree add --detach` で別の場所に固定し、そこを読むだけにする（作業ツリーは push のたびに動くので）。
@@ -169,6 +170,8 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 `FINAL.md` 6 節の O1〜O15。どれも既定の案で進めている。大きいものは、契約の版（1.3 は段階 7 の未採番の追加のために取ってあった番号）、Bluetooth（形が不明）を自動ではバイノーラルにしないこと、Lorica を足さないこと（指示書 5 節と違う）。
 
 12-04 に足したもの: main が 608b615 へ進んだ（上の「main が進んだこと」）。PR #17 を main に入れるには main の取り込みが要り、そのとき `ci.yml` は消え、`praesidium.json` はぶつかる（main の生成の仕組みで作り直すことになる）。既定の案: 作業の間は取り込まず、979a121 を基準に検証を終え、最後の報告でこの点を知らせる。取り込むかどうか、取り込んだあとの検証を CI でなく Revisor の審査で行うかは、オーナーが決める。
+
+12-04 に足したもの（2 つめ）: Praesidium で Tela の画面の単位を確かめるには、検査する機械に `tela` のヘッダの包み（`praesidium.host.json` の `includePackages`、または Structor で審査したヘッダ）が要る。Tela は別のリポジトリのコードなので、この作業では持ち込まない（持ち込むなら Structor を通し、審査の記録は人が行う）。既定の案: 持ち込まない。11 の画面のコミットのあと、この環境の Praesidium は error になるので、11 と最後の Praesidium は「Tela の単位だけ未確認」として報告し、ほかの単位は 3 節の参考の実行で確かめる。オーナーの審査の機械（`tela` の包みがある）で Praesidium を回せば、Tela の単位も確かめられる。この点が決まるまで、11 と最後の確認は「完了」にしない。
 
 ### 01（契約 1.3）の反証の結果
 
