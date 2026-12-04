@@ -225,7 +225,7 @@ bool CoreAudioOutputDevice::Reconfigure(std::uint32_t channels) noexcept {
   return true;
 }
 
-void CoreAudioOutputDevice::ApplyChannelsAndAnnounce(std::uint32_t channels) noexcept {
+void CoreAudioOutputDevice::ApplyChannelsAndAnnounce(std::uint32_t channels, bool publishInfo) noexcept {
   // channels == 0: the client layout is kept. Otherwise switch it; a failed
   // switch is reported as LOST (never silent output without an event).
 #if TARGET_OS_IPHONE
@@ -239,12 +239,12 @@ void CoreAudioOutputDevice::ApplyChannelsAndAnnounce(std::uint32_t channels) noe
       PostEvent(DeviceEventKind::Lost, 0, 0, 0);
       return;
     }
-    RefreshRoute();
+    RefreshRoute(publishInfo);
     PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
     if (restart) StartUnit();
     return;
   }
-  RefreshRoute();
+  RefreshRoute(publishInfo);
   PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
 }
 
@@ -432,15 +432,19 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
       want = s.outputChannels <= SND_MAX_CHANNELS ? s.outputChannels : SND_MAX_CHANNELS;
     }
     const std::uint32_t reason = session_.LastRouteReason();
-    if (want != 0u && want != clientChannels_) {
-      ApplyChannelsAndAnnounce(want);  // CHANGED (or LOST) before the unit restarts
+    // A route that ends in LOST (reason 7) neither switches channels nor is published, nor is a
+    // route published while the media services are lost: the LOST keeps the last published device
+    // (FINAL.md S2; PlanIosRouteChange, fix R-1). Otherwise a port change with the same format
+    // (speaker -> headphones) now counts as "differs" and gives CHANGED (RouteChangeEvent itself is
+    // unchanged).
+    const IosRoutePlan plan = PlanIosRouteChange(reason, lost_, want != 0u && want != clientChannels_);
+    if (plan.action == IosRouteAction::SwitchChannels) {
+      ApplyChannelsAndAnnounce(want, plan.publishInfo);  // CHANGED (or LOST) before the unit restarts
+    } else if (plan.action == IosRouteAction::LostOnly) {
+      RefreshRoute(false);  // period / latency as before; the route is not published
+      PostEvent(DeviceEventKind::Lost, 0, 0, 0);
     } else {
-      // A route that ends in LOST is not published, nor one while the media services are lost:
-      // the LOST keeps the last published device (FINAL.md S2). Otherwise a port change with the
-      // same format (speaker -> headphones) now counts as "differs" and gives CHANGED
-      // (RouteChangeEvent itself is unchanged).
-      const bool lostRoute = IosRouteChangeIsLost(reason);
-      const bool endpoint = RefreshRoute(!lostRoute && !lost_);
+      const bool endpoint = RefreshRoute(plan.publishInfo);
       const bool formatDiffers = Channels() != oldChannels || SampleRate() != oldRate || PeriodFrames() != oldPeriod;
       const std::uint32_t ev = IosRouteChangeEvent(reason, endpoint, formatDiffers);
       if (ev == SND_DEVICE_EVENT_LOST) {

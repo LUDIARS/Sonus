@@ -101,7 +101,8 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
   // the caller posts). true = the published info or the latency changed.
   bool RefreshRoute(bool publishInfo = true) noexcept;
   bool Reconfigure(std::uint32_t channels) noexcept;  // new client channel count (stop, re-init; not restarted)
-  void ApplyChannelsAndAnnounce(std::uint32_t channels) noexcept;  // switch, CHANGED, then restart (LOST on failure)
+  // Switch, CHANGED, then restart (LOST on failure). publishInfo: RefreshRoute(publishInfo).
+  void ApplyChannelsAndAnnounce(std::uint32_t channels, bool publishInfo = true) noexcept;
   void StopUnit() noexcept;         // AudioOutputUnitStop + wait for the last render to finish
   bool StartUnit() noexcept;
   void RefreshWorkgroup() noexcept;
