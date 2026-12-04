@@ -446,10 +446,11 @@ void WasapiOutputDevice::MaybeRefreshEndpoint() noexcept {
   const bool changed = PublishDeviceInfo(MapWindowsEndpoint(endpointRaw_));
   // UNVERIFIED(duration of the registry-backed property-store read on the render thread): the stat
   // is for the hardware check; if it is not far below one period, move the read to a helper thread.
+  // Only a re-read on a running stream counts (it delays the next refill): fix R-2.
   const std::uint64_t dt = MonotonicNanoseconds() - t0;
-  if (dt > statInfoRefreshMaxNs_.load(std::memory_order_relaxed)) {
-    statInfoRefreshMaxNs_.store(dt, std::memory_order_relaxed);
-  }
+  const std::uint64_t oldMax = statInfoRefreshMaxNs_.load(std::memory_order_relaxed);
+  const std::uint64_t newMax = NextInfoRefreshMaxNs(oldMax, dt, streamRunning_);
+  if (newMax != oldMax) statInfoRefreshMaxNs_.store(newMax, std::memory_order_relaxed);
   if (changed) {
     PostEvent(DeviceEventKind::Changed, channels_.load(std::memory_order_relaxed), rate_.load(std::memory_order_relaxed),
               period_.load(std::memory_order_relaxed));
