@@ -136,6 +136,8 @@ void CoreAudioOutputDevice::RefreshWorkgroup() noexcept {
   PublishWorkgroup(g);
 }
 
+// UNVERIFIED(not built: no Apple SDK here): the device-info publishes of RefreshRoute (iOS
+// MapIosRoute(s.route), macOS MacQueryEndpoint + MapMacEndpoint) are only reviewed.
 bool CoreAudioOutputDevice::RefreshRoute(bool publishInfo) noexcept {
   const double oldLatency = latency_.load(std::memory_order_relaxed);
   const std::uint32_t oldLatencyFrames = latencyFrames_.load(std::memory_order_relaxed);
@@ -225,27 +227,25 @@ bool CoreAudioOutputDevice::Reconfigure(std::uint32_t channels) noexcept {
   return true;
 }
 
-void CoreAudioOutputDevice::ApplyChannelsAndAnnounce(std::uint32_t channels, bool publishInfo) noexcept {
-  // channels == 0: the client layout is kept. Otherwise switch it; a failed
-  // switch is reported as LOST (never silent output without an event).
+// UNVERIFIED(not built: no Apple SDK here): the lost-state handling (AppleLostState, the macOS
+// event plan, the iOS route plan) is only reviewed; the plans themselves are tested on Linux.
+void CoreAudioOutputDevice::ReinitAndAnnounce(std::uint32_t channels) noexcept {
+  // A failed re-initialisation is reported as LOST (never silent output without an event); the
+  // lost state then lasts until a later re-initialisation succeeds (endpoint_logic.hpp).
 #if TARGET_OS_IPHONE
   const bool restart = wantRunning_ && !interrupted_;
 #else
   const bool restart = wantRunning_;
 #endif
-  if (channels != 0u && channels != clientChannels_) {
-    if (!Reconfigure(channels)) {
-      lost_ = true;
-      PostEvent(DeviceEventKind::Lost, 0, 0, 0);
-      return;
-    }
-    RefreshRoute(publishInfo);
-    PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
-    if (restart) StartUnit();
+  const bool ok = Reconfigure(channels);
+  lost_ = LostStateAfterReinit(lost_, ok);
+  if (!ok) {
+    PostEvent(DeviceEventKind::Lost, 0, 0, 0);
     return;
   }
-  RefreshRoute(publishInfo);
+  RefreshRoute(true);  // publish, then CHANGED, then the restart (FINAL.md S2, D-62)
   PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
+  if (restart) StartUnit();
 }
 
 bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void* user) {
@@ -257,7 +257,7 @@ bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void
   callbackUser_ = user;
   written_.store(0, std::memory_order_relaxed);
   ResetClock();
-  lost_ = false;
+  lost_ = AppleLostState{false, false};
   followDefault_ = optionName_.Empty() && desc.device_index == 0u;
 #if TARGET_OS_IPHONE
   // iOS cannot choose the route (AVAudioSession does): only the default
@@ -286,6 +286,11 @@ bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void
     device_ = dev;
     if (!MacDeviceUid(dev, deviceUid_, sizeof(deviceUid_))) deviceUid_[0] = '\0';
   }
+  // Listen before BuildUnit reads the device (fix apple-2, as iOS and WASAPI do): a change during
+  // the read is queued (dispatch_async_f) and handled after control_ is released. Following the
+  // default, RefreshRoute's Retarget moves the device listeners onto the real device before
+  // MacQueryEndpoint reads it.
+  watch_.Start(followDefault_ ? 0 : device_, &CoreAudioOutputDevice::OnOsEvent, this);
 #endif
   if (!BuildUnit()) {
     unit_.Dispose();
@@ -293,12 +298,11 @@ bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void
     session_.StopObserving();
     if (sessionActive_) session_.Deactivate();
     sessionActive_ = false;
+#else
+    watch_.Stop();
 #endif
     return false;
   }
-#if !TARGET_OS_IPHONE
-  watch_.Start(device_, &CoreAudioOutputDevice::OnOsEvent, this);
-#endif
   open_ = true;
   return true;
 }
@@ -318,7 +322,7 @@ bool CoreAudioOutputDevice::Start() {
     return true;
   }
 #endif
-  if (lost_ || running_.load(std::memory_order_relaxed)) return true;  // a lost device starts when back
+  if (lost_.lost || running_.load(std::memory_order_relaxed)) return true;  // a lost device starts when back
   if (!StartUnit()) {
     wantRunning_ = false;
     return false;
@@ -384,19 +388,20 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
   const std::uint32_t oldPeriod = period_.load(std::memory_order_relaxed);
 #if TARGET_OS_IPHONE
   if ((bits & kIosMediaLost) != 0u) {
-    lost_ = true;
+    lost_ = LostStateAfterGone();  // cause (i): only the media-services reset ends it
     PostEvent(DeviceEventKind::Lost, 0, 0, 0);
   }
   if ((bits & kIosMediaReset) != 0u) {
     // Every audio object is invalid: rebuild the session and the unit.
-    if (!lost_) PostEvent(DeviceEventKind::Lost, 0, 0, 0);
+    if (!lost_.lost) PostEvent(DeviceEventKind::Lost, 0, 0, 0);
     StopUnit();
     unit_.Dispose();
     ReleaseWorkgroups();
-    lost_ = true;
-    if ((!manageSession_ || session_.Activate(category_, request_.sample_rate, request_.period_frames)) &&
-        BuildUnit()) {
-      lost_ = false;
+    lost_ = LostStateAfterGone();
+    const bool rebuilt =
+        (!manageSession_ || session_.Activate(category_, request_.sample_rate, request_.period_frames)) && BuildUnit();
+    lost_ = LostStateAfterRebuild(lost_, rebuilt);
+    if (rebuilt) {
       statReopens_.fetch_add(1, std::memory_order_relaxed);
       PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
       if (wantRunning_) StartUnit();
@@ -432,19 +437,23 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
       want = s.outputChannels <= SND_MAX_CHANNELS ? s.outputChannels : SND_MAX_CHANNELS;
     }
     const std::uint32_t reason = session_.LastRouteReason();
-    // A route that ends in LOST (reason 7) neither switches channels nor is published, nor is a
-    // route published while the media services are lost: the LOST keeps the last published device
-    // (FINAL.md S2; PlanIosRouteChange, fix R-1). Otherwise a port change with the same format
-    // (speaker -> headphones) now counts as "differs" and gives CHANGED (RouteChangeEvent itself is
-    // unchanged).
-    const IosRoutePlan plan = PlanIosRouteChange(reason, lost_, want != 0u && want != clientChannels_);
-    if (plan.action == IosRouteAction::SwitchChannels) {
-      ApplyChannelsAndAnnounce(want, plan.publishInfo);  // CHANGED (or LOST) before the unit restarts
-    } else if (plan.action == IosRouteAction::LostOnly) {
+    // PlanIosRouteChange (fixes R-1 and apple-1): while the media services are lost nothing is
+    // posted or published; a route that ends in LOST (reason 7) neither switches channels nor is
+    // published; after a failed re-initialisation any other route change re-initialises the unit,
+    // also with the same channel count. Otherwise a port change with the same format (speaker ->
+    // headphones) counts as "differs" and gives CHANGED (RouteChangeEvent itself is unchanged).
+    // UNVERIFIED(not built: no Apple SDK here): this call site is only reviewed.
+    const IosRouteAction action =
+        PlanIosRouteChange(reason, LostStateIsGone(lost_), lost_.unitFailed, ChannelsDiffer(want, clientChannels_));
+    if (action == IosRouteAction::Ignore) {
+      RefreshRoute(false);  // period / latency as before; no event, nothing published
+    } else if (action == IosRouteAction::Reinit) {
+      ReinitAndAnnounce(ReinitChannels(want, clientChannels_));  // CHANGED (or LOST) before the restart
+    } else if (action == IosRouteAction::LostOnly) {
       RefreshRoute(false);  // period / latency as before; the route is not published
       PostEvent(DeviceEventKind::Lost, 0, 0, 0);
     } else {
-      const bool endpoint = RefreshRoute(plan.publishInfo);
+      const bool endpoint = RefreshRoute(true);
       const bool formatDiffers = Channels() != oldChannels || SampleRate() != oldRate || PeriodFrames() != oldPeriod;
       const std::uint32_t ev = IosRouteChangeEvent(reason, endpoint, formatDiffers);
       if (ev == SND_DEVICE_EVENT_LOST) {
@@ -456,56 +465,66 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
   }
 #else
   (void)oldChannels;
-  if ((bits & kMacDefaultChanged) != 0u && followDefault_) {
-    // DefaultOutput already moved to the new device; adopt its format.
+  // UNVERIFIED(not built: no Apple SDK here): the macOS event plan and the endpoint branch are only
+  // reviewed; MacEventPlan is tested on Linux. Each step is asked with the lost state of the moment.
+  MacEventPlan plan((bits & kMacDefaultChanged) != 0u, (bits & kMacDevicesChanged) != 0u,
+                    (bits & kMacDeviceDied) != 0u, (bits & kMacDeviceFormat) != 0u,
+                    (bits & kMacDeviceEndpoint) != 0u, followDefault_);
+  if (plan.DefaultRuns(LostStateIsGone(lost_))) {
+    // DefaultOutput already moved to the new device; adopt its format. After a failed
+    // re-initialisation the unit is re-initialised also with the same channel count.
     const AudioObjectID dev = unit_.CurrentDevice();
     MacDeviceInfo info;
     std::uint32_t want = 0;
     if (dev != 0 && MacQueryDevice(dev, &info) && request_.channels == 0u && info.outputChannels != 0u) {
       want = info.outputChannels <= SND_MAX_CHANNELS ? info.outputChannels : SND_MAX_CHANNELS;
     }
-    lost_ = false;
     statReopens_.fetch_add(1, std::memory_order_relaxed);
-    ApplyChannelsAndAnnounce(want);  // CHANGED before the restart; LOST if the switch fails
-  }
-  if ((bits & kMacDeviceDied) != 0u && !followDefault_) {
-    MacDeviceInfo info;
-    if (!MacQueryDevice(device_, &info) || !info.alive) {
-      if (!lost_) PostEvent(DeviceEventKind::Lost, 0, 0, 0);
-      lost_ = true;
+    if (MacEventPlan::DefaultReinits(lost_.unitFailed, ChannelsDiffer(want, clientChannels_))) {
+      ReinitAndAnnounce(ReinitChannels(want, clientChannels_));  // CHANGED before the restart; LOST on failure
+    } else {
+      RefreshRoute();  // publish, then CHANGED (not lost here)
+      PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
     }
   }
-  if ((bits & kMacDevicesChanged) != 0u && lost_ && !followDefault_ && reopenOnLoss_ && deviceUid_[0] != '\0') {
+  if (plan.ChecksAlive()) {
+    MacDeviceInfo info;
+    const bool alive = MacQueryDevice(device_, &info) && info.alive;
+    const MacDiedAction died = MacEventPlan::DiedAction(alive, lost_.lost);
+    if (died == MacDiedAction::MarkGoneAndPostLost) PostEvent(DeviceEventKind::Lost, 0, 0, 0);
+    if (died != MacDiedAction::None) lost_ = LostStateAfterGone();
+  }
+  if (plan.Rebuilds(LostStateIsGone(lost_), reopenOnLoss_, deviceUid_[0] != '\0')) {
     AudioObjectID dev = 0;
     if (MacFindDeviceByUid(deviceUid_, &dev)) {
-      // The same device (UID) is back with a new object id: rebuild on it.
+      // The same device (UID) is back with a new object id: rebuild on it. The listeners move first
+      // (fix apple-2): a change during BuildUnit's read is queued and handled afterwards.
       StopUnit();
       unit_.Dispose();
       device_ = dev;
-      if (BuildUnit()) {
-        lost_ = false;
-        watch_.Retarget(device_);
+      watch_.Retarget(device_);
+      const bool rebuilt = BuildUnit();
+      lost_ = LostStateAfterRebuild(lost_, rebuilt);
+      if (rebuilt) {
         statReopens_.fetch_add(1, std::memory_order_relaxed);
         PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
         if (wantRunning_) StartUnit();
       }
     }
   }
-  const bool formatHandled = (bits & kMacDeviceFormat) != 0u && (bits & kMacDefaultChanged) == 0u;
-  if (formatHandled) {
-    // RefreshRoute also publishes the device info; when it (or the latency) changed - for example an
-    // endpoint bit coalesced with this format bit - the CHANGED below announces it.
-    // Not published while the chosen device is lost (FINAL.md S2).
-    const bool refreshed = RefreshRoute(!lost_);
-    if (refreshed || PeriodFrames() != oldPeriod || SampleRate() != oldRate) {
+  // Format: runs unless the default branch actually ran (fix R-5: a format bit coalesced with a
+  // default-change bit on a chosen device is no longer dropped). While lost it only keeps period
+  // and latency: nothing is published and no CHANGED is posted (fix apple-1).
+  if (plan.FormatRuns()) {
+    const bool refreshed = RefreshRoute(MacEventPlan::FormatPublishes(lost_.lost));
+    if (MacEventPlan::FormatPostsChanged(lost_.lost, refreshed, PeriodFrames() != oldPeriod, SampleRate() != oldRate)) {
       PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
     }
   }
   // Device info (WP-03): data source / preferred layout changed with no format change. When the
-  // default-change or the format branch above ran, it has already refreshed and announced.
-  // Not while the chosen device is lost: a CHANGED would announce a device that does not play.
-  const bool defaultHandled = (bits & kMacDefaultChanged) != 0u && followDefault_;
-  if ((bits & kMacDeviceEndpoint) != 0u && !defaultHandled && !formatHandled && !lost_) {
+  // default-change or the format branch above ran, it has already refreshed. Not while lost: a
+  // CHANGED would announce a device that does not play.
+  if (plan.EndpointRuns(lost_.lost)) {
     if (RefreshRoute()) PostEvent(DeviceEventKind::Changed, Channels(), SampleRate(), PeriodFrames());
   }
 #endif

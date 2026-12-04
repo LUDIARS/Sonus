@@ -366,33 +366,188 @@ SND_TEST(OsGlueApple, RouteRefreshResult) {
 
 // ---- fixes after the independent test (reports/WP-03.md, R-1 and R-2) ----
 
-// R-1: reason 7 (no suitable route) gives LOST without a channel switch and without a publish, in
-// both branches (also when the channel count changed); nothing is published while the media
-// services are lost; otherwise the behaviour of 979a121 (switch when the count differs, else
-// refresh and decide by RouteChangeEvent) with a publish.
+// R-1 and the review (apple-1, logic-2): the iOS route change, every combination. While the media
+// services are lost nothing is posted or published (Ignore); reason 7 (no suitable route) gives
+// LOST without a channel switch and without a publish (LostOnly); after a failed
+// re-initialisation (unitFailed) every other route change re-initialises the unit, also with the
+// same channel count (Reinit); otherwise a changed channel count re-initialises and the same count
+// refreshes and decides by RouteChangeEvent (Refresh).
 SND_TEST(OsGlueApple, IosRouteChangePlan) {
   using coreaudio::IosRouteAction;
   using coreaudio::PlanIosRouteChange;
-  for (bool mediaLost : {false, true}) {
-    for (bool channelsDiffer : {false, true}) {
-      const auto p = PlanIosRouteChange(7u, mediaLost, channelsDiffer);
-      SND_CHECK(p.action == IosRouteAction::LostOnly);
-      SND_CHECK(!p.publishInfo);
+  // {mediaLost, unitFailed, channelsDiffer} -> action for reasons other than 7, and for reason 7.
+  struct Row {
+    bool mediaLost, unitFailed, channelsDiffer;
+    IosRouteAction other, reason7;
+  };
+  const Row table[] = {
+      {false, false, false, IosRouteAction::Refresh, IosRouteAction::LostOnly},
+      {false, false, true, IosRouteAction::Reinit, IosRouteAction::LostOnly},
+      {false, true, false, IosRouteAction::Reinit, IosRouteAction::LostOnly},  // same count after a failure
+      {false, true, true, IosRouteAction::Reinit, IosRouteAction::LostOnly},
+      {true, false, false, IosRouteAction::Ignore, IosRouteAction::Ignore},  // media services lost
+      {true, false, true, IosRouteAction::Ignore, IosRouteAction::Ignore},
+      {true, true, false, IosRouteAction::Ignore, IosRouteAction::Ignore},
+      {true, true, true, IosRouteAction::Ignore, IosRouteAction::Ignore},
+  };
+  for (const Row& row : table) {
+    for (std::uint32_t r = 0; r <= 9u; ++r) {
+      const IosRouteAction want = r == 7u ? row.reason7 : row.other;
+      SND_CHECK(PlanIosRouteChange(r, row.mediaLost, row.unitFailed, row.channelsDiffer) == want);
     }
   }
-  for (std::uint32_t r : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u}) {
-    auto p = PlanIosRouteChange(r, false, true);
-    SND_CHECK(p.action == IosRouteAction::SwitchChannels);
-    SND_CHECK(p.publishInfo);
-    p = PlanIosRouteChange(r, false, false);
-    SND_CHECK(p.action == IosRouteAction::Refresh);
-    SND_CHECK(p.publishInfo);
-    p = PlanIosRouteChange(r, true, true);
-    SND_CHECK(p.action == IosRouteAction::SwitchChannels);
-    SND_CHECK(!p.publishInfo);
-    p = PlanIosRouteChange(r, true, false);
-    SND_CHECK(p.action == IosRouteAction::Refresh);
-    SND_CHECK(!p.publishInfo);
+}
+
+// The lost state: which cause, and what ends it (apple-1; the iOS lost_ that a successful
+// re-initialisation never cleared).
+SND_TEST(OsGlueApple, LostStateTransitions) {
+  using coreaudio::AppleLostState;
+  const AppleLostState none{false, false};
+  const AppleLostState gone{true, false};
+  const AppleLostState failed{true, true};
+  const auto same = [](AppleLostState a, AppleLostState b) { return a.lost == b.lost && a.unitFailed == b.unitFailed; };
+  SND_CHECK(!coreaudio::LostStateIsGone(none));
+  SND_CHECK(coreaudio::LostStateIsGone(gone));
+  SND_CHECK(!coreaudio::LostStateIsGone(failed));
+  SND_CHECK(same(coreaudio::LostStateAfterGone(), gone));  // also replaces a unit failure
+  for (const AppleLostState before : {none, failed}) {
+    SND_CHECK(same(coreaudio::LostStateAfterReinit(before, true), none));  // success ends the lost state
+    SND_CHECK(same(coreaudio::LostStateAfterReinit(before, false), failed));
+  }
+  for (const AppleLostState before : {none, gone, failed}) {
+    SND_CHECK(same(coreaudio::LostStateAfterRebuild(before, true), none));
+    SND_CHECK(same(coreaudio::LostStateAfterRebuild(before, false), before));
+  }
+  // The channel count of a re-initialisation: the wanted one, else the current one.
+  SND_CHECK_EQ(coreaudio::ReinitChannels(6u, 2u), 6u);
+  SND_CHECK_EQ(coreaudio::ReinitChannels(0u, 2u), 2u);
+  SND_CHECK_EQ(coreaudio::ReinitChannels(2u, 2u), 2u);
+  SND_CHECK(coreaudio::ChannelsDiffer(6u, 2u));
+  SND_CHECK(!coreaudio::ChannelsDiffer(2u, 2u));
+  SND_CHECK(!coreaudio::ChannelsDiffer(0u, 2u));  // nothing wanted: no switch
+}
+
+namespace {
+// The bits of one macOS ProcessEvents pass and the device mode, enumerated.
+struct MacBits {
+  bool defaultChanged, devicesChanged, died, format, endpoint, followDefault;
+};
+template <typename Fn>
+void ForEachMacBits(Fn fn) {
+  for (std::uint32_t m = 0; m < 64u; ++m) {
+    fn(MacBits{(m & 1u) != 0u, (m & 2u) != 0u, (m & 4u) != 0u, (m & 8u) != 0u, (m & 16u) != 0u, (m & 32u) != 0u});
+  }
+}
+coreaudio::MacEventPlan MakePlan(const MacBits& b) {
+  return coreaudio::MacEventPlan(b.defaultChanged, b.devicesChanged, b.died, b.format, b.endpoint, b.followDefault);
+}
+}  // namespace
+
+// macOS step 1, the default output changed: runs only when following the default and not gone;
+// re-initialises after a failure also with the same channel count.
+SND_TEST(OsGlueApple, MacDefaultChangeStep) {
+  ForEachMacBits([](const MacBits& b) {
+    for (bool gone : {false, true}) {
+      auto plan = MakePlan(b);
+      const bool want = b.defaultChanged && b.followDefault && !gone;
+      SND_CHECK_EQ(plan.DefaultRuns(gone), want);
+    }
+  });
+  using coreaudio::MacEventPlan;
+  SND_CHECK(!MacEventPlan::DefaultReinits(false, false));  // same count, not failed: refresh + CHANGED
+  SND_CHECK(MacEventPlan::DefaultReinits(false, true));
+  SND_CHECK(MacEventPlan::DefaultReinits(true, false));  // after a failed Reconfigure, same count
+  SND_CHECK(MacEventPlan::DefaultReinits(true, true));
+}
+
+// macOS steps 2 and 3: the chosen device died; the same UID is back.
+SND_TEST(OsGlueApple, MacDiedAndRebuildSteps) {
+  using coreaudio::MacDiedAction;
+  using coreaudio::MacEventPlan;
+  ForEachMacBits([](const MacBits& b) {
+    const auto plan = MakePlan(b);
+    SND_CHECK_EQ(plan.ChecksAlive(), b.died && !b.followDefault);
+    for (std::uint32_t k = 0; k < 8u; ++k) {
+      const bool gone = (k & 1u) != 0u, reopen = (k & 2u) != 0u, uid = (k & 4u) != 0u;
+      SND_CHECK_EQ(plan.Rebuilds(gone, reopen, uid), b.devicesChanged && !b.followDefault && gone && reopen && uid);
+    }
+  });
+  SND_CHECK(MacEventPlan::DiedAction(true, false) == MacDiedAction::None);
+  SND_CHECK(MacEventPlan::DiedAction(true, true) == MacDiedAction::None);
+  SND_CHECK(MacEventPlan::DiedAction(false, false) == MacDiedAction::MarkGoneAndPostLost);
+  SND_CHECK(MacEventPlan::DiedAction(false, true) == MacDiedAction::MarkGone);  // one LOST only
+}
+
+// macOS steps 4 and 5: format and endpoint. The format step runs unless the default step actually
+// ran (R-5: a format bit with a default-change bit on a chosen device is not dropped). While lost
+// neither step publishes or posts CHANGED (apple-1).
+SND_TEST(OsGlueApple, MacFormatAndEndpointSteps) {
+  ForEachMacBits([](const MacBits& b) {
+    for (bool gone : {false, true}) {
+      for (bool lostNow : {false, true}) {
+        auto plan = MakePlan(b);
+        const bool defaultRan = plan.DefaultRuns(gone);
+        const bool formatRan = plan.FormatRuns();
+        SND_CHECK_EQ(formatRan, b.format && !(b.defaultChanged && b.followDefault && !gone));
+        SND_CHECK_EQ(plan.EndpointRuns(lostNow), b.endpoint && !defaultRan && !formatRan && !lostNow);
+      }
+    }
+  });
+  using coreaudio::MacEventPlan;
+  SND_CHECK(MacEventPlan::FormatPublishes(false));
+  SND_CHECK(!MacEventPlan::FormatPublishes(true));
+  for (std::uint32_t k = 0; k < 8u; ++k) {
+    const bool refreshed = (k & 1u) != 0u, period = (k & 2u) != 0u, rate = (k & 4u) != 0u;
+    SND_CHECK_EQ(MacEventPlan::FormatPostsChanged(false, refreshed, period, rate), k != 0u);
+    SND_CHECK(!MacEventPlan::FormatPostsChanged(true, refreshed, period, rate));  // never while lost
+  }
+}
+
+// The cases the review named, as the glue runs them (each step with the state of that moment).
+SND_TEST(OsGlueApple, MacPassScenarios) {
+  using coreaudio::MacDiedAction;
+  using coreaudio::MacEventPlan;
+  // R-5: chosen device, a default-change bit coalesced with a format bit: the format step runs.
+  {
+    MacEventPlan plan(true, false, false, true, false, false);
+    SND_CHECK(!plan.DefaultRuns(false));
+    SND_CHECK(plan.FormatRuns());
+  }
+  // Following the default: the default step ran, so the format step does not run again.
+  {
+    MacEventPlan plan(true, false, false, true, true, true);
+    SND_CHECK(plan.DefaultRuns(false));
+    SND_CHECK(!plan.FormatRuns());
+    SND_CHECK(!plan.EndpointRuns(false));
+  }
+  // Died + endpoint on a chosen device that was not lost on entry: the died step makes it lost,
+  // so the endpoint step must not refresh (a plan made on entry would).
+  {
+    MacEventPlan plan(false, false, true, false, true, false);
+    bool lost = false;
+    SND_CHECK(!plan.DefaultRuns(false));
+    SND_CHECK(plan.ChecksAlive());
+    SND_CHECK(MacEventPlan::DiedAction(false, lost) == MacDiedAction::MarkGoneAndPostLost);
+    lost = true;
+    SND_CHECK(!plan.FormatRuns());
+    SND_CHECK(!plan.EndpointRuns(lost));
+  }
+  // Died + format coalesced: LOST, and the format step keeps period / latency without a CHANGED.
+  {
+    MacEventPlan plan(false, false, true, true, false, false);
+    SND_CHECK(!plan.DefaultRuns(false));
+    SND_CHECK(MacEventPlan::DiedAction(false, false) == MacDiedAction::MarkGoneAndPostLost);
+    SND_CHECK(plan.FormatRuns());
+    SND_CHECK(!MacEventPlan::FormatPublishes(true));
+    SND_CHECK(!MacEventPlan::FormatPostsChanged(true, true, true, true));
+  }
+  // Following the default after a failed Reconfigure: a default change to a device with the same
+  // channel count re-initialises the unit.
+  {
+    MacEventPlan plan(true, false, false, false, false, true);
+    const coreaudio::AppleLostState failed{true, true};
+    SND_CHECK(plan.DefaultRuns(coreaudio::LostStateIsGone(failed)));
+    SND_CHECK(MacEventPlan::DefaultReinits(failed.unitFailed, coreaudio::ChannelsDiffer(2u, 2u)));
   }
 }
 
