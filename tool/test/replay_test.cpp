@@ -9,6 +9,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#endif
 
 #include "live_fixture.hpp"
 #include "runtime_host.hpp"
@@ -570,10 +574,6 @@ SND_TEST(ToolReplay, MidRunReplaySettlesTheProfileAfterLoadingTheBanks) {
     settled = st.profile == snd::HashId("Room") && (st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
   }
   SND_REQUIRE(settled);
-  // The recording starts far later than a replay host reaches by loading and settling (about one transition):
-  // with the alignment limited to one block below, the replay is never brought to the recorded block numbers,
-  // whatever the speed of the build (a sanitizer build loads in more blocks).
-  for (int i = 0; i < 600; ++i) engine->Render(1, nullptr);
   // Record through the live link as the tool does (Profiler).
   Connection conn;
   ConnectionDesc cd;
@@ -626,9 +626,9 @@ SND_TEST(ToolReplay, MidRunReplaySettlesTheProfileAfterLoadingTheBanks) {
   o.haveConfig = true;
   o.config = engine->config();
   o.keepOutput = true;
-  // Not aligned to the recorded block numbers (the recording starts far later than this limit): without the
+  // Not aligned to the recorded block numbers (whatever number of blocks the bank load takes): without the
   // settling the replay would start inside the 1000 ms transition the bank load starts.
-  o.maxAlignBlocks = 1;
+  o.alignBlockNumbers = false;
   ReplayRun a;
   SND_REQUIRE(Replay(rec, BanksOf(build), o, &a));
   SND_REQUIRE_MSG(a.ok, "%s", a.error.c_str());
@@ -720,4 +720,60 @@ SND_TEST(ToolReplay, BugReportConfigKeepsTheStage3And13Members) {
   SND_CHECK_EQ(derived.config.max_binaural_voices, 3u);
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+// W5 (979a121): every finite float ConfigText writes reads back bit for bit (FLT_MAX is written as
+// "3.40282347e+38", above FLT_MAX as a double, and was refused), whatever the thread's FTZ / DAZ; values that
+// round to infinity are refused as before.
+SND_TEST(ToolReplay, EveryFiniteConfigFloatReadsBackExactly) {
+  const std::uint32_t patterns[] = {0x7F7FFFFFu, 0xFF7FFFFFu, 0x00800000u, 0x80800000u, 0x00000001u, 0x807FFFFFu,
+                                    0x3DCCCCCDu, 0x4B7FFFFFu, 0x00000000u, 0x80000000u, 0x7F7FFFFEu, 0x3F800001u};
+  auto lineOf = [](const std::string& text, const std::string& name) {
+    const std::size_t at = text.find("\n" + name + " = ");
+    if (at == std::string::npos) return std::string();
+    const std::size_t from = at + name.size() + 4u;
+    return text.substr(from, text.find('\n', from) - from);
+  };
+  for (int daz = 0; daz < 2; ++daz) {
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+    const unsigned saved = _mm_getcsr();
+    _mm_setcsr(daz == 1 ? (saved | 0x8040u) : (saved & ~0x8040u));
+#else
+    if (daz == 1) continue;
+#endif
+    std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 2000 + static_cast<int>(std::size(patterns)); ++i) {
+      std::uint32_t bits = 0;
+      if (i < static_cast<int>(std::size(patterns))) {
+        bits = patterns[i];
+      } else {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        bits = static_cast<std::uint32_t>(state >> 32);
+        if ((bits & 0x7F800000u) == 0x7F800000u) bits &= 0xFF7FFFFFu;  // finite only
+      }
+      float f = 0.0f;
+      std::memcpy(&f, &bits, 4);
+      snd_config c;
+      snd_config_init(&c);
+      c.doppler_factor = f;
+      const std::string value = lineOf(ConfigText(c), "doppler_factor");
+      snd_config r;
+      snd_config_init(&r);
+      const bool parsed = ParseConfigLine("doppler_factor", value, &r);
+      std::uint32_t back = 0;
+      std::memcpy(&back, &r.doppler_factor, 4);
+      SND_CHECK_MSG(parsed && back == bits, "%08x -> \"%s\" -> %08x (parsed %d, DAZ %d)", bits, value.c_str(), back,
+                    parsed ? 1 : 0, daz);
+    }
+    snd_config t;
+    snd_config_init(&t);
+    SND_CHECK(ParseConfigLine("doppler_factor", "3.40282347e+38", &t));
+    SND_CHECK(!ParseConfigLine("doppler_factor", "3.4028235677973366e+38", &t));  // FLT_MAX + half an ulp: infinity
+    SND_CHECK(!ParseConfigLine("doppler_factor", "1e39", &t));
+    SND_CHECK(!ParseConfigLine("doppler_factor", "-1e39", &t));
+    SND_CHECK(!ParseConfigLine("doppler_factor", "inf", &t));
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+    _mm_setcsr(saved);
+#endif
+  }
 }
