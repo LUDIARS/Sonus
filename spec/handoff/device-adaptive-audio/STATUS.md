@@ -103,6 +103,8 @@
 
 並行できる組は `FINAL.md` 5 節の表にある。同じファイルを続けて触るパッケージ（06 → 07 → 09 の core、05 → 08 の api）は順番に進める。
 
+main が進んだこと（12-04、統括の判断）: main は 979a121 から 608b615（Revisor のマージ。GitHub Actions の CI `.github/workflows/ci.yml` を消し、`praesidium.json` を `tools/augur/sync_ledger.mjs` で作り直し、`dsp/test/indep_convolution_test.cpp` の時々落ちる検査を直した）へ進んだ。作業ブランチは 979a121 の上のまま進める: main を取り込まない（取り込むと CI の定義が消え、受け入れの条件の CI 5 ジョブが回せなくなる。`praesidium.json` もぶつかる）。Praesidium の基準は 979a121。CI は作業ブランチの `ci.yml` を手で起動して回す（PR の `pull_request` での CI は、main に `ci.yml` が無いので 07:47 UTC の 47292093620 を最後に起きていない）。main の取り込みはオーナーに決めてもらう（下の「オーナーに決めてもらうこと」）。
+
 ### 2 つのアカウントで並行するとき
 
 - 始める前に、この表の「担当」と「状態」を書き換えたコミットを push する。push が通った側がそのパッケージを受け持つ。拒否されたら取り込み直して、相手が取っていないか確かめる。
@@ -119,12 +121,12 @@ git submodule update --init third_party/opus
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
 cmake --build build && ctest --test-dir build -j4 --output-on-failure
 git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor checkout 89ebdab
-(cd /tmp && node <Revisor>/src/praesidium/cli.mjs --repo <Sonus> --base origin/main)
+(cd /tmp && node <Revisor>/src/praesidium/cli.mjs --repo <Sonus> --base 979a121)
 ```
 
 - 基準: main（979a121）は 302 件が通る。`platform_device_play_test` はスキップ、`buildtool_indep_s7_defects_test` は無効。
 - Praesidium は実行した場所に `logs/contracts.jsonl` を書く。リポジトリの外から実行し、`logs/` をコミットしない。
-- Praesidium は基準の参照（`origin/main`）がクローンに無いと、変更分だけでなくリポジトリ全体を対象にして、未登録のソースがあるとしてエラーを返す。作業ブランチだけを取得したクローンでは、先に `git fetch origin main` をする。
+- Praesidium の基準は 979a121（`FINAL.md` の「base 979a121 (= origin/main)」）。12-04 07:51 UTC に main が 608b615 へ進んだので、`--base origin/main` では main 側の変更（`dsp/test/indep_convolution_test.cpp` など）まで差分に入り、`native.configuration-required` の error になる（統括が 5753643 で確かめた: status error、nativeUnits 0）。それより前の結果の「基準 origin/main」は 979a121 のこと。基準の参照がクローンに無いと、変更分だけでなくリポジトリ全体を対象にしてエラーを返す: 浅いクローンでは 979a121 まで取得する。
 - Praesidium は clang の静的解析も走らせる。テストで `new` したものを検査のマクロの前に生のポインタで持つと、途中で抜ける経路があるので「解放漏れの可能性」として落ちる。確保は必ず RAII で持つ。
 - 凍結ヘッダの差分は追加だけであること: `git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'` に出るのは、指示書が名指しした行だけ。
 - ほかの構成（clang、サニタイザ、ツール、MinGW）は `FINAL.md` 4 節。MinGW は `-DSND_WERROR=OFF` が要る（既存のコードが警告を出す）。
@@ -165,6 +167,8 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 ### オーナーに決めてもらうこと
 
 `FINAL.md` 6 節の O1〜O15。どれも既定の案で進めている。大きいものは、契約の版（1.3 は段階 7 の未採番の追加のために取ってあった番号）、Bluetooth（形が不明）を自動ではバイノーラルにしないこと、Lorica を足さないこと（指示書 5 節と違う）。
+
+12-04 に足したもの: main が 608b615 へ進んだ（上の「main が進んだこと」）。PR #17 を main に入れるには main の取り込みが要り、そのとき `ci.yml` は消え、`praesidium.json` はぶつかる（main の生成の仕組みで作り直すことになる）。既定の案: 作業の間は取り込まず、979a121 を基準に検証を終え、最後の報告でこの点を知らせる。取り込むかどうか、取り込んだあとの検証を CI でなく Revisor の審査で行うかは、オーナーが決める。
 
 ### 01（契約 1.3）の反証の結果
 
