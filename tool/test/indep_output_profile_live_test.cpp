@@ -314,9 +314,8 @@ SND_TEST(IndepOutputProfileLive, LiveCellSetIsCoresSet) {
     std::int32_t result = 1;
     INDEP_REQUIRE_MSG(r.Run([&] { return c->TakeAck(seq, &result); }, 10000), "no Ack for column %u", column);
     ++probed;
-    // Column id: §9.6 says SND_ERR_UNSUPPORTED; the game answers SND_OK and keeps the cell (withheld, reported as
-    // a finding of the live link / core side, not of the tool). Only its value is checked here.
-    if (column == col::OPRF_id) continue;
+    // Column id (written with another id): §9.6 "`id` は書けない（SND_ERR_UNSUPPORTED）".
+    if (column == col::OPRF_id) SND_CHECK_EQ(result, static_cast<std::int32_t>(SND_ERR_UNSUPPORTED));
     SND_CHECK_MSG((result == SND_OK) == DocumentedLive(column), "the game answers %d for OPRF column %u", result, column);
     SND_CHECK_MSG((result == SND_OK) == LiveWritableColumn(bf::chunk::OPRF, column),
                   "tool and game disagree on OPRF column %u (game %d)", column, result);
@@ -992,8 +991,9 @@ SND_TEST(IndepOutputProfileLive, EngineWithoutDevicePreviewSaysSo) {
   AuditionRouter router;
   router.Bind(nullptr, &bare);
   router.SetTarget(AuditionTarget::Preview);
-  // (router.DevicePreviewAvailable() is true here although the header says "false + why: ... an engine without
-  // it": withheld, reported as a finding.)
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK(!why.empty());
   const AuditionResult a = router.SetOutputDevice(kHeadphones, 0);
   SND_CHECK(!a.ok);
   SND_CHECK_MSG(!a.error.empty() || !a.unsupported.empty(), "refused without a reason");

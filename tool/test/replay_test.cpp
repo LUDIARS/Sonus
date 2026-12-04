@@ -777,3 +777,96 @@ SND_TEST(ToolReplay, EveryFiniteConfigFloatReadsBackExactly) {
 #endif
   }
 }
+
+// --- WP-11 fixes (replay-2, replay-3, replay-4) ------------------------------------------------------------------
+
+// replay-2: when the recorded block numbers are not kept, the reason names every cause (loading the banks, settling
+// the output profile, a start beyond maxAlignBlocks), not bank loading alone.
+SND_TEST(ToolReplay, LostBlockNumbersNameEveryCause) {
+  ReplayRun a, b;
+  a.ok = b.ok = true;
+  b.blockNumbersKept = false;
+  const ReplayComparison c = CompareRuns(a, b);
+  const std::string want =
+      "the replay could not keep the recorded block numbers (loading the banks and settling the output profile took "
+      "more blocks than the recording's start allows, or the start is beyond maxAlignBlocks)";
+  SND_CHECK_MSG(std::find(c.reasons.begin(), c.reasons.end(), want) != c.reasons.end(), "%s", c.Text().c_str());
+  const ReplayComparison kept = CompareRuns(a, a);
+  for (const std::string& r : kept.reasons) SND_CHECK_MSG(r.find("block numbers") == std::string::npos, "%s", r.c_str());
+}
+
+// replay-3: the description prints the recorded transition with 9 significant digits (the float's own value):
+// 0.1f is 0.100000001490116..., "%g" would print 0.1.
+SND_TEST(ToolReplay, DescriptionPrintsTheRecordedTransitionToTheBit) {
+  snd_config cfg = GameConfig();
+  cfg.output_profile_transition_ms = 0.1f;
+  FromCreation rec;
+  RecordFromCreation(cfg, &rec);
+  SND_REQUIRE(rec.ok);
+  const RecordingDescription d = DescribeRecording(rec.rec);
+  SND_REQUIRE(d.hasOutput);
+  SND_CHECK_EQ(F32Bits(d.output.transitionMs), F32Bits(0.1f));
+  const std::string text = d.Text();
+  SND_CHECK_MSG(text.find("transition 0.100000001 ms") != std::string::npos, "%s", text.c_str());
+}
+
+// replay-4: a recording with two Output records (livelink-protocol.md §9.4: a replay refuses it). The description,
+// ReplayConfigFor and the bug report's config use the first one; the description counts the extra one.
+SND_TEST(ToolReplay, SecondOutputRecordIsCountedNotUsed) {
+  FromCreation rec;
+  RecordFromCreation(GameConfig(), &rec);
+  SND_REQUIRE(rec.ok);
+  Recording two = rec.rec;
+  {
+    ll::RecordReader reader(two.records.data(), two.records.size());
+    ll::RecordItem item;
+    std::uint64_t at = ~0ull;
+    while (reader.Next(&item)) {
+      if (ll::IsKind(item, ll::kRecordOutput) && at == ~0ull) at = item.offset;
+    }
+    SND_REQUIRE(at != ~0ull);
+    ll::RecordOutput second{};
+    std::memcpy(&second, two.records.data() + at, sizeof second);
+    SND_REQUIRE(second.maxBinauralVoices == 3u);
+    second.configMode = SND_OUTPUT_PROFILE_AUTO;  // differs from the first in every config value
+    second.maxBinauralVoices = 7u;
+    second.binauralQuality = SND_BINAURAL_QUALITY_PINNA;
+    second.transitionMs = 900.0f;
+    const auto* p = reinterpret_cast<const std::uint8_t*>(&second);
+    const auto after = two.records.begin() + static_cast<std::ptrdiff_t>(at + sizeof(ll::RecordOutput));
+    two.records.insert(after, p, p + sizeof second);
+  }
+  const RecordingDescription d = DescribeRecording(two);
+  SND_REQUIRE(d.summary.valid);
+  SND_REQUIRE(d.hasOutput);
+  SND_CHECK_EQ(d.extraOutputs, 1u);
+  SND_CHECK_EQ(d.output.configMode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(d.output.maxBinauralVoices, 3u);
+  SND_CHECK_EQ(d.output.binauralQuality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(F32Bits(d.output.transitionMs), F32Bits(40.0f));
+  const std::string text = d.Text();
+  SND_CHECK_MSG(text.find("output profiles: config mode off, binaural voices 3, quality basic, transition 40 ms") !=
+                    std::string::npos,
+                "%s", text.c_str());
+  SND_CHECK_MSG(text.find("\n1 extra Output record (a replay refuses this recording, §9.4)\n") != std::string::npos, "%s",
+                text.c_str());
+  SND_CHECK_EQ(DescribeRecording(rec.rec).extraOutputs, 0u);
+  SND_CHECK(DescribeRecording(rec.rec).Text().find("extra Output") == std::string::npos);
+  const snd_config c = ReplayConfigFor(two);
+  SND_CHECK_EQ(c.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(c.max_binaural_voices, 3u);
+  SND_CHECK_EQ(c.binaural_quality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(F32Bits(c.output_profile_transition_ms), F32Bits(40.0f));
+  const BugReport br = MakeBugReport(two, rec.banks, nullptr, "two Output records", "", false);
+  SND_CHECK(!br.configKnown);
+  SND_CHECK_EQ(br.config.output_profile_mode, static_cast<std::uint32_t>(SND_OUTPUT_PROFILE_OFF));
+  SND_CHECK_EQ(br.config.max_binaural_voices, 3u);
+  SND_CHECK_EQ(br.config.binaural_quality, static_cast<std::uint32_t>(SND_BINAURAL_QUALITY_BASIC));
+  SND_CHECK_EQ(F32Bits(br.config.output_profile_transition_ms), F32Bits(40.0f));
+  SND_CHECK(br.summary.find("1 extra Output record") != std::string::npos);
+  // The replay refuses the recording (§9.4), as the description says.
+  ReplayRun r;
+  SND_CHECK(!Replay(two, rec.banks, ReplayOptions{}, &r));
+  SND_CHECK(!r.ok);
+  SND_CHECK_EQ(r.result, static_cast<std::int32_t>(SND_ERR_CORRUPT));
+}

@@ -88,8 +88,11 @@ struct RecordingDescription {
   std::uint32_t capPlaybacks = 0, capEmitters = 0, capTransports = 0, capUserBuffers = 0, capBanks = 0;
   // 1.2 (seam S13): the recording's Output record (the four create-time config values the output-profile
   // selection depends on and the profile inputs at the start); false for a recording made before 1.3.
+  // The first Output record is used; further ones are only counted (extraOutputs: a replay refuses
+  // such a recording, livelink-protocol.md §9.4). Where a record sits is not checked here.
   bool hasOutput = false;
   livelink::RecordOutput output{};
+  std::uint32_t extraOutputs = 0;
   std::string Text() const;  // a summary in words (one item per line)
 };
 RecordingDescription DescribeRecording(const std::uint8_t* data, std::uint64_t bytes);
@@ -119,7 +122,8 @@ bool ParseConfigLine(const std::string& name, const std::string& value, snd_conf
 // One replay (filled by the preview library's ReplayHost).
 struct ReplayRun {
   bool ok = false;
-  std::int32_t result = 0;  // snd_result of the replay's set-up (Replayer::Create, bank loading)
+  // snd_result of the replay's set-up (Replayer::Create, bank loading, settling the output profile)
+  std::int32_t result = 0;
   std::string error;
   livelink::ReplayInfo info{};
   std::vector<livelink::ReplayDecision> decisions;
