@@ -382,9 +382,11 @@ SND_TEST(IndepOutputProfileFixes, ForcedProfileNotFoundEndsTheRefresh) {
   // command).
   SND_REQUIRE(r.router.SetOutputDevice(kPhones, HashId("TieMain")).ok);
   SND_CHECK_MSG(r.Run([&] { return !r.router.refreshing(); }, 20000), "the refresh does not end for a found profile");
-  // (Withheld, reported as W6: right when the refresh ends, the answered state must show TieMain without
-  // MANUAL_NOT_FOUND; it can still be the earlier command's answer.) The cached state shows it within the periodic
-  // query.
+  // When the refresh ends, the answered state shows the command (W6: not the earlier command's answer).
+  SND_REQUIRE(r.router.OutputState(&s));
+  SND_CHECK_MSG(s.profile == HashId("TieMain") && !Has(s, SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND),
+                "the refresh ended on a state without the command: %s", StateText(s).c_str());
+  // And it stays so (the periodic query).
   SND_CHECK_MSG(r.WaitRouter([](const snd_output_profile_state& x) {
                   return x.profile == HashId("TieMain") && !Has(x, SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND);
                 }, &s, 10000),
