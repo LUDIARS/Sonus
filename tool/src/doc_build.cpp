@@ -80,11 +80,30 @@ constexpr U32Rule kU32Live[] = {
     {ch::SEND, co::SEND_preFader},     {ch::CURV, co::CURV_input},         {ch::PARM, co::PARM_scopeMask},
     {ch::VLGR, co::VLGR_maxVoices},    {ch::VLGR, co::VLGR_stealMode},     {ch::MPLS, co::MPLS_mode},
     {ch::MPLS, co::MPLS_loopCount},    {ch::MPLE, co::MPLE_repeat},        {ch::MSTG, co::MSTG_overlap},
+    // Bank 2.2 output profiles (D-235): every u32 column but the id (flags is reserved: no member writes it).
+    {ch::OPRF, co::OPRF_kindMask},     {ch::OPRF, co::OPRF_transportMask}, {ch::OPRF, co::OPRF_layoutMask},
+    {ch::OPRF, co::OPRF_snapshot},     {ch::OPRF, co::OPRF_spatialMode},   {ch::OPRF, co::OPRF_latencyPolicy},
+    {ch::OPRF, co::OPRF_stagePreset},  {ch::OPRF, co::OPRF_priority},      {ch::OPRF, co::OPRF_flags},
 };
 constexpr U32Rule kIdColumns[] = {
     {ch::TRAK, co::TRAK_layerParam}, {ch::CLIP, co::CLIP_switchValue}, {ch::ACTN, co::ACTN_target},
-    {ch::CURV, co::CURV_input},
+    {ch::CURV, co::CURV_input},      {ch::OPRF, co::OPRF_snapshot},
 };
+
+}  // namespace
+
+bool LiveWritableColumn(std::uint32_t chunk, std::uint32_t column) {
+  const bf::ColumnInfo* info = bf::check::FindColumnInfo(chunk, column);
+  if (info == nullptr) return false;
+  if (info->type == bf::ColumnType::F32) return true;
+  if (info->type != bf::ColumnType::U32) return false;
+  for (const U32Rule& r : kU32Live) {
+    if (r.chunk == chunk && r.column == column) return true;
+  }
+  return false;
+}
+
+namespace {
 
 bool HasIdColumn(std::uint32_t fourcc) {
   const bf::ColumnInfo* info = bf::check::FindColumnInfo(fourcc, 0);
@@ -165,9 +184,7 @@ void Classify(const ParsedBank& v, CellRef* c) {
       for (const U32Rule& r : kIdColumns) {
         if (r.chunk == c->chunk && r.column == c->column) c->type = CellType::Id;
       }
-      for (const U32Rule& r : kU32Live) {
-        if (r.chunk == c->chunk && r.column == c->column) c->liveWritable = true;
-      }
+      c->liveWritable = LiveWritableColumn(c->chunk, c->column);
       break;
     default:
       c->type = CellType::U64;
@@ -227,11 +244,19 @@ std::vector<FieldColumn> MakeFields() {
   C("ducking", "attackMs", ch::DUCK, co::DUCK_attackMs, R::Duck);
   C("ducking", "releaseMs", ch::DUCK, co::DUCK_releaseMs, R::Duck);
   C("ducking", "thresholdDb", ch::DUCK, co::DUCK_thresholdDb, R::Duck);
-  // outputProfile (D-233): structure for now; WP-11 makes the cells live-editable.
-  for (const char* p : {"deviceKinds", "deviceKinds[#]", "transports", "transports[#]", "speakerLayouts", "speakerLayouts[#]",
-                        "snapshot", "spatial", "latency", "latencyOffsetMs", "stage", "stageAmount", "transitionMs", "priority"}) {
-    S("outputProfile", p);
-  }
+  // outputProfile (OPRF, D-233 / D-235): every member is one cell of the profile's row (found by its id);
+  // adding / removing a profile changes the row count (a structure change, as for every table).
+  for (const char* p : {"deviceKinds", "deviceKinds[#]"}) C("outputProfile", p, ch::OPRF, co::OPRF_kindMask, R::Id);
+  for (const char* p : {"transports", "transports[#]"}) C("outputProfile", p, ch::OPRF, co::OPRF_transportMask, R::Id);
+  for (const char* p : {"speakerLayouts", "speakerLayouts[#]"}) C("outputProfile", p, ch::OPRF, co::OPRF_layoutMask, R::Id);
+  C("outputProfile", "snapshot", ch::OPRF, co::OPRF_snapshot, R::Id);
+  C("outputProfile", "spatial", ch::OPRF, co::OPRF_spatialMode, R::Id);
+  C("outputProfile", "latency", ch::OPRF, co::OPRF_latencyPolicy, R::Id);
+  C("outputProfile", "latencyOffsetMs", ch::OPRF, co::OPRF_latencyOffsetMs, R::Id);
+  C("outputProfile", "stage", ch::OPRF, co::OPRF_stagePreset, R::Id);
+  C("outputProfile", "stageAmount", ch::OPRF, co::OPRF_stageAmount, R::Id);
+  C("outputProfile", "transitionMs", ch::OPRF, co::OPRF_transitionMs, R::Id);
+  C("outputProfile", "priority", ch::OPRF, co::OPRF_priority, R::Id);
   // asset: the material (WAVE / streams) is rebuilt; only the flags are cells.
   for (const char* p : {"file", "languages", "languages.**", "loadForm", "loop", "loop.**", "convert", "convert.**", "preloadMs",
                         "seekIntervalMs"}) {

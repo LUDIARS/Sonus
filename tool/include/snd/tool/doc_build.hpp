@@ -252,6 +252,11 @@ std::vector<CellRef> LocateField(const DocBuild& build, const ProjectDocument& d
 
 float BitsToFloat(std::uint64_t bits);
 
+// Whether the runtime accepts a live write (SetValue) of column `column` of table `chunk` at all: every
+// f32 column, and the u32 columns of core's edit rules (core/src/live_link.cpp kU32Rules: the tool's
+// table mirrors it; ids, references and layout columns are rebuilt and hot reloaded instead).
+bool LiveWritableColumn(std::uint32_t chunk, std::uint32_t column);
+
 }  // namespace snd::tool
 
 #endif  // SND_TOOL_DOC_BUILD_HPP
