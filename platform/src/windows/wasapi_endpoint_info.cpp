@@ -3,6 +3,13 @@
 // Every COM interface is held by ComPtr (released on every path), every PROPVARIANT by
 // ScopedPropVariant (PropVariantClear), every CoTaskMemAlloc'ed string by ScopedCoTaskString
 // (CoTaskMemFree). Any failed call or unexpected VARTYPE leaves its field absent.
+//
+// Windows only (CMake compiles it only on WIN32). The Windows headers are read before the guard on
+// purpose: on another OS the file then fails to preprocess instead of becoming an empty
+// translation unit, so a static-analysis run on Linux reports it as not analysed, like the other
+// WASAPI units, rather than as a pass that checked nothing.
+#include "windows/windows_headers.hpp"
+
 #if defined(_WIN32)
 
 #include "windows/wasapi_endpoint_info.hpp"
