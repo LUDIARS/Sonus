@@ -14,15 +14,21 @@
 // Determinism: the synth writes a value that is a pure function of the common-clock frame it renders
 // (snd_render_context.clock_sample) and of the channel, and the rig captures frame i = common-clock sample i.
 // So every captured sample has a known expected value whatever block the voice happened to start in: nothing
-// depends on thread timing (no comparison of two separate systems).
+// depends on thread timing (no comparison of two separate systems). Two exceptions, both handled: a LOW_LATENCY
+// callback that misses its real-time deadline is muted and demoted (every audio check runs inside
+// indep::WithoutDemotion, indep_demotion.hpp), and after a channel-count CHANGED the rig waits for the ring to be
+// refilled in the device's new format (BridgeRig::WaitRefillInDeviceFormat).
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "config_check.hpp"
+#include "indep_demotion.hpp"
 #include "indep_rig.hpp"
 #include "snd/dsp/pan.hpp"
 
@@ -52,13 +58,34 @@ void SND_CALL ClockSynth(void*, float* const* out, std::uint32_t channels, std::
 // frame-aligned with the common clock.
 struct BridgeRig : indep::Rig {
   BridgeRig(const snd_config& cfg, const snd::mock::NullDeviceConfig& dc) : indep::Rig(cfg, dc, false) {}
+  ~BridgeRig() { indep::gDemotions.fetch_add(indep::DemotionsOf(sys)); }  // for indep::WithoutDemotion
+  BridgeRig(const BridgeRig&) = delete;
+  BridgeRig& operator=(const BridgeRig&) = delete;
   void Tick(std::uint32_t periods) {
     for (std::uint32_t i = 0; i < periods; ++i) {
       if (!WaitRefill()) ++refillTimeouts;
       snd_update(sys);
       device.Pump(1);
+      if (!WaitRefillInDeviceFormat()) ++refillTimeouts;
     }
-    if (!WaitRefill()) ++refillTimeouts;
+  }
+  // After a pumped period: the ring is full again AND in the device's current channel count. After a
+  // channel-count CHANGED the device plays silence without reading the ring until the audio thread has
+  // answered the format request its callback posted; until then the driver's stats still describe the old,
+  // full ring, so "queued >= target" alone holds with no block rendered. With a non-real-time audio thread on
+  // a busy CPU (the CI runners) the 400 periods of ChannelCountChangeAtRunTimeSwitchesTheRule could then go
+  // by without the audio thread running once (the same cause as the CI failure of the profile test's
+  // ManualByKindIgnoresLaterDeviceChanges). The pump just made ran the device's callback on its current count.
+  bool WaitRefillInDeviceFormat() {
+    snd::platform::AudioDriver* d = Driver();
+    if (d == nullptr) return false;
+    // A bound for a named failure (refillTimeouts), never a pacing: the condition is what is waited for.
+    for (std::uint32_t i = 0; i < 400000u; ++i) {  // 400000 x 50 us = 20 s, as WaitRefill
+      const snd::platform::DriverStats s = d->Stats().core;
+      if (s.channels == device.Channels() && s.targetFrames != 0u && s.queuedFrames >= s.targetFrames) return true;
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return false;
   }
 };
 
@@ -193,31 +220,33 @@ Compare CompareCapture(const std::vector<float>& cap, std::uint64_t capFirstFram
 // synth and checks every captured frame after the voice start against the rule.
 void RunPair(std::uint32_t in, std::uint32_t out, std::uint32_t structSize, std::uint32_t downmixField,
              bool expectDownmix, const char* label) {
-  snd_config cfg = BridgeConfig(in);
-  cfg.output_downmix = downmixField;
-  cfg.struct_size = structSize;
-  BridgeRig r(cfg, DeviceOf(out));
-  SND_REQUIRE_EQ(r.created, SND_OK);
-  SND_REQUIRE_EQ(r.device.Channels(), out);
-  snd_output_device_info info{};
-  info.struct_size = static_cast<std::uint32_t>(sizeof(info));
-  SND_REQUIRE_EQ(snd_get_output_device_info(r.sys, &info), SND_OK);
-  SND_CHECK_EQ(info.render_channels, in);
-  SND_CHECK_EQ(info.channels, out);
-  SND_REQUIRE(PlayClockSynth(r.sys, in).value != 0u);
-  r.Tick(24);
-  SND_CHECK_EQ(r.refillTimeouts, 0u);
-  const bool matrix = RuleFor(in, out, expectDownmix) == Rule::Matrix;
-  const Compare c = CompareCapture(r.device.Captured(), 0u, in, out, expectDownmix, 0u, ~0ull, matrix ? 2e-6f : 0.0f);
-  SND_CHECK_MSG(c.started, "%s: render %u on device %u: nothing heard", label, in, out);
-  SND_CHECK_MSG(c.checked >= 16u * kBlock, "%s: render %u on device %u: only %llu frames checked", label, in, out,
-                static_cast<unsigned long long>(c.checked));
-  SND_CHECK_MSG(c.mismatches == 0u,
-                "%s: render %u on device %u (%s): %llu of %llu frames differ, first at frame %llu, worst %g", label,
-                in, out, matrix ? "matrix" : "D-95 / copy", static_cast<unsigned long long>(c.mismatches),
-                static_cast<unsigned long long>(c.checked), static_cast<unsigned long long>(c.firstBad),
-                static_cast<double>(c.worst));
-  SND_CHECK_MSG(c.silentBefore == 0u, "%s: render %u on device %u: sound before the voice", label, in, out);
+  indep::WithoutDemotion(label, [&] {
+    snd_config cfg = BridgeConfig(in);
+    cfg.output_downmix = downmixField;
+    cfg.struct_size = structSize;
+    BridgeRig r(cfg, DeviceOf(out));
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE_EQ(r.device.Channels(), out);
+    snd_output_device_info info{};
+    info.struct_size = static_cast<std::uint32_t>(sizeof(info));
+    SND_REQUIRE_EQ(snd_get_output_device_info(r.sys, &info), SND_OK);
+    SND_CHECK_EQ(info.render_channels, in);
+    SND_CHECK_EQ(info.channels, out);
+    SND_REQUIRE(PlayClockSynth(r.sys, in).value != 0u);
+    r.Tick(24);
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+    const bool matrix = RuleFor(in, out, expectDownmix) == Rule::Matrix;
+    const Compare c = CompareCapture(r.device.Captured(), 0u, in, out, expectDownmix, 0u, ~0ull, matrix ? 2e-6f : 0.0f);
+    SND_CHECK_MSG(c.started, "%s: render %u on device %u: nothing heard", label, in, out);
+    SND_CHECK_MSG(c.checked >= 16u * kBlock, "%s: render %u on device %u: only %llu frames checked", label, in, out,
+                  static_cast<unsigned long long>(c.checked));
+    SND_CHECK_MSG(c.mismatches == 0u,
+                  "%s: render %u on device %u (%s): %llu of %llu frames differ, first at frame %llu, worst %g", label,
+                  in, out, matrix ? "matrix" : "D-95 / copy", static_cast<unsigned long long>(c.mismatches),
+                  static_cast<unsigned long long>(c.checked), static_cast<unsigned long long>(c.firstBad),
+                  static_cast<double>(c.worst));
+    SND_CHECK_MSG(c.silentBefore == 0u, "%s: render %u on device %u: sound before the voice", label, in, out);
+  });
 }
 
 }  // namespace
@@ -346,30 +375,32 @@ SND_TEST(IndepDownmix, CentreOnlySignalOnAStereoDevice) {
                         {static_cast<std::uint32_t>(snd::compose::kConfigSizePre13), 1u, 0.0f},
                         {static_cast<std::uint32_t>(snd::compose::kConfigSize12Host), 1u, 0.0f}};
   for (const Case& k : cases) {
-    snd_config cfg = BridgeConfig(6);
-    cfg.output_downmix = k.downmix;
-    cfg.struct_size = k.structSize;
-    BridgeRig r(cfg, DeviceOf(2));
-    SND_REQUIRE_EQ(r.created, SND_OK);
-    snd_synth_desc d{};
-    d.callback = &CentreOnly;
-    d.channels = 6;
-    d.mode = SND_SYNTH_LOW_LATENCY;
-    d.volume = 1.0f;
-    SND_REQUIRE(snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr).value != 0u);
-    r.Tick(16);
-    const std::uint64_t f = r.Frames() - 10u;
-    SND_CHECK_NEAR(r.Raw(f, 0), k.expect, 1e-6f);
-    SND_CHECK_NEAR(r.Raw(f, 1), k.expect, 1e-6f);
-    if (k.expect == 0.0f) {
-      for (std::uint64_t x = 0; x < r.Frames(); ++x) {
-        if (r.Raw(x, 0) != 0.0f || r.Raw(x, 1) != 0.0f) {
-          SND_CHECK_MSG(false, "struct_size %u downmix %u: sound at frame %llu", k.structSize, k.downmix,
-                        static_cast<unsigned long long>(x));
-          break;
+    indep::WithoutDemotion("CentreOnlySignalOnAStereoDevice", [&] {
+      snd_config cfg = BridgeConfig(6);
+      cfg.output_downmix = k.downmix;
+      cfg.struct_size = k.structSize;
+      BridgeRig r(cfg, DeviceOf(2));
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      snd_synth_desc d{};
+      d.callback = &CentreOnly;
+      d.channels = 6;
+      d.mode = SND_SYNTH_LOW_LATENCY;
+      d.volume = 1.0f;
+      SND_REQUIRE(snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr).value != 0u);
+      r.Tick(16);
+      const std::uint64_t f = r.Frames() - 10u;
+      SND_CHECK_NEAR(r.Raw(f, 0), k.expect, 1e-6f);
+      SND_CHECK_NEAR(r.Raw(f, 1), k.expect, 1e-6f);
+      if (k.expect == 0.0f) {
+        for (std::uint64_t x = 0; x < r.Frames(); ++x) {
+          if (r.Raw(x, 0) != 0.0f || r.Raw(x, 1) != 0.0f) {
+            SND_CHECK_MSG(false, "struct_size %u downmix %u: sound at frame %llu", k.structSize, k.downmix,
+                          static_cast<unsigned long long>(x));
+            break;
+          }
         }
       }
-    }
+    });
   }
 }
 
@@ -451,61 +482,63 @@ Segments CheckSegments(const std::vector<float>& cap, std::uint64_t base, std::u
 // outside a fade-in block follows the rule of the channel count it was delivered with.
 SND_TEST(IndepDownmix, ChannelCountChangeAtRunTimeSwitchesTheRule) {
   for (const std::uint32_t downmix : {1u, 0u}) {
-    snd_config cfg = BridgeConfig(6);
-    cfg.output_downmix = downmix;
-    BridgeRig r(cfg, DeviceOf(6));
-    SND_REQUIRE_EQ(r.created, SND_OK);
-    SND_REQUIRE(PlayClockSynth(r.sys, 6).value != 0u);
-    r.Tick(12);
-    const std::uint64_t phase1Frames = r.Frames();
-    const std::vector<float> phase1 = r.device.Captured();
-    r.device.ClearCapture();
-    snd_device_event e{};
-    e.kind = SND_DEVICE_EVENT_CHANGED;
-    e.channels = 2;
-    r.device.EmitEvent(e);
-    SND_REQUIRE_EQ(r.device.Channels(), 2u);
-    // Step (not wall-clock) until 8 blocks of the new format have been verified, at most 400 periods: a slow
-    // machine needs more steps around the format change, never a different rule.
-    const float tol2 = downmix != 0u ? 2e-6f : 0.0f;
-    std::uint32_t steps = 0;
-    while (steps < 400u && CheckSegments(r.device.Captured(), phase1Frames, 6, 2, downmix != 0u, tol2).verified <
-                               8u * kBlock) {
-      r.Tick(4);
-      steps += 4u;
-    }
-    SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 2-channel format not heard within 400 periods", downmix);
-    const std::uint64_t phase2Frames = r.device.CapturedFrames();
-    const std::vector<float> phase2 = r.device.Captured();
-    r.device.ClearCapture();
-    e.channels = 6;
-    r.device.EmitEvent(e);
-    steps = 0;
-    while (steps < 400u &&
-           CheckSegments(r.device.Captured(), phase1Frames + phase2Frames, 6, 6, downmix != 0u, 0.0f).verified <
-               8u * kBlock) {
-      r.Tick(4);
-      steps += 4u;
-    }
-    SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 6-channel format not heard within 400 periods", downmix);
-    const std::vector<float> phase3 = r.device.Captured();
-    SND_CHECK_EQ(r.refillTimeouts, 0u);
-    const bool on = downmix != 0u;
-    const Compare a = CompareCapture(phase1, 0u, 6, 6, on, 0u, ~0ull, 0.0f);
-    SND_CHECK(a.started);
-    SND_CHECK_EQ(a.mismatches, 0u);
-    const Segments b = CheckSegments(phase2, phase1Frames, 6, 2, on, on ? 2e-6f : 0.0f);
-    SND_CHECK_EQ(b.unmatched, 0u);
-    SND_CHECK(b.verified >= 8u * kBlock);
-    SND_CHECK(b.segments >= 1u);
-    const Segments c = CheckSegments(phase3, phase1Frames + phase2Frames, 6, 6, on, 0.0f);
-    SND_CHECK_EQ(c.unmatched, 0u);
-    SND_CHECK(c.verified >= 8u * kBlock);
-    SND_CHECK(c.segments >= 1u);
-    if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
-      std::printf("downmix %u: 6->2 %u segments, %llu frames verified, %llu fade frames; 2->6 %u segments\n",
-                  downmix, b.segments, static_cast<unsigned long long>(b.verified),
-                  static_cast<unsigned long long>(b.fadeSkipped), c.segments);
-    }
+    indep::WithoutDemotion("ChannelCountChangeAtRunTimeSwitchesTheRule", [&] {
+      snd_config cfg = BridgeConfig(6);
+      cfg.output_downmix = downmix;
+      BridgeRig r(cfg, DeviceOf(6));
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      SND_REQUIRE(PlayClockSynth(r.sys, 6).value != 0u);
+      r.Tick(12);
+      const std::uint64_t phase1Frames = r.Frames();
+      const std::vector<float> phase1 = r.device.Captured();
+      r.device.ClearCapture();
+      snd_device_event e{};
+      e.kind = SND_DEVICE_EVENT_CHANGED;
+      e.channels = 2;
+      r.device.EmitEvent(e);
+      SND_REQUIRE_EQ(r.device.Channels(), 2u);
+      // Step (not wall-clock) until 8 blocks of the new format have been verified, at most 400 periods: a slow
+      // machine needs more steps around the format change, never a different rule.
+      const float tol2 = downmix != 0u ? 2e-6f : 0.0f;
+      std::uint32_t steps = 0;
+      while (steps < 400u && CheckSegments(r.device.Captured(), phase1Frames, 6, 2, downmix != 0u, tol2).verified <
+                                 8u * kBlock) {
+        r.Tick(4);
+        steps += 4u;
+      }
+      SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 2-channel format not heard within 400 periods", downmix);
+      const std::uint64_t phase2Frames = r.device.CapturedFrames();
+      const std::vector<float> phase2 = r.device.Captured();
+      r.device.ClearCapture();
+      e.channels = 6;
+      r.device.EmitEvent(e);
+      steps = 0;
+      while (steps < 400u &&
+             CheckSegments(r.device.Captured(), phase1Frames + phase2Frames, 6, 6, downmix != 0u, 0.0f).verified <
+                 8u * kBlock) {
+        r.Tick(4);
+        steps += 4u;
+      }
+      SND_CHECK_MSG(steps < 400u, "downmix %u: 8 blocks of the 6-channel format not heard within 400 periods", downmix);
+      const std::vector<float> phase3 = r.device.Captured();
+      SND_CHECK_EQ(r.refillTimeouts, 0u);
+      const bool on = downmix != 0u;
+      const Compare a = CompareCapture(phase1, 0u, 6, 6, on, 0u, ~0ull, 0.0f);
+      SND_CHECK(a.started);
+      SND_CHECK_EQ(a.mismatches, 0u);
+      const Segments b = CheckSegments(phase2, phase1Frames, 6, 2, on, on ? 2e-6f : 0.0f);
+      SND_CHECK_EQ(b.unmatched, 0u);
+      SND_CHECK(b.verified >= 8u * kBlock);
+      SND_CHECK(b.segments >= 1u);
+      const Segments c = CheckSegments(phase3, phase1Frames + phase2Frames, 6, 6, on, 0.0f);
+      SND_CHECK_EQ(c.unmatched, 0u);
+      SND_CHECK(c.verified >= 8u * kBlock);
+      SND_CHECK(c.segments >= 1u);
+      if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
+        std::printf("downmix %u: 6->2 %u segments, %llu frames verified, %llu fade frames; 2->6 %u segments\n",
+                    downmix, b.segments, static_cast<unsigned long long>(b.verified),
+                    static_cast<unsigned long long>(b.fadeSkipped), c.segments);
+      }
+    });
   }
 }

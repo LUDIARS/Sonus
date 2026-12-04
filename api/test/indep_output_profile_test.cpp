@@ -9,9 +9,13 @@
 // (so it is idle) BEFORE snd_update publishes, then pumps one period. Commands therefore apply at a block fixed
 // by the tick count, the capture is aligned with the common clock, and the synths write a pure function of
 // snd_render_context.clock_sample. Two runs of the same scene are compared sample for sample; a difference is a
-// finding about the code, not timing.
+// finding about the code, not timing. Two timing effects are excluded explicitly: a LOW_LATENCY synth callback that
+// misses its real-time deadline is muted and demoted (every check that depends on samples runs inside
+// indep::WithoutDemotion, indep_demotion.hpp), and after a channel-count CHANGED Tick waits until the ring is
+// refilled in the device's new format (ProfRig::WaitRefillInDeviceFormat).
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -24,9 +28,13 @@
 
 #include "config_check.hpp"
 #include "fake_platform_device.hpp"
+#include "indep_demotion.hpp"
 #include "indep_rig.hpp"
 
 using apitest::SmallConfig;
+using indep::DemotionRun;
+using indep::gDemotions;
+using indep::WithoutDemotion;
 
 namespace {
 
@@ -106,6 +114,29 @@ constexpr std::uint32_t kExpectFlagMask = SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLB
                                           SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK;
 const Expect kNeutral{SND_SPATIAL_MODE_PAN, SND_SPATIAL_MODE_PAN, SND_OUTPUT_STAGE_OFF, 0u};
 
+// What is applied, for the change_count / TRANSITIONING rule. types.h: change_count counts "switches of what is
+// applied (bank id, resolved fields, effective spatial mode); a change of mode, source or device fields alone is
+// not counted"; STATUS.md section 5 (the three classes): a Switch (+1, TRANSITIONING) exactly when the applied
+// profile differs, a Restate or a Refresh (+0, no new TRANSITIONING) otherwise. Every built-in row has no
+// snapshot, latency DEVICE, offset 0, amount 1 (WP-07 built-in table, F12), and so does the neutral profile of
+// mode OFF / an unknown kind ("everything else": PAN, stage OFF): two built-ins differ exactly in the requested
+// spatial mode, the effective spatial mode and the stage.
+struct Applied {
+  std::uint32_t requested, effective, stage;
+  bool operator==(const Applied& o) const {
+    return requested == o.requested && effective == o.effective && stage == o.stage;
+  }
+  bool operator!=(const Applied& o) const { return !(*this == o); }
+};
+Applied AppliedOf(const Expect& e) { return Applied{e.spatialRequested, e.spatialEffective, e.stage}; }
+Applied AppliedOf(const snd_output_profile_state& s) {
+  return Applied{s.spatial_requested, s.spatial_effective, s.stage};
+}
+// change_count after going from `from` to `to`, given the count `before`.
+std::uint32_t CountAfter(std::uint32_t before, const Applied& from, const Applied& to) {
+  return before + (from != to ? 1u : 0u);
+}
+
 // ---- signals (integer arithmetic: the same float everywhere) --------------------------------------
 
 // Triangle of period 400 frames, amplitude 0.25, plus a slower one: a smooth signal with a known slope.
@@ -183,14 +214,36 @@ snd_output_device_report MakeReport(std::uint32_t kind, std::uint32_t mask = 0x3
 struct ProfRig : indep::Rig {
   explicit ProfRig(snd_config cfg = ProfileConfig(), snd::mock::NullDeviceConfig dc = DeviceOf(2))
       : indep::Rig(cfg, dc, false) {}
+  ~ProfRig() { indep::gDemotions.fetch_add(indep::DemotionsOf(sys)); }  // for indep::WithoutDemotion
+  ProfRig(const ProfRig&) = delete;
+  ProfRig& operator=(const ProfRig&) = delete;
   // Publish only while the audio thread is idle (ring full), then let it render exactly one more period.
   void Tick(std::uint32_t periods = 1) {
     for (std::uint32_t i = 0; i < periods; ++i) {
       if (!WaitRefill()) ++refillTimeouts;
       snd_update(sys);
       device.Pump(1);
+      if (!WaitRefillInDeviceFormat()) ++refillTimeouts;
     }
-    if (!WaitRefill()) ++refillTimeouts;
+  }
+  // After a pumped period: the ring is full again AND in the device's current channel count. After a
+  // channel-count CHANGED the device plays silence without reading the ring until the audio thread has
+  // answered the format request its callback posted; until then the driver's stats still describe the old
+  // ring, which stays full, so "queued >= target" alone holds without the audio thread having run at all.
+  // On a machine where the audio thread is not real-time (the CI runners) and the CPU is busy, the 400
+  // "periods" of TickUntil then went by in a few ms with no block rendered (wakeups and blocksRendered
+  // unchanged, every callback silence): the CI failure of ManualByKindIgnoresLaterDeviceChanges. The
+  // device's callback ran on its current count in the pump just made, so the writer has been asked for it.
+  bool WaitRefillInDeviceFormat() {
+    snd::platform::AudioDriver* d = Driver();
+    if (d == nullptr) return false;
+    // A bound for a named failure (refillTimeouts), never a pacing: the condition is what is waited for.
+    for (std::uint32_t i = 0; i < 400000u; ++i) {  // 400000 x 50 us = 20 s, as WaitRefill
+      const snd::platform::DriverStats s = d->Stats().core;
+      if (s.channels == device.Channels() && s.targetFrames != 0u && s.queuedFrames >= s.targetFrames) return true;
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return false;
   }
   snd_result Report(std::uint32_t kind, std::uint32_t mask = 0x3u, std::uint32_t transport = 0u) {
     const snd_output_device_report r = MakeReport(kind, mask, transport);
@@ -200,13 +253,50 @@ struct ProfRig : indep::Rig {
   // Steps one period at a time until `done` holds, at most `max` periods (never wall-clock); false + a
   // message naming `what` when it never happens.
   bool TickUntil(const std::function<bool()>& done, const char* what, std::uint32_t max = 400u) {
+    const snd::platform::AudioDriverStats before = DriverStats();
     for (std::uint32_t i = 0; i < max; ++i) {
       if (done()) return true;
       Tick();
     }
     const bool ok = done();
     SND_CHECK_MSG(ok, "%s: not observed within %u periods", what, max);
+    if (!ok) Trace(what, before);
     return ok;
+  }
+  snd::platform::AudioDriverStats DriverStats() {
+    snd::platform::AudioDriver* d = Driver();
+    return d != nullptr ? d->Stats() : snd::platform::AudioDriverStats{};
+  }
+  // Printed only when a bounded wait failed, so that a failure on CI explains itself: what the driver, the
+  // device, the device info and the profile state showed at the start of the wait and at its end.
+  void Trace(const char* what, const snd::platform::AudioDriverStats& b) {
+    const snd::platform::AudioDriverStats e = DriverStats();
+    const snd_output_profile_state s = State();
+    snd_output_device_info info{};
+    info.struct_size = static_cast<std::uint32_t>(sizeof(info));
+    (void)snd_get_output_device_info(sys, &info);
+    std::printf("  trace (%s):\n", what);
+    const auto line = [](const char* when, const snd::platform::AudioDriverStats& x) {
+      std::printf("    driver %-5s: channels %u queued %u target %u blocks %llu callbacks %llu lost %llu dropped %llu "
+                  "formatChanges %llu underruns %llu wakeups %llu events %llu priority %u\n",
+                  when, x.core.channels, x.core.queuedFrames, x.core.targetFrames,
+                  static_cast<unsigned long long>(x.core.blocksRendered),
+                  static_cast<unsigned long long>(x.core.callbacks), static_cast<unsigned long long>(x.core.lostFrames),
+                  static_cast<unsigned long long>(x.core.droppedFrames),
+                  static_cast<unsigned long long>(x.core.formatChanges),
+                  static_cast<unsigned long long>(x.core.underruns), static_cast<unsigned long long>(x.wakeups),
+                  static_cast<unsigned long long>(x.events), static_cast<unsigned>(x.priority));
+    };
+    line("start", b);
+    line("end", e);
+    std::printf("    device channels %u, periods pumped %llu; device info: kind %u channels %u change_count %u; "
+                "refill timeouts %u\n",
+                device.Channels(), static_cast<unsigned long long>(device.PeriodsPumped()), info.kind, info.channels,
+                info.change_count, refillTimeouts);
+    std::printf("    state: mode %u source %u device_kind %u device_layout %u device_channels %u spatial %u/%u stage %u "
+                "flags 0x%x change_count %u\n",
+                s.mode, s.source, s.device_kind, s.device_layout, s.device_channels, s.spatial_requested,
+                s.spatial_effective, s.stage, s.flags, s.change_count);
   }
   snd_binaural_info Binaural() const { return QueryBinaural(sys); }
   // Ticks until the state shows no transition (at most `max`); returns the ticks used.
@@ -220,6 +310,7 @@ struct ProfRig : indep::Rig {
   snd_emitter_handle emitter{0};
   std::uint64_t stepAt = 0;
 };
+
 
 void SetListener(snd_system* sys) {
   snd_listener_desc l{};
@@ -302,12 +393,13 @@ struct SceneResult {
 };
 // Creates a system, starts a 3D smooth voice at (1, 0, 1) and a 2D one, runs `ticks` ticks calling `act`
 // before each tick's snd_update. Everything that reaches core is published while the audio thread is idle.
-SceneResult RunScene(const snd_config& cfg, std::uint32_t deviceChannels, std::uint32_t ticks, const Action& act) {
+SceneResult RunScene(const snd_config& cfg, std::uint32_t deviceChannels, std::uint32_t ticks, const Action& act,
+                     snd_synth_callback synth2D = &SmoothSynth, void* user2D = nullptr) {
   SceneResult out;
   ProfRig r(cfg, DeviceOf(deviceChannels));
   if (r.created != SND_OK) return out;
   if (Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value == 0u) return out;
-  if (Play2D(r, &SmoothSynth, nullptr).value == 0u) return out;
+  if (Play2D(r, synth2D, user2D).value == 0u) return out;
   for (std::uint32_t t = 0; t < ticks; ++t) {
     if (!r.WaitRefill()) ++r.refillTimeouts;
     if (act) act(r, t);
@@ -571,6 +663,30 @@ SND_TEST(IndepOutputProfile, StateAtCreateWithTheDefaultConfig) {
   SND_CHECK_EQ(b.voices_full, 0u);
 }
 
+// Right after create nothing has been switched, in AUTO and in OFF (withheld F-1 (a), now that the counting
+// rule is fixed: types.h "selection changes since create", STATUS.md section 5). The api's first device input
+// (the null device: kind unknown, 2 channels) restates the neutral profile at most: no count, no transition.
+SND_TEST(IndepOutputProfile, NothingIsSwitchedRightAfterCreate) {
+  for (const std::uint32_t mode : {SND_OUTPUT_PROFILE_AUTO, SND_OUTPUT_PROFILE_OFF}) {
+    snd_config c = ProfileConfig();
+    c.output_profile_mode = mode;
+    ProfRig r(c);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    for (std::uint32_t t = 0; t < 8u; ++t) {
+      const snd_output_profile_state s = r.State();
+      SND_CHECK_MSG(s.mode == mode, "mode %u: state mode %u at tick %u", mode, s.mode, t);
+      SND_CHECK_MSG(s.change_count == 0u, "mode %u: change_count %u at tick %u", mode, s.change_count, t);
+      SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u, "mode %u: TRANSITIONING at tick %u",
+                    mode, t);
+      CheckBuiltin(s, kNeutral, "right after create");
+      r.Tick();
+    }
+    // The device the null device reports reached the state (so the first input was applied, not just absent).
+    SND_CHECK_EQ(r.State().device_channels, 2u);
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  }
+}
+
 SND_TEST(IndepOutputProfile, BinauralCapacityIsClampedAndQualityReported) {
   snd_config c = ProfileConfig();
   c.max_real_voices = 6;
@@ -604,6 +720,12 @@ SND_TEST(IndepOutputProfile, BuiltinProfileOfEveryKindAndHdmiLayout) {
   cases.push_back(Case{SND_DEVICE_KIND_HEADPHONES, 0x3u, SND_DEVICE_TRANSPORT_USB});
   cases.push_back(Case{SND_DEVICE_KIND_BUILTIN_SPEAKER, 0x3u, SND_DEVICE_TRANSPORT_BUILTIN});
   snd_output_profile_state prev = r.State();
+  // Nothing was switched since create (no device known yet: neutral in AUTO).
+  SND_CHECK_EQ(prev.change_count, 0u);
+  SND_CHECK_EQ(prev.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+  // The expected count, from the oracle only (never read back from the state).
+  std::uint32_t count = 0u;
+  Applied applied = AppliedOf(kNeutral);
   for (const Case& k : cases) {
     SND_REQUIRE_EQ(r.Report(k.kind, k.mask, k.transport), SND_OK);
     r.Tick();
@@ -612,14 +734,21 @@ SND_TEST(IndepOutputProfile, BuiltinProfileOfEveryKindAndHdmiLayout) {
     const Expect e = BuiltinOf(k.kind, layout, 2u, 2u, 16u);
     char what[64];
     std::snprintf(what, sizeof(what), "kind %u mask 0x%x", k.kind, k.mask);
-    const bool outcomeChanged = prev.spatial_effective != e.spatialEffective || prev.stage != e.stage;
-    if (outcomeChanged) {
-      SND_CHECK_MSG((first.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u, "%s: no TRANSITIONING", what);
-      SND_CHECK_MSG(first.change_count > prev.change_count, "%s: change_count did not rise", what);
+    // +1 and TRANSITIONING exactly when the applied profile differs (also between two kinds whose built-ins
+    // are identical: +0 in both directions, e.g. SPEAKERS <-> LINE_OUT <-> SPDIF, HDMI surround <-> SPEAKERS).
+    const bool switched = AppliedOf(e) != applied;
+    count = CountAfter(count, applied, AppliedOf(e));
+    applied = AppliedOf(e);
+    SND_CHECK_MSG(first.change_count == count, "%s: change_count %u, expected %u (%s)", what, first.change_count,
+                  count, switched ? "a switch" : "the same applied profile");
+    SND_CHECK_MSG(((first.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) == switched,
+                  "%s: TRANSITIONING %s, expected %s", what,
+                  (first.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u ? "set" : "clear",
+                  switched ? "set" : "clear");
+    if (switched) {
       SND_CHECK_MSG(first.transition_seconds == 0.25f, "%s: transition_seconds %g", what,
                     static_cast<double>(first.transition_seconds));
     }
-    SND_CHECK_MSG(first.change_count >= prev.change_count, "%s: change_count went down", what);
     const std::uint32_t used = r.SettleProfile();
     SND_CHECK_MSG(used <= kTransitionTicks + 4u, "%s: transition took %u ticks", what, used);
     const snd_output_profile_state s = r.State();
@@ -631,6 +760,8 @@ SND_TEST(IndepOutputProfile, BuiltinProfileOfEveryKindAndHdmiLayout) {
     SND_CHECK_EQ(s.device_channels, 2u);
     SND_CHECK_EQ(s.render_channels, 2u);
     CheckBuiltin(s, e, what);
+    SND_CHECK_MSG(s.change_count == count, "%s: change_count %u after settling, expected %u", what, s.change_count,
+                  count);
     const snd_binaural_info b = r.Binaural();
     SND_CHECK_MSG(b.requested == (e.spatialEffective == SND_SPATIAL_MODE_BINAURAL ? 1u : 0u), "%s: requested %u",
                   what, b.requested);
@@ -775,13 +906,17 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutralAndAutoFollowsTheDeviceAgain) {
   r.Tick();
   r.SettleProfile();
   const std::uint32_t c0 = r.State().change_count;
+  const Applied speaker = AppliedOf(BuiltinOf(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+  SND_CHECK_EQ(c0, CountAfter(0u, AppliedOf(kNeutral), speaker));  // neutral at create -> the speaker's built-in
   SND_CHECK_EQ(r.State().stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
   SND_REQUIRE_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
   r.Tick();
   snd_output_profile_state s = r.State();
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_OFF);
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_NONE);
-  SND_CHECK(s.change_count > c0);
+  SND_CHECK_EQ(s.change_count, CountAfter(c0, speaker, AppliedOf(kNeutral)));  // the stage goes: a switch
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
+  const std::uint32_t cOff = s.change_count;
   r.SettleProfile();
   s = r.State();
   CheckBuiltin(s, kNeutral, "off");
@@ -793,6 +928,9 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutralAndAutoFollowsTheDeviceAgain) {
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_OFF);
   CheckBuiltin(s, kNeutral, "off + headphones");
   SND_CHECK_EQ(r.Binaural().requested, 0u);
+  // In OFF a device report changes the device fields only: not counted, no transition (types.h, F-1 (b)).
+  SND_CHECK_EQ(s.change_count, cOff);
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
   // Back to AUTO: the device's built-in again.
   const std::uint32_t c1 = s.change_count;
   SND_REQUIRE_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_AUTO), SND_OK);
@@ -800,7 +938,10 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutralAndAutoFollowsTheDeviceAgain) {
   s = r.State();
   SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_AUTO);
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
-  SND_CHECK(s.change_count > c1);
+  const Applied headphones = AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+  SND_CHECK_EQ(s.change_count, CountAfter(c1, AppliedOf(kNeutral), headphones));
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
+  const std::uint32_t c2 = s.change_count;
   r.SettleProfile();
   CheckBuiltin(r.State(), BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), "auto again");
   // Setting the mode that is already active is accepted.
@@ -810,6 +951,9 @@ SND_TEST(IndepOutputProfile, ModeOffIsNeutralAndAutoFollowsTheDeviceAgain) {
   r.Tick(3);
   SND_CHECK_EQ(r.State().mode, SND_OUTPUT_PROFILE_MANUAL);
   SND_CHECK(StateWellFormed(r.State()));
+  // The same mode again and a change of the mode alone (same applied profile): not counted, no transition.
+  SND_CHECK_EQ(r.State().change_count, c2);
+  SND_CHECK_EQ(r.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
   SND_CHECK_EQ(r.refillTimeouts, 0u);
 }
 
@@ -820,13 +964,27 @@ SND_TEST(IndepOutputProfile, ManualByKindIgnoresLaterDeviceChanges) {
   // the selection used, types.h).
   SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_SPEAKERS, 0x3u), SND_OK);
   r.Tick(2);
+  // SPEAKERS has the neutral built-in: from the create state nothing applied changed.
+  std::uint32_t count = CountAfter(0u, AppliedOf(kNeutral),
+                                   AppliedOf(BuiltinOf(SND_DEVICE_KIND_SPEAKERS, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u)));
+  SND_CHECK_EQ(r.State().change_count, count);
+  Applied applied = AppliedOf(kNeutral);
   for (std::uint32_t kind = 1; kind <= SND_DEVICE_KIND_VIRTUAL; ++kind) {
     SND_REQUIRE_EQ(snd_select_output_profile(r.sys, kind, 0), SND_OK);
     r.Tick();
+    const Applied next = AppliedOf(BuiltinOf(kind, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+    count = CountAfter(count, applied, next);
+    const bool switched = next != applied;
+    applied = next;
+    const snd_output_profile_state first = r.State();
     r.SettleProfile();
     snd_output_profile_state s = r.State();
     char what[48];
     std::snprintf(what, sizeof(what), "manual kind %u", kind);
+    SND_CHECK_MSG(first.change_count == count && s.change_count == count, "%s: change_count %u / %u, expected %u",
+                  what, first.change_count, s.change_count, count);
+    SND_CHECK_MSG(((first.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) == switched,
+                  "%s: TRANSITIONING 0x%x, switch %d", what, first.flags, switched ? 1 : 0);
     SND_CHECK_EQ(s.mode, SND_OUTPUT_PROFILE_MANUAL);
     SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
     SND_CHECK_MSG(s.device_kind == kind, "%s: device_kind %u", what, s.device_kind);
@@ -859,6 +1017,10 @@ SND_TEST(IndepOutputProfile, ManualByKindIgnoresLaterDeviceChanges) {
   r.SettleProfile();
   CheckBuiltin(r.State(), BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 1u, 2u, 16u),
                "manual headphones on a mono stream");
+  // Binaural falling back to pan on the mono stream changes the effective spatial mode: one switch.
+  SND_CHECK_EQ(r.State().change_count,
+               CountAfter(c, AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u)),
+                          AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 1u, 2u, 16u))));
   SND_CHECK_EQ(r.refillTimeouts, 0u);
 }
 
@@ -944,9 +1106,18 @@ SND_TEST(IndepOutputProfile, KeepSelectionKeepsWhatIsActive) {
     r.Tick();
     r.SettleProfile();
     const snd_output_profile_state before = r.State();
+    // From the neutral create state to what the setup applied (k.expect; kNeutral for OFF).
+    const std::uint32_t count = CountAfter(0u, AppliedOf(kNeutral), AppliedOf(k.expect));
+    SND_CHECK_MSG(before.change_count == count, "%s: change_count %u before the keep, expected %u", k.what,
+                  before.change_count, count);
     SND_REQUIRE_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0), SND_OK);
     r.Tick();
     snd_output_profile_state s = r.State();
+    // The keep applies nothing new: not counted, no transition (whatever it restates).
+    SND_CHECK_MSG(AppliedOf(s) == AppliedOf(before), "%s: the keep changed what is applied", k.what);
+    SND_CHECK_MSG(s.change_count == count, "%s: change_count %u after the keep, expected %u", k.what, s.change_count,
+                  count);
+    SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u, "%s: TRANSITIONING after the keep", k.what);
     SND_CHECK_MSG(s.mode == SND_OUTPUT_PROFILE_MANUAL, "%s: mode %u", k.what, s.mode);
     SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) == 0u, "%s: MANUAL_NOT_FOUND", k.what);
     CheckBuiltin(s, k.expect, k.what);
@@ -962,6 +1133,10 @@ SND_TEST(IndepOutputProfile, KeepSelectionKeepsWhatIsActive) {
     s = r.State();
     SND_CHECK_MSG(s.mode == SND_OUTPUT_PROFILE_MANUAL, "%s: mode after the device change %u", k.what, s.mode);
     CheckBuiltin(s, k.expect, k.what);
+    SND_CHECK_MSG(s.change_count == count, "%s: change_count %u after the later device, expected %u", k.what,
+                  s.change_count, count);
+    SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u, "%s: TRANSITIONING after the later device",
+                  k.what);
     SND_CHECK_EQ(r.refillTimeouts, 0u);
   }
 }
@@ -982,29 +1157,80 @@ SND_TEST(IndepOutputProfile, KeepSelectionChangesNoOutputSample) {
   constexpr std::uint32_t kKeepAt = 80u;
   constexpr std::uint32_t kTicks = 160u;
   for (const Case& k : cases) {
-    auto setup = [&](ProfRig& r, std::uint32_t t) {
-      if (t == 0u) {
-        if (k.deviceKind != 0u) SND_CHECK_EQ(r.Report(k.deviceKind), SND_OK);
-        if (k.off) SND_CHECK_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
-      }
-    };
-    const SceneResult a = RunScene(ProfileConfig(), 2u, kTicks, setup);
-    const SceneResult a2 = RunScene(ProfileConfig(), 2u, kTicks, setup);
-    const SceneResult b = RunScene(ProfileConfig(), 2u, kTicks, [&](ProfRig& r, std::uint32_t t) {
-      setup(r, t);
-      if (t == kKeepAt) SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0), SND_OK);
+    WithoutDemotion(k.what, [&] {
+      auto setup = [&](ProfRig& r, std::uint32_t t) {
+        if (t == 0u) {
+          if (k.deviceKind != 0u) SND_CHECK_EQ(r.Report(k.deviceKind), SND_OK);
+          if (k.off) SND_CHECK_EQ(snd_set_output_profile_mode(r.sys, SND_OUTPUT_PROFILE_OFF), SND_OK);
+        }
+      };
+      const SceneResult a = RunScene(ProfileConfig(), 2u, kTicks, setup);
+      const SceneResult a2 = RunScene(ProfileConfig(), 2u, kTicks, setup);
+      const SceneResult b = RunScene(ProfileConfig(), 2u, kTicks, [&](ProfRig& r, std::uint32_t t) {
+        setup(r, t);
+        if (t == kKeepAt) SND_CHECK_EQ(snd_select_output_profile(r.sys, SND_DEVICE_KIND_UNKNOWN, 0), SND_OK);
+      });
+      SND_REQUIRE(a.ok && a2.ok && b.ok);
+      SND_CHECK_EQ(a.timeouts + a2.timeouts + b.timeouts, 0u);
+      // The scene is deterministic (two runs without the call agree) ...
+      const long long d0 = FirstDifference(a.capture, a2.capture);
+      SND_CHECK_MSG(d0 < 0, "%s: two identical runs differ at sample %lld (frame %lld)", k.what, d0, d0 / 2);
+      // ... and the keep call changes nothing that is heard.
+      const long long d1 = FirstDifference(a.capture, b.capture);
+      SND_CHECK_MSG(d1 < 0, "%s: keep at tick %u changed sample %lld (frame %lld, keep applied near frame %u)", k.what,
+                    kKeepAt, d1, d1 / 2, (kKeepAt + 1u) * kBlock);
+      SND_CHECK_EQ(b.states.back().mode, SND_OUTPUT_PROFILE_MANUAL);
     });
-    SND_REQUIRE(a.ok && a2.ok && b.ok);
-    SND_CHECK_EQ(a.timeouts + a2.timeouts + b.timeouts, 0u);
-    // The scene is deterministic (two runs without the call agree) ...
-    const long long d0 = FirstDifference(a.capture, a2.capture);
-    SND_CHECK_MSG(d0 < 0, "%s: two identical runs differ at sample %lld (frame %lld)", k.what, d0, d0 / 2);
-    // ... and the keep call changes nothing that is heard.
-    const long long d1 = FirstDifference(a.capture, b.capture);
-    SND_CHECK_MSG(d1 < 0, "%s: keep at tick %u changed sample %lld (frame %lld, keep applied near frame %u)", k.what,
-                  kKeepAt, d1, d1 / 2, (kKeepAt + 1u) * kBlock);
-    SND_CHECK_EQ(b.states.back().mode, SND_OUTPUT_PROFILE_MANUAL);
   }
+}
+
+// The comparison method itself (WithoutDemotion): a LOW_LATENCY callback that is deliberately late once (it
+// spins 12 ms, more than the 5.33 ms deadline of a 256-frame block, at clock 40 blocks in, in the first attempt
+// only) is demoted; that attempt's twin-run comparison differs and is discarded, the next attempt is clean and
+// the comparison holds. Without the method the late callback would fail the comparison.
+namespace {
+struct LateOnce {
+  std::atomic<std::uint32_t> armed{0};
+  std::uint64_t at = 0;
+};
+void SND_CALL LateOnceSmoothSynth(void* user, float* const* out, std::uint32_t channels, std::uint32_t frames,
+                                  const snd_render_context* ctx) {
+  auto* late = static_cast<LateOnce*>(user);
+  if (ctx->clock_sample >= late->at && late->armed.exchange(0u) != 0u) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(12);
+    while (std::chrono::steady_clock::now() < until) {
+    }
+  }
+  SmoothSynth(nullptr, out, channels, frames, ctx);
+}
+}  // namespace
+
+SND_TEST(IndepOutputProfile, LateCallbackAttemptIsDiscardedByTheComparison) {
+  LateOnce late;
+  late.at = 40u * kBlock;
+  std::uint32_t attempt = 0;
+  std::uint64_t firstAttemptDemotions = 0;
+  long long firstAttemptDifference = -1;
+  const DemotionRun run = WithoutDemotion("late once", [&] {
+    ++attempt;
+    late.armed.store(attempt == 1u ? 1u : 0u);
+    const SceneResult a = RunScene(ProfileConfig(), 2u, 120u, nullptr, &LateOnceSmoothSynth, &late);
+    const std::uint64_t demotedA = gDemotions.load();
+    const SceneResult b = RunScene(ProfileConfig(), 2u, 120u, nullptr, &LateOnceSmoothSynth, &late);
+    SND_REQUIRE(a.ok && b.ok);
+    const long long d = FirstDifference(a.capture, b.capture);
+    if (attempt == 1u) {
+      firstAttemptDemotions = demotedA;
+      firstAttemptDifference = d;
+    }
+    SND_CHECK_MSG(d < 0, "twin runs differ at sample %lld", d);
+  });
+  SND_CHECK_MSG(firstAttemptDemotions >= 1u, "the late callback was not demoted (%llu)",
+                static_cast<unsigned long long>(firstAttemptDemotions));
+  SND_CHECK_MSG(firstAttemptDifference >= 0, "the late callback did not change the first attempt's samples");
+  SND_CHECK(run.attempts >= 2u);  // the first attempt is always discarded (a later one may be too, under load)
+  SND_CHECK(run.discardedFailures >= 1u);
+  SND_CHECK(run.clean);
 }
 
 namespace {
@@ -1048,20 +1274,22 @@ void StageEnergy(std::uint32_t kind, float gain, double* e0, double* e1) {
 // the energy of a loud and of a quiet signal is at most the neutral profile's.
 SND_TEST(IndepOutputProfile, OutputStagesNeverRaiseTheLevel) {
   for (const float gain : {1.0f, 0.1f, 0.003f}) {
-    double n0 = 0.0, n1 = 0.0;
-    StageEnergy(SND_DEVICE_KIND_SPEAKERS, gain, &n0, &n1);
-    SND_REQUIRE(n0 > 0.0 && n1 > 0.0);
-    for (const std::uint32_t kind : {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI}) {
-      double s0 = 0.0, s1 = 0.0;
-      StageEnergy(kind, gain, &s0, &s1);
-      if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
-        std::printf("stage of kind %u, gain %g: energy %.3f dB of neutral\n", kind, static_cast<double>(gain),
-                    10.0 * std::log10((s0 + s1) / (n0 + n1)));
+    WithoutDemotion("OutputStagesNeverRaiseTheLevel", [&] {
+      double n0 = 0.0, n1 = 0.0;
+      StageEnergy(SND_DEVICE_KIND_SPEAKERS, gain, &n0, &n1);
+      SND_REQUIRE(n0 > 0.0 && n1 > 0.0);
+      for (const std::uint32_t kind : {SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI}) {
+        double s0 = 0.0, s1 = 0.0;
+        StageEnergy(kind, gain, &s0, &s1);
+        if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
+          std::printf("stage of kind %u, gain %g: energy %.3f dB of neutral\n", kind, static_cast<double>(gain),
+                      10.0 * std::log10((s0 + s1) / (n0 + n1)));
+        }
+        SND_CHECK_MSG(s0 <= n0 * 1.0001 && s1 <= n1 * 1.0001, "kind %u gain %g: energy %g / %g above neutral %g / %g",
+                      kind, static_cast<double>(gain), s0, s1, n0, n1);
+        SND_CHECK(s0 > 0.0 && s1 > 0.0);
       }
-      SND_CHECK_MSG(s0 <= n0 * 1.0001 && s1 <= n1 * 1.0001, "kind %u gain %g: energy %g / %g above neutral %g / %g",
-                    kind, static_cast<double>(gain), s0, s1, n0, n1);
-      SND_CHECK(s0 > 0.0 && s1 > 0.0);
-    }
+    });
   }
 }
 
@@ -1190,109 +1418,114 @@ std::size_t Onset(const std::vector<float>& cap, std::uint32_t ch, std::size_t f
 }  // namespace
 
 SND_TEST(IndepOutputProfile, DeviceChangeNotifiesAndSwitchesTheProfile) {
-  ProfRig r;
-  SND_REQUIRE_EQ(r.created, SND_OK);
-  DeviceCalls calls;
-  calls.sys = r.sys;
-  SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
-  SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value != 0u);
-  r.Tick(20);
-  const std::size_t staticFrom = r.Frames();
-  r.Tick(40);
-  const std::size_t staticTo = r.Frames();
-  SND_CHECK_EQ(calls.calls.size(), 0u);
-  const std::uint32_t c0 = r.State().change_count;
-  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
-  r.Tick();
-  SND_REQUIRE_EQ(calls.calls.size(), 1u);
-  SND_CHECK_EQ(calls.calls[0].kind, SND_DEVICE_KIND_HEADPHONES);
-  snd_output_profile_state s = r.State();
-  SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_HEADPHONES);
-  SND_CHECK_EQ(s.change_count, c0 + 1u);
-  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
-  SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_BINAURAL);
-  // mode_weight rises monotonically to 1; TRANSITIONING clears within the transition time.
-  float w = r.Binaural().mode_weight;
-  SND_CHECK(w > 0.0f && w < 1.0f);
-  std::uint32_t ticks = 0;
-  while ((r.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u && ticks < kSettleTicks) {
+  WithoutDemotion("DeviceChangeNotifiesAndSwitchesTheProfile", [&] {
+    ProfRig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    DeviceCalls calls;
+    calls.sys = r.sys;
+    SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
+    SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value != 0u);
+    r.Tick(20);
+    const std::size_t staticFrom = r.Frames();
+    r.Tick(40);
+    const std::size_t staticTo = r.Frames();
+    SND_CHECK_EQ(calls.calls.size(), 0u);
+    const std::uint32_t c0 = r.State().change_count;
+    SND_CHECK_EQ(c0, 0u);  // no device known yet: nothing switched since create
+    SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
     r.Tick();
-    ++ticks;
-    const float w2 = r.Binaural().mode_weight;
-    SND_CHECK(w2 >= w);
-    w = w2;
-  }
-  SND_CHECK(ticks >= kTransitionTicks - 3u && ticks <= kTransitionTicks + 3u);
-  SND_CHECK_EQ(r.Binaural().mode_weight, 1.0f);
-  SND_CHECK_EQ(r.Binaural().requested, 1u);
-  SND_CHECK(r.Binaural().voices_full >= 1u);
-  SND_CHECK_EQ(r.State().change_count, c0 + 1u);
-  r.Tick(2);
-  const std::size_t binFrom = r.Frames();
-  r.Tick(40);
-  const std::size_t binTo = r.Frames();
-  // To the built-in speaker: stage COMPACT_SPEAKER, pan; weight falls to 0.
-  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
-  r.Tick();
-  SND_CHECK_EQ(calls.calls.size(), 2u);
-  s = r.State();
-  SND_CHECK_EQ(s.change_count, c0 + 2u);
-  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
-  SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
-  r.SettleProfile();
-  SND_CHECK_EQ(r.Binaural().mode_weight, 0.0f);
-  SND_CHECK_EQ(r.Binaural().requested, 0u);
-  r.Tick(2);
-  const std::size_t spkFrom = r.Frames();
-  r.Tick(40);
-  const std::size_t spkTo = r.Frames();
-  // No click: during each switch the sample step stays within the larger of the two steady scenes' own steps
-  // (+25 %): a cross-fade never steps beyond its ends, a hard switch of a 0.25 signal would.
-  const std::vector<float>& cap = r.device.Captured();
-  const float panStep = MaxStep2(cap, staticFrom, staticTo);
-  const float binStep = MaxStep2(cap, binFrom, binTo);
-  const float spkStep = MaxStep2(cap, spkFrom, spkTo);
-  const float sw1 = MaxStep2(cap, staticTo, binFrom);
-  const float sw2 = MaxStep2(cap, binTo, spkFrom);
-  if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
-    std::printf("steady steps: pan %g binaural %g speaker %g; switch pan->binaural %g, binaural->speaker %g\n",
-                static_cast<double>(panStep), static_cast<double>(binStep), static_cast<double>(spkStep),
-                static_cast<double>(sw1), static_cast<double>(sw2));
-  }
-  SND_CHECK(panStep > 0.0f && binStep > 0.0f && spkStep > 0.0f);
-  SND_CHECK_MSG(sw1 <= 1.25f * std::max(panStep, binStep), "step %g in the switch to binaural (steady %g / %g)",
-                static_cast<double>(sw1), static_cast<double>(panStep), static_cast<double>(binStep));
-  SND_CHECK_MSG(sw2 <= 1.25f * std::max(binStep, spkStep), "step %g in the switch to the speaker (steady %g / %g)",
-                static_cast<double>(sw2), static_cast<double>(binStep), static_cast<double>(spkStep));
-  SND_CHECK_EQ(r.refillTimeouts, 0u);
+    SND_REQUIRE_EQ(calls.calls.size(), 1u);
+    SND_CHECK_EQ(calls.calls[0].kind, SND_DEVICE_KIND_HEADPHONES);
+    snd_output_profile_state s = r.State();
+    SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_HEADPHONES);
+    SND_CHECK_EQ(s.change_count, c0 + 1u);
+    SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
+    SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_BINAURAL);
+    // mode_weight rises monotonically to 1; TRANSITIONING clears within the transition time.
+    float w = r.Binaural().mode_weight;
+    SND_CHECK(w > 0.0f && w < 1.0f);
+    std::uint32_t ticks = 0;
+    while ((r.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u && ticks < kSettleTicks) {
+      r.Tick();
+      ++ticks;
+      const float w2 = r.Binaural().mode_weight;
+      SND_CHECK(w2 >= w);
+      w = w2;
+    }
+    SND_CHECK(ticks >= kTransitionTicks - 3u && ticks <= kTransitionTicks + 3u);
+    SND_CHECK_EQ(r.Binaural().mode_weight, 1.0f);
+    SND_CHECK_EQ(r.Binaural().requested, 1u);
+    SND_CHECK(r.Binaural().voices_full >= 1u);
+    SND_CHECK_EQ(r.State().change_count, c0 + 1u);
+    r.Tick(2);
+    const std::size_t binFrom = r.Frames();
+    r.Tick(40);
+    const std::size_t binTo = r.Frames();
+    // To the built-in speaker: stage COMPACT_SPEAKER, pan; weight falls to 0.
+    SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
+    r.Tick();
+    SND_CHECK_EQ(calls.calls.size(), 2u);
+    s = r.State();
+    SND_CHECK_EQ(s.change_count, c0 + 2u);
+    SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
+    SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_PAN);
+    r.SettleProfile();
+    SND_CHECK_EQ(r.Binaural().mode_weight, 0.0f);
+    SND_CHECK_EQ(r.Binaural().requested, 0u);
+    r.Tick(2);
+    const std::size_t spkFrom = r.Frames();
+    r.Tick(40);
+    const std::size_t spkTo = r.Frames();
+    // No click: during each switch the sample step stays within the larger of the two steady scenes' own steps
+    // (+25 %): a cross-fade never steps beyond its ends, a hard switch of a 0.25 signal would.
+    const std::vector<float>& cap = r.device.Captured();
+    const float panStep = MaxStep2(cap, staticFrom, staticTo);
+    const float binStep = MaxStep2(cap, binFrom, binTo);
+    const float spkStep = MaxStep2(cap, spkFrom, spkTo);
+    const float sw1 = MaxStep2(cap, staticTo, binFrom);
+    const float sw2 = MaxStep2(cap, binTo, spkFrom);
+    if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
+      std::printf("steady steps: pan %g binaural %g speaker %g; switch pan->binaural %g, binaural->speaker %g\n",
+                  static_cast<double>(panStep), static_cast<double>(binStep), static_cast<double>(spkStep),
+                  static_cast<double>(sw1), static_cast<double>(sw2));
+    }
+    SND_CHECK(panStep > 0.0f && binStep > 0.0f && spkStep > 0.0f);
+    SND_CHECK_MSG(sw1 <= 1.25f * std::max(panStep, binStep), "step %g in the switch to binaural (steady %g / %g)",
+                  static_cast<double>(sw1), static_cast<double>(panStep), static_cast<double>(binStep));
+    SND_CHECK_MSG(sw2 <= 1.25f * std::max(binStep, spkStep), "step %g in the switch to the speaker (steady %g / %g)",
+                  static_cast<double>(sw2), static_cast<double>(binStep), static_cast<double>(spkStep));
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  });
 }
 
 // Binaural audibly in effect: a step onset on a source to one side reaches the far ear later than the near ear
 // (interaural delay); with pan both ears start in the same frame.
 SND_TEST(IndepOutputProfile, HeadphonesProfileDelaysTheFarEar) {
   for (const std::uint32_t kind : {SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_KIND_HEADPHONES}) {
-    ProfRig r;
-    SND_REQUIRE_EQ(r.created, SND_OK);
-    SND_REQUIRE_EQ(r.Report(kind), SND_OK);
-    r.Tick();
-    r.SettleProfile();
-    r.stepAt = r.RenderClock() + 20u * kBlock + 77u;  // inside a block
-    SND_REQUIRE(Play3D(r, &StepSynth, &r.stepAt, 2.0f, 0.5f).value != 0u);
-    r.Tick(60);
-    const std::vector<float>& cap = r.device.Captured();
-    const std::size_t on0 = Onset(cap, 0, 0, 1e-7f);
-    const std::size_t on1 = Onset(cap, 1, 0, 1e-7f);
-    SND_REQUIRE(on0 != ~static_cast<std::size_t>(0) && on1 != ~static_cast<std::size_t>(0));
-    const std::size_t nearOn = std::min(on0, on1);
-    const std::size_t farOn = std::max(on0, on1);
-    // The near ear starts with the step (the binaural kernel's interpolator may add one or two frames).
-    SND_CHECK(nearOn >= static_cast<std::size_t>(r.stepAt) && nearOn <= static_cast<std::size_t>(r.stepAt) + 2u);
-    if (kind == SND_DEVICE_KIND_HEADPHONES) {
-      SND_CHECK_MSG(farOn >= nearOn + 8u, "far ear %zu, near ear %zu", farOn, nearOn);
-    } else {
-      SND_CHECK_EQ(farOn, nearOn);
-    }
-    SND_CHECK_EQ(r.refillTimeouts, 0u);
+    WithoutDemotion("HeadphonesProfileDelaysTheFarEar", [&] {
+      ProfRig r;
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      SND_REQUIRE_EQ(r.Report(kind), SND_OK);
+      r.Tick();
+      r.SettleProfile();
+      r.stepAt = r.RenderClock() + 20u * kBlock + 77u;  // inside a block
+      SND_REQUIRE(Play3D(r, &StepSynth, &r.stepAt, 2.0f, 0.5f).value != 0u);
+      r.Tick(60);
+      const std::vector<float>& cap = r.device.Captured();
+      const std::size_t on0 = Onset(cap, 0, 0, 1e-7f);
+      const std::size_t on1 = Onset(cap, 1, 0, 1e-7f);
+      SND_REQUIRE(on0 != ~static_cast<std::size_t>(0) && on1 != ~static_cast<std::size_t>(0));
+      const std::size_t nearOn = std::min(on0, on1);
+      const std::size_t farOn = std::max(on0, on1);
+      // The near ear starts with the step (the binaural kernel's interpolator may add one or two frames).
+      SND_CHECK(nearOn >= static_cast<std::size_t>(r.stepAt) && nearOn <= static_cast<std::size_t>(r.stepAt) + 2u);
+      if (kind == SND_DEVICE_KIND_HEADPHONES) {
+        SND_CHECK_MSG(farOn >= nearOn + 8u, "far ear %zu, near ear %zu", farOn, nearOn);
+      } else {
+        SND_CHECK_EQ(farOn, nearOn);
+      }
+      SND_CHECK_EQ(r.refillTimeouts, 0u);
+    });
   }
 }
 
@@ -1358,73 +1591,75 @@ SND_TEST(IndepOutputProfile, ModeAndSelectionFromInsideTheDeviceCallback) {
 // Rapid flapping: 20 reports per update for 200 updates. Final state = last report; at most one callback per
 // update; no allocation after create; no click; the next single report still applies at once.
 SND_TEST(IndepOutputProfile, RapidDeviceFlapping) {
-  ProfRig r;
-  SND_REQUIRE_EQ(r.created, SND_OK);
-  DeviceCalls calls;
-  calls.sys = r.sys;
-  SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
-  SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value != 0u);
-  const std::uint32_t kinds[] = {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI,
-                                 SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_KIND_BLUETOOTH_HEADPHONES};
-  // The steady step of every profile the flapping can land on (each settled, 30 ticks).
-  r.Tick(10);
-  float steadyStep = 0.0f;
-  for (const std::uint32_t kind : kinds) {
-    for (const std::uint32_t mask : {0x3u, 0x3Fu}) {
-      SND_REQUIRE_EQ(r.Report(kind, mask), SND_OK);
+  WithoutDemotion("RapidDeviceFlapping", [&] {
+    ProfRig r;
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    DeviceCalls calls;
+    calls.sys = r.sys;
+    SND_REQUIRE_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);
+    SND_REQUIRE(Play3D(r, &SmoothSynth, nullptr, 1.0f, 1.0f).value != 0u);
+    const std::uint32_t kinds[] = {SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_KIND_HDMI,
+                                   SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_KIND_BLUETOOTH_HEADPHONES};
+    // The steady step of every profile the flapping can land on (each settled, 30 ticks).
+    r.Tick(10);
+    float steadyStep = 0.0f;
+    for (const std::uint32_t kind : kinds) {
+      for (const std::uint32_t mask : {0x3u, 0x3Fu}) {
+        SND_REQUIRE_EQ(r.Report(kind, mask), SND_OK);
+        r.Tick();
+        r.SettleProfile();
+        r.Tick(2);
+        const std::size_t from = r.Frames();
+        r.Tick(30);
+        steadyStep = std::max(steadyStep, MaxStep2(r.device.Captured(), from, r.Frames()));
+      }
+    }
+    SND_CHECK_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);  // re-install: start counting
+    calls.calls.clear();
+    calls.stateInside.clear();
+    const std::size_t staticTo = r.Frames();
+    const std::uint64_t allocs = r.alloc.calls.load();
+    std::uint32_t last = 0;
+    std::uint32_t lastMask = 0;
+    std::uint32_t seed = 12345u;
+    for (std::uint32_t u = 0; u < 200u; ++u) {
+      const std::size_t before = calls.calls.size();
+      for (std::uint32_t i = 0; i < 20u; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        last = kinds[(seed >> 16) % 5u];
+        lastMask = ((seed >> 8) & 1u) != 0u ? 0x3u : 0x3Fu;
+        SND_REQUIRE_EQ(r.Report(last, lastMask), SND_OK);
+      }
       r.Tick();
-      r.SettleProfile();
-      r.Tick(2);
-      const std::size_t from = r.Frames();
-      r.Tick(30);
-      steadyStep = std::max(steadyStep, MaxStep2(r.device.Captured(), from, r.Frames()));
+      SND_CHECK(calls.calls.size() <= before + 1u);
+      if (calls.calls.size() == before + 1u) {
+        SND_CHECK_EQ(calls.calls.back().kind, last);
+        SND_CHECK_EQ(calls.calls.back().speaker_mask, lastMask);
+      }
+      SND_CHECK(StateWellFormed(r.State()));
     }
-  }
-  SND_CHECK_EQ(snd_set_device_callback(r.sys, &OnDeviceCall, &calls), SND_OK);  // re-install: start counting
-  calls.calls.clear();
-  calls.stateInside.clear();
-  const std::size_t staticTo = r.Frames();
-  const std::uint64_t allocs = r.alloc.calls.load();
-  std::uint32_t last = 0;
-  std::uint32_t lastMask = 0;
-  std::uint32_t seed = 12345u;
-  for (std::uint32_t u = 0; u < 200u; ++u) {
-    const std::size_t before = calls.calls.size();
-    for (std::uint32_t i = 0; i < 20u; ++i) {
-      seed = seed * 1664525u + 1013904223u;
-      last = kinds[(seed >> 16) % 5u];
-      lastMask = ((seed >> 8) & 1u) != 0u ? 0x3u : 0x3Fu;
-      SND_REQUIRE_EQ(r.Report(last, lastMask), SND_OK);
-    }
+    SND_CHECK_EQ(r.State().device_kind, last);
+    r.SettleProfile();
+    CheckBuiltin(r.State(), BuiltinOf(last, LayoutOfMask(lastMask), 2u, 2u, 16u), "after flapping");
+    SND_CHECK_EQ(r.alloc.calls.load(), allocs);
+    const snd_binaural_info b = r.Binaural();
+    SND_CHECK(b.voices_binaural <= b.capacity + std::max(1u, b.capacity / 2u));
+    const std::uint32_t next = last == SND_DEVICE_KIND_HEADPHONES ? SND_DEVICE_KIND_BUILTIN_SPEAKER
+                                                                   : SND_DEVICE_KIND_HEADPHONES;
+    SND_REQUIRE_EQ(r.Report(next), SND_OK);
     r.Tick();
-    SND_CHECK(calls.calls.size() <= before + 1u);
-    if (calls.calls.size() == before + 1u) {
-      SND_CHECK_EQ(calls.calls.back().kind, last);
-      SND_CHECK_EQ(calls.calls.back().speaker_mask, lastMask);
+    SND_CHECK_EQ(r.State().device_kind, next);
+    r.SettleProfile();
+    const float flapStep = MaxStep2(r.device.Captured(), staticTo, r.Frames());
+    if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
+      std::printf("flapping: steady max step %g, while flapping %g\n", static_cast<double>(steadyStep),
+                  static_cast<double>(flapStep));
     }
-    SND_CHECK(StateWellFormed(r.State()));
-  }
-  SND_CHECK_EQ(r.State().device_kind, last);
-  r.SettleProfile();
-  CheckBuiltin(r.State(), BuiltinOf(last, LayoutOfMask(lastMask), 2u, 2u, 16u), "after flapping");
-  SND_CHECK_EQ(r.alloc.calls.load(), allocs);
-  const snd_binaural_info b = r.Binaural();
-  SND_CHECK(b.voices_binaural <= b.capacity + std::max(1u, b.capacity / 2u));
-  const std::uint32_t next = last == SND_DEVICE_KIND_HEADPHONES ? SND_DEVICE_KIND_BUILTIN_SPEAKER
-                                                                 : SND_DEVICE_KIND_HEADPHONES;
-  SND_REQUIRE_EQ(r.Report(next), SND_OK);
-  r.Tick();
-  SND_CHECK_EQ(r.State().device_kind, next);
-  r.SettleProfile();
-  const float flapStep = MaxStep2(r.device.Captured(), staticTo, r.Frames());
-  if (std::getenv("SND_INDEP_VERBOSE") != nullptr) {
-    std::printf("flapping: steady max step %g, while flapping %g\n", static_cast<double>(steadyStep),
-                static_cast<double>(flapStep));
-  }
-  SND_CHECK(steadyStep > 0.0f);
-  SND_CHECK_MSG(flapStep <= 1.25f * steadyStep, "step %g while flapping, steady %g", static_cast<double>(flapStep),
-                static_cast<double>(steadyStep));
-  SND_CHECK_EQ(r.refillTimeouts, 0u);
+    SND_CHECK(steadyStep > 0.0f);
+    SND_CHECK_MSG(flapStep <= 1.25f * steadyStep, "step %g while flapping, steady %g", static_cast<double>(flapStep),
+                  static_cast<double>(steadyStep));
+    SND_CHECK_EQ(r.refillTimeouts, 0u);
+  });
 }
 
 // Suspend / resume while a transition runs; LOST during a transition does not move the profile.
@@ -1446,6 +1681,10 @@ SND_TEST(IndepOutputProfile, SuspendResumeAndLostDuringATransition) {
     snd_output_profile_state s = r.State();
     SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_BUILTIN_SPEAKER);
     CheckBuiltin(s, BuiltinOf(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), "resumed");
+    // neutral -> headphones -> built-in speaker: two switches.
+    const Applied hp = AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+    const Applied spk = AppliedOf(BuiltinOf(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+    SND_CHECK_EQ(s.change_count, CountAfter(CountAfter(0u, AppliedOf(kNeutral), hp), hp, spk));
     SND_CHECK_EQ(r.Binaural().mode_weight, 0.0f);
     r.Tick(10);
     SND_CHECK(MaxStep(r.device.Captured(), 2u, 0u, r.Frames() - 1000u, r.Frames()) > 0.0f);  // playing again
@@ -1457,6 +1696,8 @@ SND_TEST(IndepOutputProfile, SuspendResumeAndLostDuringATransition) {
     SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
     r.Tick(3);
     const std::uint32_t c = r.State().change_count;
+    SND_CHECK_EQ(c, CountAfter(0u, AppliedOf(kNeutral),
+                               AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u))));
     SND_CHECK((r.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u);
     snd_device_event e{};
     e.kind = SND_DEVICE_EVENT_LOST;
@@ -1631,46 +1872,51 @@ SND_TEST(IndepOutputProfile, ShorterLayoutsAreOffAndReportsChangeNoSample) {
   constexpr std::uint32_t kTicks = 120u;
   for (const std::size_t size : sizes) {
     for (const std::uint32_t render : {2u, 6u, 8u}) {
-      snd_config cfg = ProfileConfig(render);
-      cfg.struct_size = static_cast<std::uint32_t>(size);
-      const SceneResult a = RunScene(cfg, 2u, kTicks, nullptr);
-      const SceneResult b = RunScene(cfg, 2u, kTicks, [](ProfRig& r, std::uint32_t t) {
-        if (t == 5u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
-        if (t == 40u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
-        if (t == 70u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_HDMI, 0x3u, SND_DEVICE_TRANSPORT_HDMI), SND_OK);
-        if (t == 100u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_SPEAKERS, 0x3Fu), SND_OK);
+      WithoutDemotion("ShorterLayouts", [&] {
+        snd_config cfg = ProfileConfig(render);
+        cfg.struct_size = static_cast<std::uint32_t>(size);
+        const SceneResult a = RunScene(cfg, 2u, kTicks, nullptr);
+        const SceneResult b = RunScene(cfg, 2u, kTicks, [](ProfRig& r, std::uint32_t t) {
+          if (t == 5u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES), SND_OK);
+          if (t == 40u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_BUILTIN_SPEAKER), SND_OK);
+          if (t == 70u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_HDMI, 0x3u, SND_DEVICE_TRANSPORT_HDMI), SND_OK);
+          if (t == 100u) SND_CHECK_EQ(r.Report(SND_DEVICE_KIND_SPEAKERS, 0x3Fu), SND_OK);
+        });
+        SND_REQUIRE(a.ok && b.ok);
+        SND_CHECK_EQ(a.timeouts + b.timeouts, 0u);
+        const long long d = FirstDifference(a.capture, b.capture);
+        SND_CHECK_MSG(d < 0, "struct_size %u render %u: reports changed sample %lld (frame %lld)",
+                      static_cast<unsigned>(size), render, d, d / 2);
+        for (std::size_t t = 0; t < b.states.size(); ++t) {
+          const snd_output_profile_state& s = b.states[t];
+          if (s.mode != SND_OUTPUT_PROFILE_OFF || s.source != SND_OUTPUT_PROFILE_SOURCE_NONE ||
+              s.spatial_effective != SND_SPATIAL_MODE_PAN || s.stage != SND_OUTPUT_STAGE_OFF ||
+              (s.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK) != 0u) {
+            SND_CHECK_MSG(false, "struct_size %u render %u tick %u: mode %u source %u spatial %u stage %u flags 0x%x",
+                          static_cast<unsigned>(size), render, static_cast<unsigned>(t), s.mode, s.source,
+                          s.spatial_effective, s.stage, s.flags);
+            break;
+          }
+          // Everything but the device fields equals the run without reports.
+          const snd_output_profile_state& o = a.states[t];
+          // change_count and TRANSITIONING too: in OFF a report changes the device fields only (F-1 (b)).
+          if (s.latency_offset_seconds != o.latency_offset_seconds || s.render_channels != o.render_channels ||
+              s.stage_amount != o.stage_amount || s.change_count != o.change_count ||
+              (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) !=
+                  (o.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING)) {
+            SND_CHECK_MSG(false, "struct_size %u render %u tick %u: state differs beyond the device fields",
+                          static_cast<unsigned>(size), render, static_cast<unsigned>(t));
+            break;
+          }
+        }
+        // The wide renders keep the D-95 drop: the 2-channel device carries render channels 0 and 1 only.
+        ProfRig probe(cfg, DeviceOf(2));
+        SND_REQUIRE_EQ(probe.created, SND_OK);
+        const snd_binaural_info bi = probe.Binaural();
+        SND_CHECK_EQ(bi.capacity, 0u);
+        SND_CHECK_EQ(bi.path, SND_BINAURAL_PATH_NONE);
+        SND_CHECK_EQ(bi.requested, 0u);
       });
-      SND_REQUIRE(a.ok && b.ok);
-      SND_CHECK_EQ(a.timeouts + b.timeouts, 0u);
-      const long long d = FirstDifference(a.capture, b.capture);
-      SND_CHECK_MSG(d < 0, "struct_size %u render %u: reports changed sample %lld (frame %lld)",
-                    static_cast<unsigned>(size), render, d, d / 2);
-      for (std::size_t t = 0; t < b.states.size(); ++t) {
-        const snd_output_profile_state& s = b.states[t];
-        if (s.mode != SND_OUTPUT_PROFILE_OFF || s.source != SND_OUTPUT_PROFILE_SOURCE_NONE ||
-            s.spatial_effective != SND_SPATIAL_MODE_PAN || s.stage != SND_OUTPUT_STAGE_OFF ||
-            (s.flags & SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK) != 0u) {
-          SND_CHECK_MSG(false, "struct_size %u render %u tick %u: mode %u source %u spatial %u stage %u flags 0x%x",
-                        static_cast<unsigned>(size), render, static_cast<unsigned>(t), s.mode, s.source,
-                        s.spatial_effective, s.stage, s.flags);
-          break;
-        }
-        // Everything but the device fields equals the run without reports.
-        const snd_output_profile_state& o = a.states[t];
-        if (s.latency_offset_seconds != o.latency_offset_seconds ||
-            s.render_channels != o.render_channels || s.stage_amount != o.stage_amount) {
-          SND_CHECK_MSG(false, "struct_size %u render %u tick %u: state differs beyond the device fields",
-                        static_cast<unsigned>(size), render, static_cast<unsigned>(t));
-          break;
-        }
-      }
-      // The wide renders keep the D-95 drop: the 2-channel device carries render channels 0 and 1 only.
-      ProfRig probe(cfg, DeviceOf(2));
-      SND_REQUIRE_EQ(probe.created, SND_OK);
-      const snd_binaural_info bi = probe.Binaural();
-      SND_CHECK_EQ(bi.capacity, 0u);
-      SND_CHECK_EQ(bi.path, SND_BINAURAL_PATH_NONE);
-      SND_CHECK_EQ(bi.requested, 0u);
     }
   }
 }
@@ -1755,6 +2001,9 @@ SND_TEST(IndepOutputProfile, PlatformDeviceDrivesTheProfileEndToEnd) {
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
   SND_CHECK_EQ(s.spatial_effective, SND_SPATIAL_MODE_BINAURAL);
   SND_CHECK_EQ(calls.calls.size(), 0u);  // the create state is not delivered
+  // The facts at open are core's first device input: neutral -> headphones, one switch.
+  const Applied hpApplied = AppliedOf(BuiltinOf(SND_DEVICE_KIND_HEADPHONES, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u));
+  SND_CHECK_EQ(s.change_count, CountAfter(0u, AppliedOf(kNeutral), hpApplied));
   // Publish + CHANGED -> callback and profile.
   SND_REQUIRE(p.fake->Publish(Facts(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_DEVICE_TRANSPORT_BUILTIN, 0x3u)));
   p.fake->Emit(snd::DeviceEventKind::Changed);
@@ -1765,6 +2014,8 @@ SND_TEST(IndepOutputProfile, PlatformDeviceDrivesTheProfileEndToEnd) {
   SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_COMPACT_SPEAKER);
   p.Settle();
   const std::uint32_t c = QueryState(p.sys).change_count;
+  SND_CHECK_EQ(c, CountAfter(CountAfter(0u, AppliedOf(kNeutral), hpApplied), hpApplied,
+                             AppliedOf(BuiltinOf(SND_DEVICE_KIND_BUILTIN_SPEAKER, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u))));
   // LOST: the profile does not move.
   p.fake->Emit(snd::DeviceEventKind::Lost);
   p.Tick(4);
@@ -1784,6 +2035,7 @@ SND_TEST(IndepOutputProfile, PlatformDeviceDrivesTheProfileEndToEnd) {
   s = QueryState(p.sys);
   SND_CHECK_EQ(s.device_kind, SND_DEVICE_KIND_HDMI);
   CheckBuiltin(s, BuiltinOf(SND_DEVICE_KIND_HDMI, SND_SPEAKER_LAYOUT_STEREO, 2u, 2u, 16u), "platform hdmi");
+  SND_CHECK_EQ(s.change_count, c + 1u);  // COMPACT_SPEAKER -> TELEVISION stage: one switch
   // A host report is refused on this path, and the profile API still works.
   const snd_output_device_report rep = MakeReport(SND_DEVICE_KIND_HEADPHONES);
   SND_CHECK_EQ(snd_report_output_device(p.sys, &rep), SND_ERR_UNSUPPORTED);
