@@ -252,6 +252,8 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 - `physics_indep_track`（`IndepTrack.SameCallDuplicatesAndKey`、`indep_track_test.cpp:133` の `f.Ok()`。試験台がバンクの読み込みを 4000 歩まで待つ）: 2026-12-04 に統括が gcc Debug で全テストを 4 並列で回したとき（e0ab7b8。10 の反証のエージェントが同じ機械でビルドしていた）に 1 回落ちた。単独では 20 回中 20 回通った（統括）。physics は 979a121 から変わっていない。
 
+- `platform_indep_audio_driver_test`（`StartPrefillsAndRendersOnTheAudioThread` の `indep_audio_driver_test.cpp:363` と `PacedVaryingLengthsAreGapless` の `:392`、どちらも `s.core.underruns == 0u`。実時間で途切れないことを、負荷が CPU の数より低いときだけ確かめる検査）: 2026-12-04 に 03 の直しの子セッションが gcc の Release で全テストを 4 並列で回したときに 1 回落ちた（出力は残っていない）。統括が Release のバイナリを単独で 100 回回すと 1 回落ちた（363 行、アンダーラン 1）。8 並列 × 25 回と CI の条件の 100 回では落ちなかった（負荷が高いとこの検査は働かない）。ブランチ（510f35c のビルド）と 979a121 の Release のバイナリを交互に単独で 300 回ずつ回すと、ブランチは 6 回、979a121 は 5 回落ちた（363 行で 1 か 2、392 行で 1）。979a121 にもとからある実時間の検査で、今回の作業のせいではない（テストのファイルも `AudioDriver` も 979a121 から変わっていない。偽の機器の基のクラス `PlatformOutputDevice` には今回、機器の情報の置き場所を足したが、落ちる割合は同じ）。
+
 落ちたら、そのテストだけを 5 回回して回数を記録する。ほかの失敗は無視しない。
 
 ### 06（core へのバイノーラルの組み込み）の反証の結果
@@ -688,6 +690,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
 | 最後のコード（a3d8ea9） | Praesidium | 10 の直し（子セッション） | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本 |
 | a3d8ea9 | 繰り返し | 10 の直し（子セッション） | `livelink_v12_record_test` は単独 200 回・4 並列 × 50 回・CI の条件で 100 回・スレッド検査で 10 回、`livelink_v12_output_test` は単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0。途中の全体の実行で、5 節の負荷で落ちることがあるテスト（`physics_indep_review`、`physics_indep_recheck`、`livelink_indep_s7_live_test` の `StopAllStopsOnlyAuditions`）が落ちたことがあり、単独で 5〜10 回回して全部通った |
+| f38895f（03 の直しの報告と取り込み。コードは 510f35c と同じ） | gcc Debug・clang 18・Release・アドレス検査・スレッド検査、全テスト | 03 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 351` |
+| f38895f | ツール込みの構成、全テスト | 03 の直し（子セッション） | `100% tests passed, 0 tests failed out of 423` |
+| f38895f | Praesidium（基準 979a121） | 03 の直し（子セッション） | passed。指摘 0、単位 168。解析できなかった単位は OS の 7 本 |
+| 8c26b44 | MinGW（`sonus_platform` と `sonus`） | 03 の直し（子セッション） | 通った。警告は既知の `-Wnon-virtual-dtor` 2 件だけ（3313151 と同じ） |
+| 8c26b44 | 繰り返し | 03 の直し（子セッション） | `platform_os_glue_logic_test` は単独 50 回・4 並列 × 20 回・CI の条件で 20 回、失敗 0 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
