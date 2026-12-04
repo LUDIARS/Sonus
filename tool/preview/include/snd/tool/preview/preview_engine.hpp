@@ -90,6 +90,7 @@ class PreviewEngine final : public IPreviewEngine {
   PreviewStatus Status() const override;
   double StreamPrimeMs() const override;
   bool SupportsOutputDevice() const override { return true; }
+  std::vector<Id> BankOrder() const override { return loadOrder_; }
   bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) override;
   bool ReleaseOutputDevice() override;
   bool OutputState(snd_output_profile_state* out) const override;
@@ -123,6 +124,7 @@ class PreviewEngine final : public IPreviewEngine {
   std::unique_ptr<RuntimeHost> host_;
   std::uint64_t buildHash_ = 0;
   std::vector<std::uint64_t> banks_;  // loaded bank handles
+  std::vector<Id> loadOrder_;         // their bank ids in registration order (dependencies first; no language banks)
   std::uint32_t buildSerial_ = 0, reloadSerial_ = 0;
   std::vector<std::string> rebuilt_;  // PutRebuiltBank paths (a hot reload may have loaded them)
   std::vector<Scheduled> scheduled_;

@@ -374,13 +374,28 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
 }
 
 // --- what the runtime would do ---------------------------------------------------------------
-std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& build) {
+std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& build, const std::vector<Id>& order) {
   // Core reads the rows inside RenderBlock with FTZ / DAZ on (core/src/frame.cpp): the same mode here, so that the
   // millisecond divisions give core's values (a subnormal quotient is 0 there; editor-2).
   const platform::ScopedFlushDenormals ftz;
+  // One image per bank id, first image (editor-5), in registration order (editor-1).
+  std::vector<const BankImage*> banks;
+  auto imageOf = [&](Id id) -> const BankImage* {
+    for (const BankImage& b : build.banks) {
+      if (b.bankId == id) return &b;
+    }
+    return nullptr;
+  };
+  if (order.empty()) {
+    for (const BankImage& b : build.banks) {
+      if (imageOf(b.bankId) == &b) banks.push_back(&b);
+    }
+  } else {
+    for (Id id : order) banks.push_back(imageOf(id));  // null: registered but not in this build (offers nothing)
+  }
   std::vector<prof::Candidate> out;
-  for (std::size_t b = 0; b < build.banks.size(); ++b) {
-    const ParsedBank* v = build.banks[b].view();
+  for (std::size_t b = 0; b < banks.size(); ++b) {
+    const ParsedBank* v = banks[b] != nullptr ? banks[b]->view() : nullptr;
     if (v == nullptr || !v->ok()) continue;
     std::uint32_t rows = v->Rows(ch::OPRF);
     if (rows > prof::kMaxRowsPerBank) rows = prof::kMaxRowsPerBank;  // core's reader clamp
@@ -407,8 +422,9 @@ std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& bui
 }
 
 prof::Resolved OutputProfileEditor::Resolve(const DocBuild& build, const prof::DeviceInput& device,
-                                            std::uint32_t renderChannels, std::uint32_t binauralPath) const {
-  const std::vector<prof::Candidate> c = Candidates(build);
+                                            std::uint32_t renderChannels, std::uint32_t binauralPath,
+                                            const std::vector<Id>& order) const {
+  const std::vector<prof::Candidate> c = Candidates(build, order);
   const platform::ScopedFlushDenormals ftz;  // the selection's arithmetic in core's mode too
   prof::Request rq;
   rq.mode = SND_OUTPUT_PROFILE_AUTO;
@@ -429,20 +445,21 @@ std::string OutputProfileEditor::ProfileOfId(Id runtimeId) const {
 std::vector<OutputProfileChoice> OutputProfileEditor::Matrix(const DocBuild& build, std::uint32_t transport,
                                                              std::uint32_t layout, std::uint32_t channels,
                                                              std::uint32_t renderChannels,
-                                                             std::uint32_t binauralPath) const {
+                                                             std::uint32_t binauralPath,
+                                                             const std::vector<Id>& order) const {
   std::vector<OutputProfileChoice> out;
   for (std::uint32_t k = 0; k < Count(names::kDeviceKinds); ++k) {
     OutputProfileChoice c;
     c.kind = k;
-    c.resolved = Resolve(build, prof::DeviceInput{k, transport, layout, channels}, renderChannels, binauralPath);
+    c.resolved = Resolve(build, prof::DeviceInput{k, transport, layout, channels}, renderChannels, binauralPath, order);
     if (c.resolved.source == SND_OUTPUT_PROFILE_SOURCE_BANK) c.guid = ProfileOfId(c.resolved.profile);
     out.push_back(std::move(c));
   }
   return out;
 }
 
-std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build) const {
-  const std::vector<prof::Candidate> c = Candidates(build);
+std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build, const std::vector<Id>& order) const {
+  const std::vector<prof::Candidate> c = Candidates(build, order);
   auto nameOf = [&](const prof::Candidate& x) {
     const std::string g = ProfileOfId(x.id);
     const DocObject* o = g.empty() ? nullptr : doc_.Find(g);
@@ -451,7 +468,11 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
     std::snprintf(b, sizeof b, "%08x", static_cast<unsigned>(x.id));
     return Quote(b);
   };
-  std::vector<bool> matches(c.size(), false), wins(c.size(), false);
+  // lostOtherwise: beaten somewhere for a reason other than the bank registration order (editor-1: a row that
+  // loses only to a later registered bank's equal row is not "never wins": another load order can change it).
+  std::vector<bool> matches(c.size(), false), wins(c.size(), false), lostOtherwise(c.size(), false);
+  std::set<std::pair<std::size_t, std::size_t>> bankTies;
+  std::vector<std::pair<std::pair<std::size_t, std::size_t>, prof::DeviceInput>> bankTieAt;
   std::vector<std::set<std::size_t>> beatenBy(c.size());
   std::set<std::pair<std::size_t, std::size_t>> ties;
   std::vector<std::pair<std::pair<std::size_t, std::size_t>, prof::DeviceInput>> tieAt;
@@ -475,6 +496,12 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
           prof::Candidate a = c[best], b = c[i];
           std::swap(a.row, b.row);
           if (prof::Precedes(b, a) && ties.insert({best, i}).second) tieAt.push_back({{best, i}, d});
+          // A tie decided by the bank order (equal rows in two banks): swapping the banks swaps the winner.
+          prof::Candidate x = c[best], y = c[i];
+          std::swap(x.bankSerial, y.bankSerial);
+          const bool byBank = c[best].bankSerial != c[i].bankSerial && prof::Precedes(y, x);
+          if (byBank && bankTies.insert({best, i}).second) bankTieAt.push_back({{best, i}, d});
+          if (!byBank) lostOtherwise[i] = true;
         }
       }
     }
@@ -483,7 +510,7 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
   for (std::size_t i = 0; i < c.size(); ++i) {
     if (!matches[i]) {
       out.push_back(nameOf(c[i]) + " matches no device");
-    } else if (!wins[i]) {
+    } else if (!wins[i] && lostOtherwise[i]) {
       std::string by;
       std::size_t n = 0;
       for (std::size_t w : beatenBy[i]) {
@@ -499,6 +526,12 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
   for (const auto& [pair, d] : tieAt) {
     out.push_back(nameOf(c[pair.first]) + " wins over " + nameOf(c[pair.second]) +
                   " by name order (same specificity and priority), e.g. for " + DeviceText(d));
+  }
+  for (const auto& [pair, d] : bankTieAt) {
+    out.push_back(nameOf(c[pair.first]) + " wins over " + nameOf(c[pair.second]) +
+                  " by bank registration order (same specificity and priority in two banks; the later registered "
+                  "bank wins: " + (order.empty() ? "the build order is assumed" : "the given order") +
+                  "; a hot reload or the game's load order can change it), e.g. for " + DeviceText(d));
   }
   return out;
 }

@@ -115,6 +115,10 @@ class IPreviewEngine {
   // were connected (selection AUTO for it, state flag LIVE_OVERRIDE), with `profile` forced when not 0
   // (an OPRF id), like a game's OverrideOutput (livelink-protocol.md §9). ReleaseOutputDevice removes it.
   // OutputState: the core's snd_output_profile_state. Not pure: an engine without them says false.
+  // The bank ids the engine registered, first registered first (LoadBuild's order: dependencies first; language
+  // banks are not loaded). Live hot reloads through its live link are tracked by LiveSync::registrationOrder.
+  // Empty: unknown (the build order is assumed).
+  virtual std::vector<Id> BankOrder() const { return {}; }
   // Whether this engine implements the three functions below (AuditionRouter::DevicePreviewAvailable).
   virtual bool SupportsOutputDevice() const { return false; }
   virtual bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {

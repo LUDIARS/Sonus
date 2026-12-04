@@ -1222,3 +1222,83 @@ SND_TEST(OutputProfileEditor, NextFloatBoundsDefaultsWhenAbsentAndSetBank) {
   SND_REQUIRE(ed.Get(p, &v));
   SND_CHECK_EQ(v.bank, other);
 }
+
+// editor-5: a language bank is built once per language with the same bank id and the same rows; the runtime
+// registers one. Its profiles are one candidate each, not one per language.
+SND_TEST(OutputProfileEditor, LanguageBankVariantsAreOneBank) {
+  std::map<std::string, std::string> files = livetest::LiveFiles();
+  files["project.json"] = "{\"type\": \"project\", \"guid\": \"" + G(100) +
+                          "\", \"name\": \"Live\", \"formatVersion\": 1, \"languages\": [\"en\", \"ja\"]}";
+  files["banks/Voice.json"] = "{\"type\": \"bank\", \"guid\": \"" + G(70) + "\", \"name\": \"Voice\", \"language\": true}";
+  auto profile = [&](const char* name, std::uint32_t n) {
+    files[std::string("outputProfiles/") + name + ".json"] =
+        "{\"type\": \"outputProfile\", \"guid\": \"" + G(n) + "\", \"name\": \"" + name +
+        "\", \"bank\": \"Voice\", \"deviceKinds\": [\"headphones\"]}";
+  };
+  profile("Ears", 71);
+  ProjectDocument doc;
+  LoadProfiles(doc, files);
+  OutputProfileEditor ed(doc);
+  DocBuild b = BuildDocument(doc);
+  SND_REQUIRE_MSG(b.ok, "%s", Dump(b.issues).c_str());
+  std::uint32_t voiceImages = 0;
+  for (const BankImage& i : b.banks) voiceImages += i.name == "Voice" ? 1u : 0u;
+  SND_CHECK_EQ(voiceImages, 2u);  // en and ja
+  SND_CHECK_EQ(OutputProfileEditor::Candidates(b).size(), 1u);
+  SND_CHECK(ed.Diagnostics(b).empty());
+  SND_CHECK_EQ(ed.Resolve(b, prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 2, SND_BINAURAL_PATH_VOICE).profile,
+               snd::HashId("Ears"));
+  // Two tied profiles in the language bank: the two lines a normal bank gives, no more.
+  profile("Ears2", 72);
+  ProjectDocument doc2;
+  LoadProfiles(doc2, files);
+  OutputProfileEditor ed2(doc2);
+  b = BuildDocument(doc2);
+  SND_REQUIRE(b.ok);
+  const std::vector<std::string> d = ed2.Diagnostics(b);
+  SND_CHECK_EQ(d.size(), 2u);
+}
+
+// editor-1: equal rows in two banks. The warning names the bank order and does not call the loser "never wins";
+// after a live hot reload of the first bank (it registers again, last), the editor resolves with LiveSync's
+// registration order as the game does, while the build order gives the other row.
+SND_TEST(OutputProfileEditor, TiesAcrossBanksFollowTheLiveRegistrationOrder) {
+  std::map<std::string, std::string> files = livetest::LiveFiles();
+  files["banks/Zed.json"] = "{\"type\": \"bank\", \"guid\": \"" + G(80) + "\", \"name\": \"Zed\"}";
+  files["outputProfiles/RoomMain.json"] = File("RoomMain", G(81), "\"deviceKinds\": [\"unknown\"], \"stage\": \"off\"");
+  files["outputProfiles/RoomZed.json"] = "{\"type\": \"outputProfile\", \"guid\": \"" + G(82) +
+                                         "\", \"name\": \"RoomZed\", \"bank\": \"Zed\", \"deviceKinds\": [\"unknown\"]}";
+  ProfileRig rig(files);
+  SND_REQUIRE(rig.ok);
+  OutputProfileEditor ed(rig.doc);
+  // The engine loaded Main then Zed (build order, no dependencies): Zed's equal row wins.
+  SND_CHECK(rig.engine->BankOrder() == (std::vector<snd::Id>{snd::HashId("Main"), snd::HashId("Zed")}));
+  const std::vector<std::string> d = ed.Diagnostics(rig.gameBuild);
+  bool byBank = false, never = false;
+  for (const std::string& x : d) {
+    byBank = byBank || x.find("'RoomZed' wins over 'RoomMain' by bank registration order") != std::string::npos;
+    never = never || x.find("'RoomMain' never wins") != std::string::npos;
+  }
+  SND_CHECK(byBank);
+  SND_CHECK(!never);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  SND_REQUIRE(rig.Settle());
+  const prof::DeviceInput unknown{SND_DEVICE_KIND_UNKNOWN, 0, 0, 0};
+  SND_CHECK_EQ(rig.State().profile, snd::HashId("RoomZed"));
+  SND_CHECK_EQ(ed.Resolve(rig.sync->current(), unknown, 2, SND_BINAURAL_PATH_VOICE, rig.sync->registrationOrder()).profile,
+               snd::HashId("RoomZed"));
+  // A structure change in Main (a new profile): Main is hot reloaded and registers again, after Zed.
+  SND_REQUIRE(!ed.AddProfile("Other", G(1)).empty());
+  SND_REQUIRE(rig.Live());
+  SND_REQUIRE(rig.Run([&] { return !rig.sync->reloading(); }));
+  SND_REQUIRE(rig.Settle());
+  SND_CHECK(rig.sync->registrationOrder() == (std::vector<snd::Id>{snd::HashId("Zed"), snd::HashId("Main")}));
+  SND_CHECK_EQ(rig.State().profile, snd::HashId("RoomMain"));
+  SND_CHECK_EQ(ed.Resolve(rig.sync->current(), unknown, 2, SND_BINAURAL_PATH_VOICE, rig.sync->registrationOrder()).profile,
+               snd::HashId("RoomMain"));
+  SND_CHECK_EQ(ed.Resolve(rig.sync->current(), unknown, 2, SND_BINAURAL_PATH_VOICE).profile, snd::HashId("RoomZed"));
+  // A bank the order does not name is not registered there: it offers nothing.
+  SND_CHECK_EQ(ed.Resolve(rig.sync->current(), unknown, 2, SND_BINAURAL_PATH_VOICE, {snd::HashId("Main")}).profile,
+               snd::HashId("RoomMain"));
+}
