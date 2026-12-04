@@ -203,3 +203,21 @@
 | N27 | `LiveOverride` は OutputDevice まで、OutputDevice の値はチャンネル数 8 以下の機器、ターゲットなし | P §9.7 | fuzz |
 | N28 | 乱数の Output の記録、乱数の 1.2 のフレーム（ゲーム端とクライアント端）で落ちない。OverrideOutput の Ack は表どおり | P §9.1、§9.4 | fuzz |
 | N29 | 遷移の途中から始めた記録は文書にある限界。違うブロックの数を測って報告し、記録した遷移が終わった後は一致する | P §9.5 | record |
+
+### N の追い（10 の反証の直しのあと。直した文書から書き、実装を読む前に書いた）
+
+| # | 性質 | 根拠 | 確かめ方（ファイル） |
+| --- | --- | --- | --- |
+| N30 | 切り替えの途中（記録の最初のブロックの前後 2 ブロックが TRANSITIONING）で始めた記録は `lostState` ≥ 1、`kReplayStateLost`、`ReproducesRecordedRun()` false、`BitExactExpected()` true（2 回の再生は一致）。機器の報告で始まる 400 ms と、ライブの OPRF の書き込みで始まる 1000 ms の切り替えで、2・10・40 ブロック目に始める。境目のブロックは決めない（文書が安全側とだけ言う） | P §7 述語、§9.5 限界、D-239 | start、record（`RecordingStartedInsideATransition` に足した） |
+| N31 | 切り替えが終わって 3 ブロック TRANSITIONING が立たないあとで始めた記録は失った状態が無く、最初の記録ブロックから全部のブロックで音がビットまで一致し、状態は `transition_seconds` と `change_count` のほか一致する | P §9.5 | start |
+| N32 | 開始時の入力が既定のままでも、開始時の Cell に OPRF がある（選ばれた行を変えたもの・選ばれていない行のもの、20 ms と 1000 ms の行）、開始時の Override に OutputDevice がある、その両方のとき、先行ブロックは `1 + ceil(shortFadeFrames / block)`（既定 2）で、全部の記録ブロックが一致する | P §9.5 開始時の入力、D-239、replayer.hpp | start |
+| N33 | 補正値だけの途中からの記録（−0、正と負の最小の非正規数、±0.25、DEVICE の方針の行）: 既定でない入力として前置きが付き、状態は全部のブロックでビットまで一致する（−0 は −0 のまま）。再生器を DAZ の有りと無しで作っても同じ | P §9.5 | start |
+| N34 | 設定の 4 項目はビット列で比べる: `transitionMs` の −0 と +0 は両向きで `kReplayOutputConfig`、`ApplyRecordedOutputConfig` はビット列を写す（そのホストでは立たない）、4 項目のどれか 1 つだけ違っても立つ（モード、バイノーラルの数、品質、遷移の 1 ulp） | P §9.5、D-239 | bits |
+| N35 | `transitionMs` の範囲はビット列で決まる: 0x80000001・0x807FFFFF・0x80800000・10000 の次の値は断り、−0・+0・0x00000001・10000 は通す。読み手、`CheckRecordOutput`、`Replayer::Create`、System の作成、`snd_create` が DAZ の有りと無しで同じ結果 | P §9.4、D-239、config.h | bits |
+| N36 | Output を最初の開始時の Cell の後・2 つ目の Cell の後・開始時の Override の後（Cell だけの記録と Override だけの記録で別々に）、Begin の前、2 つ目、最初の Arena の後に置くと、読み手は読み、再生は SND_ERR_CORRUPT | P §9.4 | bits |
+| N37 | 1 回に書いた要求の束（QueryOutput の bit0 有りと無し、正しい・範囲外の OverrideOutput、bit0 の ClearOverrides、短い OverrideOutput、レビューの 140 + 40 の並び）に全部答え、OutputState は自分の Ack より先、照会の順、`controlDropped` 0 | P §5 応答と背圧、§9.1、§9.3 | reply |
+| N38 | 送りが止まった転送（8 KiB）でツールが読まない間に、サーバが転送に入りきらないだけのフレームを読んだあとで読み出す: 照会は OutputState（と Ack）か SND_ERR_OUT_OF_BUDGET で 1 回だけ答えられ、組の順は保たれ、ほかの要求の答えも落ちない | P §5、§9.3 | reply |
+| N39 | Client は自分が照会を出した順で最新を持つ: 古い照会や出していない seq への答えは持たず（数には入る）、`WaitOutputState(seq)` は seq かそれより後の照会への答えで true | P §9.3、D-235 | reply |
+| N40 | バンクの検査は通るがライブの規則は断る列挙の値（spatialMode 3、latencyPolicy 4、stagePreset 4）を書き換えたあと、`RevertValue` と `revertOnDisconnect` の切断はセルと選択をバンクの値に戻す | P §9.6、D-235 | columns |
+| N41 | D-235 の 12 列を 1 つずつ書く: 選択が読む 11 列は書くだけで切り替わり（`change_count` + 1、OutputProfile の EventLog 1 つ）、`RevertValue` で戻る。`flags` は「読み手は見ない」（bank-format.md OPRF）ので何も切り替わらない | P §9.6、D-235、bank-format.md | columns |
+| N42 | ライブの `transitionMs` は [shortFadeFrames / レート、10 秒] に収まり、負の値は「書かれていない」（作成時の設定の 40 ms） | P §9.6 | columns |

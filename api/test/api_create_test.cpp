@@ -22,6 +22,7 @@
 #include "api_rig.hpp"
 #include "config_check.hpp"
 #include "snd/livelink/server.hpp"
+#include "snd/platform/cpu.hpp"
 
 using namespace apitest;
 
@@ -522,6 +523,58 @@ SND_TEST(ApiCreate, OneThreeFieldBoundaries) {
   check([](snd_config& c) { c.binaural_quality = SND_BINAURAL_QUALITY_BASIC; }, SND_OK);
   check([](snd_config& c) { c.output_downmix = 2u; }, SND_ERR_INVALID_ARGUMENT);
   check([](snd_config& c) { c.output_downmix = 0u; }, SND_OK);
+}
+
+// output_profile_transition_ms below 0 is decided on the bits (sign set, not -0), as in core: with
+// FTZ/DAZ on in the calling thread a negative subnormal compares equal to 0, and snd_create must still
+// refuse it before it takes anything from the game's allocator (SND_ERR_INVALID_ARGUMENT, not
+// OUT_OF_BUDGET from a failing allocator). -0, +0, the smallest positive subnormal and 10000 are
+// accepted as before, with DAZ on and off.
+SND_TEST(ApiCreate, TransitionCheckDoesNotDependOnDaz) {
+  struct Case {
+    std::uint32_t bits;
+    bool ok;
+  };
+  const Case cases[] = {{0x80000001u, false}, {0x807FFFFFu, false}, {0x80800000u, false}, {0xBF800000u, false},
+                        {0x80000000u, true},  {0x00000000u, true},  {0x00000001u, true},  {0x461C4000u, true}};
+  struct Failing {
+    std::atomic<std::uint64_t> calls{0};
+    static void* Alloc(void* u, size_t, size_t, snd_mem_tag) {
+      static_cast<Failing*>(u)->calls.fetch_add(1);
+      return nullptr;
+    }
+    static void Free(void*, void*, snd_mem_tag) {}
+  };
+  for (const Case& k : cases) {
+    for (const bool daz : {false, true}) {
+      snd_config c = SmallConfig();
+      std::memcpy(&c.output_profile_transition_ms, &k.bits, 4);
+      Counting count;
+      const snd_allocator counting = count.Table();
+      Failing failing;
+      const snd_allocator fails{&failing, &Failing::Alloc, &Failing::Free};
+      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+      if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
+      const snd_result validated = snd::compose::ValidateConfig(c, false);
+      const snd_result withCounting = TryCreate(c, nullptr, &counting);
+      const snd_result withFailing = TryCreate(c, nullptr, &fails);
+      snd::platform::RestoreFpControl(saved);
+      SND_CHECK_MSG((validated == SND_OK) == k.ok, "bits %08x, DAZ %d: ValidateConfig %d", k.bits, daz ? 1 : 0, validated);
+      SND_CHECK_EQ(count.live.load(), 0);
+      if (k.ok) {
+        SND_CHECK_MSG(withCounting == SND_OK, "bits %08x, DAZ %d: create %d", k.bits, daz ? 1 : 0, withCounting);
+      } else {
+        SND_CHECK_MSG(withCounting == SND_ERR_INVALID_ARGUMENT, "bits %08x, DAZ %d: create %d", k.bits, daz ? 1 : 0,
+                      withCounting);
+        SND_CHECK_MSG(withFailing == SND_ERR_INVALID_ARGUMENT, "bits %08x, DAZ %d: create with a failing allocator %d",
+                      k.bits, daz ? 1 : 0, withFailing);
+        SND_CHECK_MSG(count.calls.load() == 0u && failing.calls.load() == 0u,
+                      "bits %08x, DAZ %d: the game's allocator was called (%llu, %llu)", k.bits, daz ? 1 : 0,
+                      static_cast<unsigned long long>(count.calls.load()),
+                      static_cast<unsigned long long>(failing.calls.load()));
+      }
+    }
+  }
 }
 
 // 1.3 (WP-08): the five profile / binaural functions are implemented (api_output_profile_test);

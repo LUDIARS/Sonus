@@ -193,6 +193,13 @@ void RunScene(const Scene& s) {
     SND_CHECK((rp.info.conditions & ll::kReplayBankChanges) != 0u);
   }
   const Compare c = CompareRun(rec, rp, s.midRun);
+  // Every recorded block is compared: the loop did not stop early, and the range ends with the closing command.
+  const std::uint64_t range = rp.info.lastBlock - rp.info.firstBlock + 1u;
+  std::printf("  compared %u of %llu recorded blocks (first %llu last %llu, lead %u)\n", c.blocks,
+              static_cast<unsigned long long>(range), static_cast<unsigned long long>(rp.info.firstBlock),
+              static_cast<unsigned long long>(rp.info.lastBlock), rp.info.leadBlocks);
+  SND_CHECK_EQ(static_cast<std::uint64_t>(c.blocks), range);
+  SND_CHECK_EQ(rp.info.lastBlock, rec.lastBlock);
   SND_CHECK(c.blocks >= s.blocks);
   SND_CHECK_MSG(c.audioDiffBlocks == 0u, "audio differs in %u of %u blocks (first %lld)", c.audioDiffBlocks, c.blocks,
                 static_cast<long long>(c.firstAudioDiff));
@@ -264,11 +271,16 @@ SND_TEST(IndepV12Record, HostDefaultsAreReported) {
     if (k.midRun) SND_CHECK(a.bitExact);  // kReplayOutputConfig is not in kReplayBreaksBitExact
     SND_CHECK(a.audio == b.audio);
     const Compare bad = CompareRun(rec, a, k.midRun);
+    std::printf("mode %u cap %u: compared %u recorded blocks with the host defaults\n", k.mode, k.cap, bad.blocks);
+    SND_CHECK_EQ(static_cast<std::uint64_t>(bad.blocks), a.info.lastBlock - a.info.firstBlock + 1u);
     SND_CHECK_MSG(bad.audioDiffBlocks > 0u, "mode %u cap %u: the replay with the host defaults sounded the same",
                   k.mode, k.cap);
     const ReplayRun good = ReplayWith(rec.bytes, HostConfig(rec.bytes, true));
     SND_CHECK_EQ(good.info.conditions & ll::kReplayOutputConfig, 0u);
-    SND_CHECK_EQ(CompareRun(rec, good, k.midRun).audioDiffBlocks, 0u);
+    const Compare ok = CompareRun(rec, good, k.midRun);
+    SND_CHECK_EQ(ok.audioDiffBlocks, 0u);
+    SND_CHECK_EQ(static_cast<std::uint64_t>(ok.blocks), good.info.lastBlock - good.info.firstBlock + 1u);
+    SND_CHECK(ok.blocks >= s.blocks);
     // Only one of the four differing is enough for the flag.
     snd_config one = HostConfig(rec.bytes, true);
     one.output_profile_transition_ms += 1.0f;
@@ -317,7 +329,7 @@ SND_TEST(IndepV12Record, ApplyRecordedOutputConfigTouchesOnlyItsFields) {
 
 // §9.5 limit: a recording started in the middle of a profile transition. The replay snaps to the target before the
 // first recorded block, the recorded run was still fading: the blocks that differ are measured and reported; from
-// the end of the recorded transition on, sound and state agree.
+// the end of the recorded transition on, sound and state agree. The start counts as lost state (see below).
 SND_TEST(IndepV12Record, RecordingStartedInsideATransition) {
   Scene s;
   s.device = SND_DEVICE_KIND_HEADPHONES;
@@ -340,6 +352,20 @@ SND_TEST(IndepV12Record, RecordingStartedInsideATransition) {
               static_cast<long long>(c.lastAudioDiff), c.stateDiffBlocks,
               static_cast<unsigned long long>(endOfTransition - rp.info.firstBlock));
   SND_CHECK(c.audioDiffBlocks > 0u);  // the documented limit is real
+  SND_CHECK_EQ(static_cast<std::uint64_t>(c.blocks), rp.info.lastBlock - rp.info.firstBlock + 1u);
+  SND_CHECK(c.blocks >= s.blocks);
+  // §9.5 限界 / §7 述語 (D-239, after the review): the switch running at the start is counted as lost state, so
+  // ReproducesRecordedRun() is false; two replays still agree (BitExactExpected() true). The recording starts clearly
+  // inside the transition (TRANSITIONING in the block before the first recorded one and in that one).
+  SND_REQUIRE(rp.info.firstBlock >= 1u);
+  SND_REQUIRE(Has(rec.states[rp.info.firstBlock - 1u], SND_OUTPUT_PROFILE_FLAG_TRANSITIONING));
+  SND_CHECK(rec.begin.lostState >= 1u);
+  SND_CHECK(rp.info.lostState >= 1u);
+  SND_CHECK((rp.info.conditions & ll::kReplayStateLost) != 0u);
+  SND_CHECK(!rp.reproduces);
+  SND_CHECK(rp.bitExact);
+  const ReplayRun again = ReplayWith(rec.bytes, HostConfig(rec.bytes));
+  SND_CHECK(again.audio == rp.audio);
   SND_CHECK_MSG(c.lastAudioDiff < static_cast<std::int64_t>(endOfTransition - rp.info.firstBlock) + 2,
                 "sound still differs %lld blocks in, after the transition ended at %llu",
                 static_cast<long long>(c.lastAudioDiff),
@@ -545,6 +571,9 @@ SND_TEST(IndepV12Record, RecordingWithoutOutputReplaysAsBefore) {
   SND_CHECK(a.reproduces);
   const Compare c = CompareRun(b.rec, a, false);
   SND_CHECK(c.blocks > 0u);
+  std::printf("compared %u recorded blocks without the Output record\n", c.blocks);
+  SND_CHECK_EQ(static_cast<std::uint64_t>(c.blocks), a.info.lastBlock - a.info.firstBlock + 1u);
+  SND_CHECK(c.blocks >= 24u);  // Base: 24 played blocks
   SND_CHECK_EQ(c.audioDiffBlocks, 0u);
   SND_CHECK_EQ(c.stateDiffBlocks, 0u);
   const ReplayRun withRecord = ReplayWith(b.rec.bytes, HostConfig(b.rec.bytes));
