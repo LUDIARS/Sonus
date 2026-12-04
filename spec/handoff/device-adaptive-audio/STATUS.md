@@ -407,7 +407,7 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 ほかで見つかったこと（直す）: `api/compose/config_check.cpp:82`（01 のコード ff7fa2e）の `output_profile_transition_ms < 0.0f` も DAZ に左右される。core の作成時の検査が断るので作成は失敗するが、DAZ が立っていると api の検査を通って、ゲームの割り当て関数を呼び、`Compose` に入ってから断られる（割り当てが失敗すれば `SND_ERR_OUT_OF_BUDGET` になり、DAZ が無ければ `SND_ERR_INVALID_ARGUMENT`）。結果が DAZ に左右されるので、09 の反証のあとの決まりどおり直す。10 の直しの子セッションに、追加の 1 件として頼んだ（12-04 09:13 UTC。api の検査を core と同じビット列の判断にし、DAZ を立てても立てなくても割り当て関数が呼ばれず `SND_ERR_INVALID_ARGUMENT` になることをテストで押さえる。api/ のうち今回足した浮動小数の検査を場所ごとに見直す）。01 は完了しているので、最後の報告の「依頼との違い」に「01 の完了のあとに変えた」と書く。
 
-直しのあとの独立テスト: 10 の独立テストの子セッション（`session_01K4Pd9SAhrLoRxSoGRvqLrP`）は文脈の半分以上を使っているので、新しい子セッションを `prompts/b-tester-WP-10-followup.md` で起動する（7 節）。
+直しのあとの独立テスト: 10 の独立テストの子セッション（`session_01K4Pd9SAhrLoRxSoGRvqLrP`）は文脈の半分以上を使っているので、新しい子セッションを `prompts/b-tester-WP-10-followup.md` で起動する（7 節） 12-04 09:14 UTC に起動した（`session_01K4Pd9QAzQFi6j7qLbyKxpi`）。
 
 ### 09 の直しのあとの独立テスト側の追いで分かったこと
 
@@ -535,6 +535,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 10 | 独立テスト | `session_01K4Pd9SAhrLoRxSoGRvqLrP` | 12-03 23:46 | 完了（03:15 UTC に報告。テスト 6e1218c・0c4ba21・568db85・a24312f・b87590c、報告 7a9ab83・aaa3c0d）。反証の指摘への確かめのために待機 |
 | 09 | 反証の指摘の直し | `session_01K4Pd9RURB6jFgvm49m4mtC` | 12-04 00:39 | 完了（04:11 UTC に報告。報告 300638f）（`prompts/b-fixer-WP-09.md`。直し 40ab422 を push。DAZ の追加の直しを 01:33 UTC に頼み、d0c4898 で push された）。指摘への確かめのために待機 |
 | 10 | 反証の指摘の直し | `session_01K4Pd9PQmMe1jEHMpTW4vd2` | 12-04 05:44 | 13 項目は終わった（09:10 UTC に報告。直し a3d8ea9、報告 dce0757）（`prompts/b-fixer-WP-10.md`）。09:13 UTC に追加の 1 件（api の検査の DAZ）を頼んだ。作業中 |
+| 10 | 独立テスト（直しのあと） | `session_01K4Pd9QAzQFi6j7qLbyKxpi` | 12-04 09:14 | 作業中（`prompts/b-tester-WP-10-followup.md`） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
 | 03 | 反証の指摘の直し | `session_01K4Pd9SCdBf712n2QFzDamL` | 12-04 08:38 | 作業中（`prompts/b-fixer-WP-03.md`） |
