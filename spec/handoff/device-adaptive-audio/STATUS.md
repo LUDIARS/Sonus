@@ -635,6 +635,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 3c6ee76 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 419` |
 | 3c6ee76 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 3c6ee76 | Praesidium | 統括 | passed。指摘 0、単位 163（a3d8ea9 で 1 本増えた）。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
+| 5753643（09 の保留テスト 8905b2a が入った時点。コードは ac4936c と同じ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 347` |
+| 5753643 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 419` |
+| 5753643 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 5753643 | Praesidium | 統括 | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本（d8035a9 と同じ） |
 | 5553132（10 の直し a3d8ea9 の取り込み） | gcc Debug・gcc Release・アドレス検査・スレッド検査、全テスト | 10 の直し（子セッション） | どれも `100% tests passed, 0 tests failed out of 347` |
 | 5553132 | ツール込みの構成、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 419` |
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
