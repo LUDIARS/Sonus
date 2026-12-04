@@ -10,8 +10,9 @@
 // published output-profile state is not TRANSITIONING (loading the banks may switch the profile;
 // at most 11 s of blocks plus one, beyond that the replay fails with SND_ERR_NOT_READY). Then
 // blocks are rendered until the next block is the recording's first block minus the lead blocks
-// (the recorded block numbers are kept when bank loading and the settle blocks together took fewer
-// blocks and the gap is within maxAlignBlocks: ReplayRun::blockNumbersKept), Start, and Blocks()
+// (the recorded block numbers are kept when alignBlockNumbers is on, bank loading and the settle
+// blocks together took fewer blocks, and the gap is within maxAlignBlocks: ReplayRun::blockNumbersKept;
+// with alignBlockNumbers off nothing is rendered here), Start, and Blocks()
 // blocks (+ extraBlocks) are rendered. Recordings longer than maxBlocks are refused. The ReplayRun gets the Replayer's info, conditions, decision log, the OutputDigest of
 // the recorded blocks and (keepOutput) the output.
 //

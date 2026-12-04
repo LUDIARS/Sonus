@@ -781,15 +781,16 @@ SND_TEST(ToolReplay, EveryFiniteConfigFloatReadsBackExactly) {
 // --- WP-11 fixes (replay-2, replay-3, replay-4) ------------------------------------------------------------------
 
 // replay-2: when the recorded block numbers are not kept, the reason names every cause (loading the banks, settling
-// the output profile, a start beyond maxAlignBlocks), not bank loading alone.
+// the output profile, a start beyond maxAlignBlocks, ReplayOptions::alignBlockNumbers off), not bank loading alone.
 SND_TEST(ToolReplay, LostBlockNumbersNameEveryCause) {
   ReplayRun a, b;
   a.ok = b.ok = true;
   b.blockNumbersKept = false;
   const ReplayComparison c = CompareRuns(a, b);
   const std::string want =
-      "the replay could not keep the recorded block numbers (loading the banks and settling the output profile took "
-      "more blocks than the recording's start allows, or the start is beyond maxAlignBlocks)";
+      "the replay did not keep the recorded block numbers (loading the banks and settling the output profile took "
+      "more blocks than the recording's start allows, the start is beyond maxAlignBlocks, or the alignment was "
+      "turned off)";
   SND_CHECK_MSG(std::find(c.reasons.begin(), c.reasons.end(), want) != c.reasons.end(), "%s", c.Text().c_str());
   const ReplayComparison kept = CompareRuns(a, a);
   for (const std::string& r : kept.reasons) SND_CHECK_MSG(r.find("block numbers") == std::string::npos, "%s", r.c_str());
