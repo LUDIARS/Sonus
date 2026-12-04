@@ -584,7 +584,13 @@ SND_TEST(IndepConfig13, ProfileFunctionsOnEveryAcceptedLayout) {
     SND_CHECK_MSG(rig.created == SND_OK, "%s: snd_create %d", z.name, rig.created);
     SND_REQUIRE_EQ(rig.created, SND_OK);
     snd_system* sys = rig.sys;
+    // indep::Rig::Step pumps last; the queries below are made only once the audio thread has refilled its ring
+    // (idle), so the state and the binaural info both describe the same, latest block.
+    const auto quiet = [&rig] {
+      if (!rig.WaitRefill()) ++rig.refillTimeouts;
+    };
     rig.Step(4);
+    quiet();
     // State query: exactly 96 bytes written into a larger buffer, struct_size kept (F14).
     struct alignas(8) StateBuf {
       snd_output_profile_state s;
@@ -641,6 +647,7 @@ SND_TEST(IndepConfig13, ProfileFunctionsOnEveryAcceptedLayout) {
     SND_CHECK(snd::GetOutputProfileState(sys, nullptr) == snd::Result::InvalidArgument);
     SND_CHECK(snd::GetBinauralInfo(sys, nullptr) == snd::Result::InvalidArgument);
     rig.Step(4);
+    quiet();
     snd::OutputProfileState after = snd::MakeOutputProfileState();
     SND_REQUIRE(snd::GetOutputProfileState(sys, &after) == snd::Result::Ok);
     SND_CHECK_MSG(after.mode == s.mode && after.change_count == 0u && after.latency_offset_seconds == 0.0,
@@ -651,6 +658,7 @@ SND_TEST(IndepConfig13, ProfileFunctionsOnEveryAcceptedLayout) {
         snd::OutputProfileState q = snd::MakeOutputProfileState();
         if (snd::GetOutputProfileState(sys, &q) == snd::Result::Ok && done(q)) return true;
         rig.Step(1);
+        quiet();
       }
       SND_CHECK_MSG(false, "%s: %s not observed within 400 periods", z.name, what);
       return false;
