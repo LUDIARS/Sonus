@@ -252,6 +252,8 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 - `physics_indep_track`（`IndepTrack.SameCallDuplicatesAndKey`、`indep_track_test.cpp:133` の `f.Ok()`。試験台がバンクの読み込みを 4000 歩まで待つ）: 2026-12-04 に統括が gcc Debug で全テストを 4 並列で回したとき（e0ab7b8。10 の反証のエージェントが同じ機械でビルドしていた）に 1 回落ちた。単独では 20 回中 20 回通った（統括）。physics は 979a121 から変わっていない。
 
+- `platform_indep_audio_driver_test`（`StartPrefillsAndRendersOnTheAudioThread` の `indep_audio_driver_test.cpp:363` と `PacedVaryingLengthsAreGapless` の `:392`、どちらも `s.core.underruns == 0u`。実時間で途切れないことを、負荷が CPU の数より低いときだけ確かめる検査）: 2026-12-04 に 03 の直しの子セッションが gcc の Release で全テストを 4 並列で回したときに 1 回落ちた（出力は残っていない）。統括が Release のバイナリを単独で 100 回回すと 1 回落ちた（363 行、アンダーラン 1）。8 並列 × 25 回と CI の条件の 100 回では落ちなかった（負荷が高いとこの検査は働かない）。ブランチ（510f35c のビルド）と 979a121 の Release のバイナリを交互に単独で 300 回ずつ回すと、ブランチは 6 回、979a121 は 5 回落ちた（363 行で 1 か 2、392 行で 1）。979a121 にもとからある実時間の検査で、今回の作業のせいではない（テストのファイルも `AudioDriver` も 979a121 から変わっていない。偽の機器の基のクラス `PlatformOutputDevice` には今回、機器の情報の置き場所を足したが、落ちる割合は同じ）。
+
 落ちたら、そのテストだけを 5 回回して回数を記録する。ほかの失敗は無視しない。
 
 ### 06（core へのバイノーラルの組み込み）の反証の結果
