@@ -19,6 +19,7 @@
 #include "doc_fixture.hpp"
 #include "live_fixture.hpp"
 #include "livelink_v11_common.hpp"
+#include "snd/buildtool/float_conversion.hpp"
 #include "snd/core/core.hpp"
 #include "snd/format/bank_check.hpp"
 #include "snd/format/bank_format.hpp"
@@ -59,6 +60,20 @@ void WithDaz(bool on, F&& fn) {
   _mm_setcsr(saved);
 #else
   if (!on) fn();
+#endif
+}
+
+// Runs `fn` with exactly these MXCSR denormal bits set on the calling thread (0x40 DAZ, 0x8000 FTZ; x86 only:
+// elsewhere `fn` runs only for 0).
+template <class F>
+void WithCsr(unsigned bits, F&& fn) {
+#if defined(OPE_HAVE_MXCSR)
+  const unsigned saved = _mm_getcsr();
+  _mm_setcsr((saved & ~0x8040u) | bits);
+  fn();
+  _mm_setcsr(saved);
+#else
+  if (bits == 0u) fn();
 #endif
 }
 
@@ -1017,10 +1032,10 @@ SND_TEST(OutputProfileEditor, NumberTextAndFloatConversionsDoNotDependOnDaz) {
       SND_CHECK_EQ(FormatNumber(0.0), std::string("0"));
       SND_CHECK_EQ(FormatNumber(0.1), std::string("0.1"));
       SND_CHECK_EQ(FormatNumber(-1000.0), std::string("-1000"));
-      SND_CHECK_EQ(Bits(NumberToFloat(1e-40)), 0x000116C2u);
-      SND_CHECK_EQ(Bits(NumberToFloat(-1e-40)), 0x800116C2u);
-      SND_CHECK_EQ(Bits(NumberToFloat(-4.9e-324)), 0x80000000u);
-      SND_CHECK_EQ(Bits(NumberToFloat(0.1)), Bits(0.1f));
+      SND_CHECK_EQ(Bits(snd::buildtool::ToFloat(1e-40)), 0x000116C2u);
+      SND_CHECK_EQ(Bits(snd::buildtool::ToFloat(-1e-40)), 0x800116C2u);
+      SND_CHECK_EQ(Bits(snd::buildtool::ToFloat(-4.9e-324)), 0x80000000u);
+      SND_CHECK_EQ(Bits(snd::buildtool::ToFloat(0.1)), Bits(0.1f));
       SND_CHECK(FloatToNumber(FromBits(0x00000001u)) == 0x1p-149);
       SND_CHECK(FloatToNumber(FromBits(0x807FFFFFu)) == -0x0.fffffep-126);
       SND_CHECK(FloatToNumber(0.1f) == 0.100000001490116119384765625);
@@ -1067,4 +1082,39 @@ SND_TEST(OutputProfileEditor, DevicePreviewIsNotOfferedByAnEngineWithoutIt) {
   router.Bind(nullptr, rig.engine.get());
   SND_CHECK(router.DevicePreviewAvailable(&why));
   SND_CHECK(why.empty());
+}
+
+// editor-3: DAZ alone and FTZ alone. DAZ alone: the setters write the subnormal they were given (±0x00000001,
+// 0x000116C2) and Get reads it back. FTZ alone: replacing a stored 1e-40 (0x000116C2) by 0 is a change (a
+// conversion that flushes would read the stored number as 0 already and write nothing).
+SND_TEST(OutputProfileEditor, DazAloneAndFtzAloneDoNotChangeWhatIsWritten) {
+  for (unsigned csr : {0x0040u, 0x8000u}) {
+    ProjectDocument doc;
+    LoadProfiles(doc);
+    OutputProfileEditor ed(doc);
+    const std::string p = G(50);
+    WithCsr(csr, [&] {
+      for (std::uint32_t bits : {0x00000001u, 0x000116C2u}) {
+        SND_REQUIRE(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, FromBits(bits)));
+        SND_REQUIRE(ed.SetTransitionMs(p, FromBits(bits)));
+        OutputProfileValues v;
+        SND_REQUIRE(ed.Get(p, &v));
+        SND_CHECK_MSG(Bits(v.stageAmount) == bits, "stageAmount %08x, want %08x (csr %04x)", Bits(v.stageAmount), bits, csr);
+        SND_CHECK_MSG(v.transitionMs.has_value() && Bits(*v.transitionMs) == bits, "transitionMs (csr %04x)", csr);
+      }
+      for (std::uint32_t bits : {0x00000001u, 0x80000001u}) {
+        SND_REQUIRE(ed.SetLatency(p, SND_LATENCY_POLICY_DEVICE, FromBits(bits)));
+        OutputProfileValues v;
+        SND_REQUIRE(ed.Get(p, &v));
+        SND_CHECK_MSG(Bits(v.latencyOffsetMs) == bits, "latencyOffsetMs %08x, want %08x (csr %04x)", Bits(v.latencyOffsetMs),
+                      bits, csr);
+      }
+      // 1e-40 stored, then 0: one step, and the document holds 0.
+      SND_REQUIRE(doc.SetNumber(p, "stageAmount", 1e-40));
+      const std::size_t steps = doc.UndoCount();
+      SND_REQUIRE(ed.SetStage(p, SND_OUTPUT_STAGE_OFF, 0.0f));
+      SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "setting 0 over 1e-40 wrote %zu steps (csr %04x)", doc.UndoCount() - steps, csr);
+      SND_CHECK_EQ(doc.Find(p)->doc.Find("stageAmount")->text, std::string("0"));
+    });
+  }
 }

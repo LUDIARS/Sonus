@@ -17,6 +17,7 @@
 #include "snd/internal/commands.hpp"
 #include "snd/livelink/record_format.hpp"
 #include "snd/livelink/runtime.hpp"
+#include "snd/buildtool/float_conversion.hpp"
 #include "snd/tool/document.hpp"
 #include "snd/tool/profiler_streams.hpp"
 
@@ -67,10 +68,10 @@ bool ParseF32(const std::string& s, float* out) {
   // Every double that rounds to a finite float is taken: ConfigText writes 9 significant digits, so FLT_MAX is
   // "3.40282347e+38", a little above FLT_MAX as a double (979a121 refused it). FLT_MAX + half an ulp (2^104
   // above it) rounds to infinity (ties to even): refused, as is anything non-finite. The float is rounded on the
-  // bits (document.hpp NumberToFloat), so a subnormal reads back exactly whatever the thread's FTZ / DAZ.
+  // bits (the build tool's ToFloat, snd/buildtool/float_conversion.hpp), so a subnormal reads back exactly whatever the thread's FTZ / DAZ.
   constexpr double kRoundsToInfinity = 0x1.ffffffp+127;  // 3.4028235677973366e38
   if (end == nullptr || *end != '\0' || !std::isfinite(v) || !(std::fabs(v) < kRoundsToInfinity)) return false;
-  *out = NumberToFloat(v);
+  *out = ::snd::buildtool::ToFloat(v);
   return true;
 }
 

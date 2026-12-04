@@ -9,8 +9,10 @@
 #include <cstdlib>
 #include <set>
 
+#include "snd/buildtool/float_conversion.hpp"
 #include "snd/buildtool/output_profile_names.hpp"
 #include "snd/format/bank_check.hpp"
+#include "snd/platform/cpu.hpp"
 #include "snd/format/bank_format.hpp"
 #include "snd/tool/doc_build.hpp"
 
@@ -72,9 +74,8 @@ std::uint32_t EnumOf(const Value& o, const char* key, const names::NameValue (&t
   return def;
 }
 
-// The float the build writes for a JSON number (document.hpp NumberToFloat: the build tool's rounding,
-// independent of FTZ / DAZ).
-float AsFloat(double d) { return NumberToFloat(d); }
+// The float the build writes for a JSON number: the build tool's own ToFloat (independent of FTZ / DAZ).
+float AsFloat(double d) { return ::snd::buildtool::ToFloat(d); }
 
 bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
 
@@ -352,6 +353,9 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
 
 // --- what the runtime would do ---------------------------------------------------------------
 std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& build) {
+  // Core reads the rows inside RenderBlock with FTZ / DAZ on (core/src/frame.cpp): the same mode here, so that the
+  // millisecond divisions give core's values (a subnormal quotient is 0 there; editor-2).
+  const platform::ScopedFlushDenormals ftz;
   std::vector<prof::Candidate> out;
   for (std::size_t b = 0; b < build.banks.size(); ++b) {
     const ParsedBank* v = build.banks[b].view();
@@ -383,6 +387,7 @@ std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& bui
 prof::Resolved OutputProfileEditor::Resolve(const DocBuild& build, const prof::DeviceInput& device,
                                             std::uint32_t renderChannels, std::uint32_t binauralPath) const {
   const std::vector<prof::Candidate> c = Candidates(build);
+  const platform::ScopedFlushDenormals ftz;  // the selection's arithmetic in core's mode too
   prof::Request rq;
   rq.mode = SND_OUTPUT_PROFILE_AUTO;
   prof::Caps caps;

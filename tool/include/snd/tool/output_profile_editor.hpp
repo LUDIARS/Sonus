@@ -16,8 +16,10 @@
 //
 // Resolve: what the runtime would choose for a device in mode AUTO, from the document's current build:
 // the candidates are the build's OPRF rows (banks in build order = registration order, rows in bank order)
-// read the way core reads them (core/src/output_profile_bank.cpp), and snd::core::profile::Resolve picks
-// (the runtime's own selection code; no re-implementation of the rule).
+// read the way core reads them (core/src/output_profile_bank.cpp: milliseconds to seconds, transitionMs below 0
+// = not authored, decided on the bits) in core's floating-point mode (FTZ / DAZ on while the rows are read, as
+// in RenderBlock: a subnormal quotient is 0), and snd::core::profile::Resolve picks (the runtime's own selection
+// code; no re-implementation of the rule).
 //
 // Not thread-safe; the UI thread owns it (like the document).
 #ifndef SND_TOOL_OUTPUT_PROFILE_EDITOR_HPP

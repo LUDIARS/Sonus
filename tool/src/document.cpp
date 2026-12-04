@@ -397,22 +397,6 @@ std::string FormatNumber(double v) {
   return b;
 }
 
-float NumberToFloat(double v) {
-  const std::uint64_t b = std::bit_cast<std::uint64_t>(v);
-  const std::uint32_t e = static_cast<std::uint32_t>((b >> 52) & 0x7FFu);
-  if (e >= 1023u - 126u) return static_cast<float>(v);  // |v| >= FLT_MIN (or inf / NaN): FTZ does not apply
-  const std::uint32_t sign = (b >> 63) != 0u ? 0x80000000u : 0u;
-  if (e == 0u) return std::bit_cast<float>(sign);  // 0 or a double subnormal (< 2^-1022): rounds to +-0
-  // |v| = m * 2^(e - 1075) = m * 2^(e - 926) units of the smallest float subnormal (2^-149).
-  const std::uint64_t m = (b & 0x000FFFFFFFFFFFFFull) | (1ull << 52);
-  const std::uint32_t s = 926u - e;  // > 29, since e < 897
-  if (s > 54u) return std::bit_cast<float>(sign);  // m < 2^53 <= half a unit: rounds to +-0
-  std::uint64_t q = m >> s;
-  const std::uint64_t rem = m & ((1ull << s) - 1u), half = 1ull << (s - 1u);
-  if (rem > half || (rem == half && (q & 1u) != 0u)) ++q;  // nearest, ties to even (q = 2^23 is FLT_MIN)
-  return std::bit_cast<float>(sign | static_cast<std::uint32_t>(q));
-}
-
 double FloatToNumber(float f) {
   const std::uint32_t b = std::bit_cast<std::uint32_t>(f);
   // A float subnormal: m * 2^-149 built from integers (a conversion of the float would read it as 0 under DAZ).
