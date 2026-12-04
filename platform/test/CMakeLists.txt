@@ -114,3 +114,6 @@ endif()
 # --- Pure decisions of the WASAPI / Core Audio / AVAudioSession glue (WP-03): every OS ---
 snd_add_test(platform_os_glue_logic_test SOURCES os_glue_logic_test.cpp LINK sonus_platform)
 target_include_directories(platform_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# Independent tests of the same decisions, written from the WP-03 brief (not from the implementation).
+snd_add_test(platform_indep_os_glue_logic_test SOURCES indep_os_glue_logic_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)

@@ -3935,6 +3935,26 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "platform/test/indep_os_glue_logic_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "tests/mocks/include",
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []
