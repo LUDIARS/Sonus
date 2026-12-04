@@ -1,5 +1,7 @@
 #include "apple/macos_device_watch.hpp"
 
+#include <CoreAudio/CoreAudio.h>  // AudioObject* (the headers above are __APPLE__-only)
+
 #include "apple/macos_devices.hpp"
 
 namespace snd::platform::detail::coreaudio {

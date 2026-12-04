@@ -1,6 +1,7 @@
 #include "windows/wasapi_notification_client.hpp"
 
 #include "windows/wasapi_guids.hpp"
+#include "windows/windows_headers.hpp"  // HRESULT, PROPERTYKEY, SetEvent (the headers above are _WIN32-only)
 
 namespace snd::platform::detail::wasapi {
 
