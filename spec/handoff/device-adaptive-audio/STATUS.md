@@ -701,6 +701,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
 | 最後のコード（a3d8ea9） | Praesidium | 10 の直し（子セッション） | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本 |
 | a3d8ea9 | 繰り返し | 10 の直し（子セッション） | `livelink_v12_record_test` は単独 200 回・4 並列 × 50 回・CI の条件で 100 回・スレッド検査で 10 回、`livelink_v12_output_test` は単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0。途中の全体の実行で、5 節の負荷で落ちることがあるテスト（`physics_indep_review`、`physics_indep_recheck`、`livelink_indep_s7_live_test` の `StopAllStopsOnlyAuditions`）が落ちたことがあり、単独で 5〜10 回回して全部通った |
+| 9bd043f（03 の直しのあとの独立テスト afbf513 と報告。コードは 510f35c と同じ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
+| 9bd043f | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 424` |
+| 9bd043f | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 9bd043f | Praesidium（基準 979a121） | 統括 | passed。指摘 0、単位 169（afbf513 で 1 本増えた）。解析できなかった単位は OS の 7 本 |
+| 9bd043f のバイナリ | `platform_indep_os_glue_fix_test` を CI の条件（CAP_SYS_NICE を外して 1 コア）で 50 回 | 統括 | 失敗 0（12 件） |
 | 923921f（10 の直しのあとの独立テスト 8c164eb と取り込み） | gcc Debug・clang 18・アドレス検査、全テスト | 10 の直しのあとの独立テスト（子セッション） | どれも `100% tests passed, 0 tests failed out of 351` |
 | 923921f | ツール込みの構成、全テスト | 10 の直しのあとの独立テスト（子セッション） | `100% tests passed, 0 tests failed out of 423` |
 | 923921f | gcc Release、全テスト | 10 の直しのあとの独立テスト（子セッション） | `99% tests passed, 1 tests failed out of 351`。落ちたのは `api_indep_host_fs_test`（`indep_host_fs_test.cpp:354`、5 節の一覧にある）。単独で 5 回中 5 回通った |
