@@ -143,6 +143,15 @@ inline std::vector<Case> Cases() {
   const std::uint32_t kNoCell = 0xFFFFFFFFu;
   at("OPRF kindMask 0", [](B& b) { b.SetU32(ch::OPRF, c::OPRF_kindMask, 1, 0); }, c::OPRF_kindMask, 1);
   at("OPRF 65 rows", [](B& b) { OprfRows(b, 65); }, kNoCell, kNoCell);
+  // The row limit acts before the O(n^2) id scan (and the per-row checks): 65 rows whose row 0 also has
+  // kindMask 0 and shares its id with row 1 are reported as the row limit, not as a row violation.
+  at("OPRF 65 rows, row 0 kindMask 0 and a duplicate id",
+     [](B& b) {
+       OprfRows(b, 65);
+       b.SetU32(ch::OPRF, c::OPRF_kindMask, 0, 0);
+       b.SetU32(ch::OPRF, c::OPRF_id, 1, 1);
+     },
+     kNoCell, kNoCell);
   at("OPRF duplicate id", [](B& b) { b.SetU32(ch::OPRF, c::OPRF_id, 1, snd::HashId("Headphones")); }, c::OPRF_id, 1);
   const float nan = FromBits(0x7FC00000u), nanPayload = FromBits(0xFFA00001u), inf = FromBits(0x7F800000u);
   const float above1000 = FromBits(0x447A0001u);   // next float after 1000

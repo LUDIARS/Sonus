@@ -23,12 +23,16 @@
 //     (CLIP.kind, SNPV.targetKind, DUCK.kind) have a known kind, buses are in
 //     graph order (parent and send targets after the bus), nested events and
 //     category parents are after their owner (so every chain is acyclic), seek
-//     tables start at {0,0} and increase, PHYS ranges, DSPN size.
+//     tables start at {0,0} and increase, PHYS ranges, DSPN size; ALIS (2.0):
+//     oldId and id non-zero, oldId != id, oldId strictly increasing; OPRF (2.2):
+//     at most 64 rows (checked before the O(n^2) id scan), kindMask non-zero,
+//     ids unique, latencyOffsetMs / stageAmount / transitionMs finite and in
+//     range ([-1000, 1000], [0, 1], <= 10000).
 //  6. failures are SND_ERR_CORRUPT; version / platform are SND_ERR_VERSION_MISMATCH.
 //
 // Unknown chunks and unknown columns are ignored (after range checks); a
 // known chunk with an unknown ChunkEntry.version is ignored when it is
-// optional (STRS, NAME, GUID, PTCH) and rejected otherwise (§7).
+// optional (STRS, NAME, GUID, PTCH, OPRF) and rejected otherwise (§7).
 #ifndef SND_BANK_VALIDATE_HPP
 #define SND_BANK_VALIDATE_HPP
 

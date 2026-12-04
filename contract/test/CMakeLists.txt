@@ -52,3 +52,9 @@ if(NOT MSVC)
   add_test(NAME contract_indep13_cxx17_header
     COMMAND ${CMAKE_CXX_COMPILER} -x c++ -std=c++17 -DINDEP13_HEADER_ONLY=1 ${_indep13_flags} ${_indep13_src})
 endif()
+
+# spec/interface/bank-format.md (the §6 chunk table and every column table) against SND_BANK_CHUNKS /
+# SND_BANK_COLUMNS, read at run time (WP-09 fix, review finding format-2).
+snd_add_test(contract_bank_format_doc_test SOURCES bank_format_doc_test.cpp LINK sonus_contract)
+target_compile_definitions(contract_bank_format_doc_test PRIVATE
+  SND_BANK_FORMAT_MD="${PROJECT_SOURCE_DIR}/spec/interface/bank-format.md")
