@@ -93,13 +93,25 @@ std::uint32_t ToU32(const std::string& s) {
   return s.empty() ? 0u : static_cast<std::uint32_t>(std::strtoul(s.c_str(), nullptr, 10));
 }
 
-// The document's build for the matrix: the live link's latest build when it is of this revision, else one
-// built here (cached by document revision).
-const DocBuild* CurrentBuild(App& app, ProjectDocument& d) {
-  BusesView& bv = app.view().buses;
-  if (const LiveSync* live = app.session().live(); live != nullptr && live->builtRevision() == d.revision()) {
+// The document's build for the matrix and the warnings: the one LiveSync keeps (it builds the attached document
+// at every session tick, thinned, connected or not; the same build the live link and the problems list use).
+// `note` says when it is not of the document's current revision. Only when the session has no LiveSync (no
+// document attached to it) is the document built here, cached by document revision and rebuilt when it changes.
+const DocBuild* CurrentBuild(App& app, ProjectDocument& d, std::string* note) {
+  note->clear();
+  if (const LiveSync* live = app.session().live(); live != nullptr) {
+    if (live->currentRevision() == ~0ull) {
+      *note = live->builtRevision() == d.revision() ? "" : "building...";
+      return nullptr;
+    }
+    if (live->currentRevision() != d.revision()) {
+      *note = live->builtRevision() == d.revision()
+                  ? "the latest edit does not build: showing the last build that did (see the problems list)"
+                  : "updating: showing the previous edit's build";
+    }
     return &live->current();
   }
+  BusesView& bv = app.view().buses;
   if (bv.profileBuild == nullptr || bv.profileBuildRevision != d.revision()) {
     bv.profileBuild = std::make_shared<DocBuild>(BuildDocument(d));
     bv.profileBuildRevision = d.revision();
@@ -110,7 +122,7 @@ const DocBuild* CurrentBuild(App& app, ProjectDocument& d) {
 // A list member as toggles (one per value), in columns.
 void ListToggles(Kit& kit, const std::string& id, const std::vector<std::uint32_t>& on, std::uint32_t n,
                  std::string (*name)(std::uint32_t), std::function<bool(std::vector<std::uint32_t>)> set, App* app,
-                 float x, float y, float w, std::uint32_t columns) {
+                 const std::string& refused, float x, float y, float w, std::uint32_t columns) {
   const float cw = w / static_cast<float>(columns);
   for (std::uint32_t v = 0; v < n; ++v) {
     const bool has = std::find(on.begin(), on.end(), v) != on.end();
@@ -120,8 +132,8 @@ void ListToggles(Kit& kit, const std::string& id, const std::vector<std::uint32_
     } else {
       next.push_back(v);
     }
-    kit.Toggle(id + "." + std::to_string(v), name(v), has, [set, next, app] {
-      if (!set(next)) app->Message("refused (a profile needs at least one device kind)");
+    kit.Toggle(id + "." + std::to_string(v), name(v), has, [set, next, app, refused] {
+      if (!set(next)) app->Message(refused);
     }, x + cw * static_cast<float>(v % columns), y + kRow * static_cast<float>(v / columns), cw - 4.0f);
   }
 }
@@ -138,18 +150,21 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
   kit.Label("op.kinds.title", "Device kinds", 0, y, w);
   y += 20.0f;
   ListToggles(kit, "op.kind", v.deviceKinds, kKinds, DeviceKindName,
-              [d, g](std::vector<std::uint32_t> k) { return OutputProfileEditor(*d).SetDeviceKinds(g, k); }, app, 0, y, w, 3);
+              [d, g](std::vector<std::uint32_t> k) { return OutputProfileEditor(*d).SetDeviceKinds(g, k); }, app,
+              "device kinds refused: a profile needs at least one device kind", 0, y, w, 3);
   y += kRow * static_cast<float>((kKinds + 2u) / 3u);
   kit.Label("op.transports.title", "Transports (none = any; a transport-only row never matches an unknown transport)", 0,
             y, w);
   y += 20.0f;
   ListToggles(kit, "op.transport", v.transports, kTransports, TransportName,
-              [d, g](std::vector<std::uint32_t> t) { return OutputProfileEditor(*d).SetTransports(g, t); }, app, 0, y, w, 4);
+              [d, g](std::vector<std::uint32_t> t) { return OutputProfileEditor(*d).SetTransports(g, t); }, app,
+              "transports refused: a value the build does not know, or the profile is gone", 0, y, w, 4);
   y += kRow * static_cast<float>((kTransports + 3u) / 4u);
   kit.Label("op.layouts.title", "Speaker layouts (none = any)", 0, y, w);
   y += 20.0f;
   ListToggles(kit, "op.layout", v.speakerLayouts, kLayouts, SpeakerLayoutName,
-              [d, g](std::vector<std::uint32_t> l) { return OutputProfileEditor(*d).SetSpeakerLayouts(g, l); }, app, 0, y, w, 4);
+              [d, g](std::vector<std::uint32_t> l) { return OutputProfileEditor(*d).SetSpeakerLayouts(g, l); }, app,
+              "speaker layouts refused: a value the build does not know, or the profile is gone", 0, y, w, 4);
   y += kRow * static_cast<float>((kLayouts + 3u) / 4u);
   kit.PickField("op.snapshot", "Snapshot", v.snapshot.empty() ? "(none)" : RefName(*d, "snapshot", v.snapshot), "Snapshot",
                 [d] { return DocItems(*d, "snapshot", "(none)"); },
@@ -228,8 +243,8 @@ void Members(Kit& kit, ProjectDocument* d, const std::string& g, float w, float 
                   0, std::min(y, height - kRow), w);
 }
 
-void MatrixAndDiagnostics(Kit& kit, ProjectDocument* d, const DocBuild* build, const std::string& selected, float w,
-                          float height) {
+void MatrixAndDiagnostics(Kit& kit, ProjectDocument* d, const DocBuild* build, const std::string& buildNote,
+                          const std::string& selected, float w, float height) {
   BusesView& bv = kit.app().view().buses;
   BusesView* bvp = &bv;
   OutputProfileEditor ed(*d);
@@ -258,6 +273,10 @@ void MatrixAndDiagnostics(Kit& kit, ProjectDocument* d, const DocBuild* build, c
                 BinauralPathName(bv.capsBinauralPath) + "; ties across banks by " + orderSource + ".",
             0, y, w, 18.0f, 0.5f);
   y += 20.0f;
+  if (!buildNote.empty()) {
+    kit.Label("op.matrix.note", buildNote, 0, y, w, 18.0f, 0.5f);
+    y += 20.0f;
+  }
   if (build == nullptr || !build->ok) {
     kit.Label("op.matrix.nobuild", "the project does not build: see the problems list", 0, y, w);
     return;
@@ -349,7 +368,6 @@ void DevicePreview(Kit& kit, ProjectDocument* d, float w) {
     kit.Label("op.dp.why", why, 0, y, w, 20.0f, 0.55f);
     y += 20.0f;
   }
-  if (router != nullptr) router->Tick();  // asks a newly connected game, and after a command until it shows
   snd_output_profile_state s{};
   OutputProfileEditor ed(*d);
   const bool known = router != nullptr && router->OutputState(&s);
@@ -376,7 +394,7 @@ void DeclareOutputProfiles(tela::Document& doc, ViewContext& ctx, float width, f
   ls.kind = "outputProfile";
   ls.title = "Output profiles";
   ls.selected = &bv.outputProfile;
-  ls.page = &bv.listPage;
+  ls.page = &bv.profileListPage;
   ls.create = [d] { return OutputProfileEditor(*d).AddProfile(NewName(*d, "outputProfile", "Profile"), FirstBank(*d)); };
   ls.remove = [d](const std::string& g) { return OutputProfileEditor(*d).RemoveProfile(g); };
   Panel(doc, "op.listpanel", 0, 0, kListW, height, [&] { ObjectList(kit, ls, 0, 0, kListW - 12, height - 12); }, 6.0f);
@@ -386,9 +404,10 @@ void DeclareOutputProfiles(tela::Document& doc, ViewContext& ctx, float width, f
     Panel(doc, "op.members", mx, 0, mw, height, [&] { Members(kit, d, g, mw - 12.0f, height - 12.0f); }, 6.0f);
   }
   const float rx = mx + mw + 8.0f, rw = width - rx, half = height * 0.62f;
-  const DocBuild* build = CurrentBuild(*app, *d);
+  std::string buildNote;
+  const DocBuild* build = CurrentBuild(*app, *d, &buildNote);
   Panel(doc, "op.matrix", rx, 0, rw, half,
-        [&] { MatrixAndDiagnostics(kit, d, build, bv.outputProfile, rw - 12.0f, half - 12.0f); }, 6.0f);
+        [&] { MatrixAndDiagnostics(kit, d, build, buildNote, bv.outputProfile, rw - 12.0f, half - 12.0f); }, 6.0f);
   Panel(doc, "op.preview", rx, half + 8.0f, rw, height - half - 8.0f, [&] { DevicePreview(kit, d, rw - 12.0f); }, 6.0f);
 }
 

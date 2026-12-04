@@ -86,6 +86,8 @@ int main(int argc, char** argv) {
   audition.SetTarget(engine != nullptr ? AuditionTarget::Preview : AuditionTarget::Game);
   // Every disconnect (the Connect button, the exit below) releases the game's device preview first.
   session.SetBeforeDisconnect([&audition] { audition.ReleaseForDisconnect(); });
+  // The router's state refreshes and periodic queries run every frame, whatever screen is shown.
+  session.SetAfterTick([&audition] { audition.Tick(); });
   std::unique_ptr<ui::ReplayService> replay = ui::MakeReplayService();
   d.workspace.document = haveDocument ? &document : nullptr;
   d.workspace.preview = engine.get();
@@ -117,6 +119,7 @@ int main(int argc, char** argv) {
   audition.ReleaseForDisconnect();  // also through the hook; explicit here, before the hook is gone with `audition`
   session.Disconnect();
   session.SetBeforeDisconnect(nullptr);
+  session.SetAfterTick(nullptr);
   session.AttachDocument(nullptr);
   return code;
 }

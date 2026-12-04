@@ -76,6 +76,7 @@ struct BusesView {
   // Output profiles (WP-11): the selected profile, the device preview's choice, the build the matrix reads.
   std::string outputProfile;  // GUID
   std::uint32_t profileDiagPage = 0;
+  std::uint32_t profileListPage = 0;  // the profile list's page (listPage belongs to the other Buses lists)
   std::uint32_t previewKind = SND_DEVICE_KIND_HEADPHONES, previewTransport = SND_DEVICE_TRANSPORT_UNKNOWN,
                 previewLayout = SND_SPEAKER_LAYOUT_STEREO, previewChannels = 2;
   std::string previewProfile;  // GUID of a profile to force ("" = by the device)
@@ -83,7 +84,7 @@ struct BusesView {
   // channels and snd_binaural_info.path. Picked by the author: core has no public mapping from a render layout
   // and a binaural capacity to the path.
   std::uint32_t capsRenderChannels = 2, capsBinauralPath = SND_BINAURAL_PATH_VOICE;
-  std::shared_ptr<DocBuild> profileBuild;  // when no live link build of this revision exists
+  std::shared_ptr<DocBuild> profileBuild;  // only when the session has no LiveSync (no document attached to it)
   std::uint64_t profileBuildRevision = ~0ull;
 };
 struct ParamsView {
