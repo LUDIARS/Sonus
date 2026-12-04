@@ -22,6 +22,13 @@ float Finite(float v, float fallback) noexcept { return std::isfinite(v) ? v : f
 // helpers below give the result a comparison has without DAZ, so the resolved fields do not depend on
 // the thread's floating-point mode: a subnormal is placed by its sign (it lies strictly between
 // -FLT_MIN and +FLT_MIN); the bounds are 0 or normal.
+// The milliseconds -> seconds division of the row reader (ForEachOutputProfileRow, output_profile_bank.cpp)
+// is outside these helpers. Core selects only inside System::RenderBlock (UpdateOutputProfile; at create
+// no row exists, so nothing is divided), which sets FTZ/DAZ itself on whatever thread renders (audio
+// thread, device callback, the tool's hosts, compose): the seconds are computed in the render's mode, so a
+// subnormal quotient is flushed exactly where the CPU flushes. On a CPU without denormal control
+// platform::SetFlushDenormals changes nothing and the quotient stays subnormal (the same in the tool once
+// its candidate reader holds ScopedFlushDenormals).
 bool Subnormal(std::uint32_t b) noexcept { return (b & 0x7F800000u) == 0u && (b & 0x007FFFFFu) != 0u; }
 
 // v clamped to [lo, hi]; e.g. a negative subnormal stageAmount becomes +0 (lo), as without DAZ.

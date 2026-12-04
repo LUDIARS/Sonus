@@ -413,8 +413,9 @@ ReplayComparison CompareRuns(const ReplayRun& a, const ReplayRun& b) {
   }
   if (!a.blockNumbersKept || !b.blockNumbersKept) {
     c.reasons.push_back(
-        "the replay could not keep the recorded block numbers (loading the banks and settling the output profile "
-        "took more blocks than the recording's start allows, or the start is beyond maxAlignBlocks)");
+        "the replay did not keep the recorded block numbers (loading the banks and settling the output profile "
+        "took more blocks than the recording's start allows, the start is beyond maxAlignBlocks, or the alignment "
+        "was turned off)");
   }
   c.ok = c.decisionsMatch && (c.bitsMatch || !c.bitExactExpected);
   return c;
