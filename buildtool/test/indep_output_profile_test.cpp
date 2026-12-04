@@ -7,7 +7,12 @@
 // Projects are held in memory (ProjectSource) and built into memory (memoryOutput); banks are read
 // back with the runtime's ParseBank, so every bank the tests look at also passes the shared checker.
 #include "snd/test/aligned_alloc.hpp"
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#define INDEP_HAVE_MXCSR 1
+#endif
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -713,12 +718,18 @@ SND_TEST(IndepOutputProfileBuild, RenamedProfileKeepsItsOldNameAsAlias) {
   bool alis = false;
   for (const auto& a : r.aliases) alis = alis || (a[0] == H("OldName") && a[1] == H("NewName") && a[2] == 8u);
   SND_CHECK(alis);
-  // NAME: the old name is listed with kind Alias (6) (bank-format.md §6 NAME "aliases use kind Alias";
-  // project-format.md §5 "NAME（kind = Alias）"). Which id that NAME row carries (the old or the current
-  // one) is not stated, so either is accepted.
-  bool alias = false;
-  for (const auto& [id, kind] : r.names) alias = alias || ((id == H("NewName") || id == H("OldName")) && kind == 6u);
-  SND_CHECK(alias);
+  // NAME: the alias row carries the CURRENT id with kind Alias (6); the old id appears only in ALIS.oldId
+  // (bank-format.md §6 NAME "別名の行（kind = Alias）は、ほかの行と同じく現在の ID を持ち ... 旧 ID は ALIS の
+  // oldId にだけ現れる"; project-format.md §5, "どの種類（出力プロファイルも）でも同じ").
+  std::uint32_t aliasRows = 0;
+  for (const auto& [id, kind] : r.names) {
+    if (kind == 6u) {
+      ++aliasRows;
+      SND_CHECK_MSG(id == H("NewName"), "NAME alias row has id 0x%08x, expected the current id 0x%08x", id, H("NewName"));
+    }
+    SND_CHECK_MSG(id != H("OldName"), "the old id 0x%08x appears in NAME (kind %u)", id, kind);
+  }
+  SND_CHECK_EQ(aliasRows, 1u);
   const std::vector<std::uint8_t>* ids = p.File("ids.json");
   SND_REQUIRE(ids != nullptr);
   SND_CHECK(std::string(ids->begin(), ids->end()).find("OldName") != std::string::npos);
@@ -957,5 +968,141 @@ SND_TEST(IndepOutputProfileBuild, ProjectWithoutProfilesMatchesThe979a121Build) 
       SND_CHECK_EQ(minor, 2u);
       SND_CHECK(ReadBank(&f->bytes).ok);  // the new header checksum is valid
     }
+  }
+}
+
+// --- null (project-format.md "`null` の読み方", the outputProfile section) -------------------------
+
+SND_TEST(IndepOutputProfileBuild, NullOfAnOptionalMemberIsTheOmittedMember) {
+  // "任意のメンバ ... を null にすると、書かないのと同じになる（上の表の既定値）".
+  Row omitted{};
+  SND_REQUIRE(BuildOne("\"deviceKinds\": [\"hdmi\"]", &omitted));
+  for (const char* m : {"transports", "speakerLayouts", "snapshot", "spatial", "latency", "latencyOffsetMs", "stage",
+                        "stageAmount", "transitionMs", "priority", "notes"}) {
+    Row x{};
+    bt::Diagnostics d;
+    const bool ok = BuildOne(std::string("\"deviceKinds\": [\"hdmi\"], \"") + m + "\": null", &x, &d);
+    SND_CHECK_MSG(ok, "%s: null was not read as omitted\n%s", m, Dump(d).c_str());
+    if (ok) SND_CHECK_MSG(std::memcmp(&x, &omitted, sizeof(Row)) == 0, "%s: null gives another row than omitting it", m);
+    SND_CHECK_MSG(d.errors() == 0u, "%s: %s", m, Dump(d).c_str());
+  }
+  // Every optional member null at once.
+  Row all{};
+  SND_REQUIRE(BuildOne("\"deviceKinds\": [\"hdmi\"], \"transports\": null, \"speakerLayouts\": null, \"snapshot\": null, "
+                       "\"spatial\": null, \"latency\": null, \"latencyOffsetMs\": null, \"stage\": null, \"stageAmount\": null, "
+                       "\"transitionMs\": null, \"priority\": null, \"notes\": null",
+                       &all));
+  SND_CHECK_EQ(std::memcmp(&all, &omitted, sizeof(Row)), 0);
+  // "bank: null は bank の無いプロファイルで、上の警告が出る".
+  Proj p;
+  p.Profile("NullBank", "", "\"bank\": null, \"deviceKinds\": [\"hdmi\"]");
+  bt::Diagnostics d;
+  INDEP_REQUIRE_MSG(p.Build(&d), "%s", Dump(d).c_str());
+  SND_CHECK_MSG(Has(d, bt::Severity::Warning, {"not built into any bank"}), "%s", Dump(d).c_str());
+  for (const char* b : {"Main.sndb", "Dep.sndb", "Dep2.sndb", "Up.sndb", "Other.sndb"}) {
+    SND_CHECK_EQ(ReadBank(p.File(b)).rows.size(), std::size_t{0});
+  }
+}
+
+SND_TEST(IndepOutputProfileBuild, NullWhereNullIsAnError) {
+  // "deviceKinds: null は、deviceKinds を書かないのと同じエラー（outputProfile needs "deviceKinds"）".
+  ExpectError("\"deviceKinds\": null", {"outputProfile needs \"deviceKinds\""});
+  // "aliases: null はエラー（"aliases" must be an array of strings）".
+  ExpectError("\"aliases\": null, \"deviceKinds\": [\"hdmi\"]", {"\"aliases\" must be an array of strings"});
+  // "配列の要素の null（["hdmi", null] など）は、知らない名前のエラー（unknown deviceKinds name (non-string)。
+  //  transports と speakerLayouts も同じ）".
+  ExpectError("\"deviceKinds\": [\"hdmi\", null]", {"unknown deviceKinds name (non-string)"});
+  ExpectError("\"deviceKinds\": [null]", {"unknown deviceKinds name (non-string)"});
+  ExpectError("\"deviceKinds\": [\"hdmi\"], \"transports\": [\"usb\", null]", {"unknown transports name (non-string)"});
+  ExpectError("\"deviceKinds\": [\"hdmi\"], \"speakerLayouts\": [null, \"stereo\"]",
+              {"unknown speakerLayouts name (non-string)"});
+  // "同じメンバを 2 回書くのは、値が null でもエラー（1 節。duplicate member）".
+  ExpectError("\"deviceKinds\": [\"hdmi\"], \"stageAmount\": 0.5, \"stageAmount\": null", {"duplicate member"});
+  ExpectError("\"deviceKinds\": [\"hdmi\"], \"priority\": null, \"priority\": null", {"duplicate member"});
+  ExpectError("\"deviceKinds\": [\"hdmi\"], \"transports\": null, \"transports\": [\"usb\"]", {"duplicate member"});
+  ExpectError("\"deviceKinds\": null, \"deviceKinds\": [\"hdmi\"]", {"duplicate member"});
+}
+
+// --- negative subnormals and -0 (project-format.md: stageAmount 0..1, transitionMs 0..10000, read as real
+//     numbers: a negative subnormal is below 0, -0 is 0) -----------------------------------------------
+
+namespace {
+
+// Runs f with FTZ+DAZ (MXCSR bits 15 and 6) on the calling thread when `daz`; false when this CPU has
+// no MXCSR (the DAZ half is then not run).
+template <class F>
+bool WithDaz(bool daz, F f) {
+#if defined(INDEP_HAVE_MXCSR)
+  const unsigned saved = _mm_getcsr();
+  if (daz) {
+    _mm_setcsr(saved | 0x8040u);
+    volatile float sub = std::bit_cast<float>(0x80000001u);
+    if (!(sub == 0.0f)) {  // DAZ is not on: do not pretend
+      _mm_setcsr(saved);
+      return false;
+    }
+  }
+  f();
+  _mm_setcsr(saved);
+  return true;
+#else
+  if (daz) return false;
+  f();
+  return true;
+#endif
+}
+
+}  // namespace
+
+SND_TEST(IndepOutputProfileBuild, NegativeSubnormalsAreBelowZeroAndMinusZeroIsZero) {
+  const std::string k = "\"deviceKinds\": [\"hdmi\"], ";
+  for (bool daz : {false, true}) {
+    const bool ran = WithDaz(daz, [&] {
+      // Below 0: an error for both members. -1.401298464324817e-45 and -1.1754942106924411e-38 are the
+      // binary32 negative subnormals 0x80000001 and 0x807FFFFF; -1e-40 is one in between.
+      for (const char* v : {"-1.401298464324817e-45", "-1.1754942106924411e-38", "-1e-40"}) {
+        ExpectError(k + "\"stageAmount\": " + v);
+        ExpectError(k + "\"transitionMs\": " + v);  // an authored negative transition
+      }
+      // -0 is 0: inside both ranges; "transitionMs: -0 は書かれた 0 ms" (not the "not authored" -1).
+      Row x{};
+      if (BuildOne(k + "\"stageAmount\": -0, \"transitionMs\": -0", &x)) {
+        SND_CHECK(x.stageAmount == 0.0f);
+        SND_CHECK(x.transitionMs == 0.0f);
+        SND_CHECK(Bits(x.transitionMs) != Bits(-1.0f));
+      } else {
+        SND_CHECK_MSG(false, "-0 refused (DAZ %s)", daz ? "on" : "off");
+      }
+    });
+    if (!ran) snd::test::Note("no MXCSR / DAZ on this CPU: the DAZ half is not run");
+  }
+}
+
+SND_TEST(IndepOutputProfileBuild, BuildBytesDoNotDependOnDaz) {
+  // The same project builds the same bytes whatever the calling thread's FTZ/DAZ, with -0 and the range
+  // ends authored.
+  auto build = [](std::vector<bt::OutputFile>* out) {
+    Proj p;
+    p.Profile("Zeros", "Main",
+              "\"deviceKinds\": [\"hdmi\"], \"stageAmount\": -0, \"transitionMs\": -0, \"latencyOffsetMs\": -0");
+    p.Profile("Ends", "Main",
+              "\"deviceKinds\": [\"speakers\"], \"stageAmount\": 1, \"transitionMs\": 10000, \"latencyOffsetMs\": -1000");
+    bt::Diagnostics d;
+    const bool ok = p.Build(&d);
+    *out = p.out;
+    return ok;
+  };
+  std::vector<bt::OutputFile> off, on;
+  bool okOff = false, okOn = false;
+  WithDaz(false, [&] { okOff = build(&off); });
+  if (!WithDaz(true, [&] { okOn = build(&on); })) {
+    snd::test::Note("no MXCSR / DAZ on this CPU: the DAZ half is not run");
+    return;
+  }
+  SND_REQUIRE(okOff && okOn);
+  SND_REQUIRE_EQ(off.size(), on.size());
+  for (std::size_t i = 0; i < off.size(); ++i) {
+    SND_CHECK_EQ(off[i].path, on[i].path);
+    SND_CHECK_MSG(off[i].bytes == on[i].bytes, "%s differs with DAZ on", off[i].path.c_str());
   }
 }
