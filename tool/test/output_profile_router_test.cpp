@@ -1,0 +1,637 @@
+// Output profiles in the tool (WP-11), the device preview: the audition router against the in-process 1.2 game
+// and the preview engine (override, state, release, target switches, the periodic state, disconnects), a 1.1
+// game, LiveSync's feature row, and the event-log line of a profile switch. Split from
+// output_profile_editor_test.cpp (same rig: output_profile_rig.hpp) so that each file stays within the static
+// analysis time limit.
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <optional>
+#include <thread>
+
+#include "doc_fixture.hpp"
+#include "live_fixture.hpp"
+#include "livelink_v11_common.hpp"
+#include "output_profile_rig.hpp"
+#include "snd/core/core.hpp"
+#include "snd/internal/notify.hpp"
+#include "snd/test/test.hpp"
+#include "snd/tool/doc_build.hpp"
+#include "snd/tool/output_profile_editor.hpp"
+#include "snd/tool/preview.hpp"
+#include "snd/tool/profiler_streams.hpp"
+#include "snd/tool/session.hpp"
+
+using namespace snd::tool;
+using namespace snd::tool::oprftest;
+using namespace doctest;
+namespace bf = snd::bank_format;
+namespace ll = snd::livelink;
+namespace prof = snd::core::profile;
+
+// --- device preview ----------------------------------------------------------------------------
+// Against the in-process 1.2 game (the preview engine behind the live link): OverrideOutput, the state the
+// game answers, release and the release on a target switch.
+SND_TEST(OutputProfileEditor, DevicePreviewOnTheGameOverridesAndReleases) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_CHECK(router.DevicePreviewAvailable());
+  // The first Tick of a session asks for the state.
+  router.Tick();
+  snd_output_profile_state s{};
+  SND_CHECK(rig.Run([&] { router.Tick(); return router.OutputState(&s); }));
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, 0u);
+  const std::uint64_t states = rig.conn.client()->Sequences().outputStates;
+  router.Tick();  // same session: no second query
+  rig.Frame();
+  const AuditionResult r = router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 0);
+  OPE_REQUIRE_MSG(r.ok, "%s", r.error.c_str());
+  SND_CHECK(r.seq != 0u);
+  SND_CHECK(router.devicePreviewActive());
+  std::int32_t result = -1;
+  SND_CHECK(rig.Run([&] { return rig.conn.client()->TakeAck(r.seq, &result); }));
+  SND_CHECK_EQ(result, SND_OK);
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u &&
+           s.profile == snd::HashId("Phones");
+  }));
+  SND_CHECK(rig.conn.client()->Sequences().outputStates > states);
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_HEADPHONES));
+  // A forced profile.
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, snd::HashId("TieB")).ok);
+  SND_CHECK(rig.Run([&] { router.Tick(); return router.OutputState(&s) && s.profile == snd::HashId("TieB"); }));
+  // Release.
+  const AuditionResult rel = router.ReleaseOutputDevice();
+  SND_REQUIRE(rel.ok);
+  SND_CHECK(!router.devicePreviewActive());
+  SND_CHECK(rig.Run([&] { router.Tick(); return router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_UNKNOWN));
+  // A target switch releases the game's preview.
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_CHECK(rig.Run([&] { router.Tick(); return router.OutputState(&s) && s.profile == snd::HashId("HdmiHigh"); }));
+  router.SetTarget(AuditionTarget::Preview);
+  SND_CHECK(!router.devicePreviewActive());
+  snd_output_profile_state core{};
+  SND_CHECK(rig.Run([&] {
+    return rig.engine->OutputState(&core) && (core.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u;
+  }));
+  // Orderly disconnect: the release is sent and acknowledged before the close.
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_CHECK(rig.Run([&] { return rig.engine->OutputState(&core) && (core.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  std::thread renderer([&] {
+    for (int i = 0; i < 400; ++i) {
+      rig.engine->Render(1, nullptr);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  const AuditionResult bye = router.ReleaseForDisconnect(20000);
+  renderer.join();
+  SND_CHECK(bye.ok);
+  SND_CHECK(bye.unsupported.empty());
+  rig.conn.Close();
+  SND_CHECK(rig.Run([&] { return rig.engine->OutputState(&core) && (core.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+}
+
+// A 1.1 game: the device preview says why and sends nothing.
+SND_TEST(OutputProfileEditor, DevicePreviewNeedsALiveLink12Game) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 20));
+  Connection conn;
+  ConnectionDesc d;
+  d.connector = &link.connector();
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  SND_REQUIRE_EQ(conn.Open(d), SND_OK);
+  v11::RawGame g;
+  SND_REQUIRE(g.Accept(link.acceptor()));
+  const v11::RawGame::Frame* hello = g.WaitFor(ll::MessageType::Hello);
+  SND_REQUIRE(hello != nullptr);
+  const ll::Hello h = ll::ReadFixed<ll::Hello>(hello->payload.data(), static_cast<std::uint32_t>(hello->payload.size()));
+  ll::HelloReply rep{};
+  rep.protocolMajor = 1;
+  rep.protocolMinor = 1;  // a 1.1 game
+  rep.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+  rep.runtimeBuildHash = h.projectBuildHash;
+  rep.sampleRate = 48000;
+  rep.blockSize = 256;
+  SND_REQUIRE(g.Send(ll::MessageType::HelloReply, &rep, sizeof(rep)));
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (conn.state() != LinkState::Online && std::chrono::steady_clock::now() < end) {
+    conn.Poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  SND_REQUIRE(conn.state() == LinkState::Online);
+  SND_REQUIRE_EQ(conn.peerMinor(), 1u);
+  AuditionRouter router;
+  router.Bind(&conn, nullptr);
+  router.SetTarget(AuditionTarget::Game);
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK_EQ(why, std::string("device preview needs a live link 1.2 game"));
+  const AuditionResult r = router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 0);
+  SND_CHECK(!r.ok);
+  SND_CHECK_EQ(r.error, std::string("device preview needs a live link 1.2 game"));
+  SND_CHECK_EQ(r.seq, 0u);
+  SND_CHECK(!router.devicePreviewActive());
+  SND_CHECK(!router.ReleaseOutputDevice().ok);
+  SND_CHECK(!router.QueryOutputState().ok);
+  router.Tick();
+  snd_output_profile_state s{};
+  SND_CHECK(!router.OutputState(&s));
+  // Nothing 1.2 reached the game: a Ping round (sent after the calls above) arrives, no OverrideOutput / QueryOutput.
+  const std::uint32_t pingSeq = conn.client()->ClearOverrides(true);
+  SND_REQUIRE(pingSeq != 0u);
+  SND_REQUIRE(g.WaitFor(ll::MessageType::ClearOverrides) != nullptr);
+  for (const v11::RawGame::Frame& f : g.frames) {
+    SND_CHECK_MSG(f.header.type != static_cast<std::uint16_t>(ll::MessageType::OverrideOutput) &&
+                      f.header.type != static_cast<std::uint16_t>(ll::MessageType::QueryOutput),
+                  "frame %u sent to a 1.1 game", f.header.type);
+  }
+  // The live feature table greys the control for the same reason.
+  ProjectDocument doc;
+  livetest::LoadLive(doc);
+  LiveSync sync(doc, livetest::MakeOptions());
+  bool row = false;
+  for (const LiveFeature& f : sync.features()) {
+    if (std::string(f.name).find("device preview") != std::string::npos) {
+      row = true;
+      SND_CHECK(!f.available);
+      SND_CHECK_EQ(f.reason, std::string("device preview needs a live link 1.2 game"));
+    }
+  }
+  SND_CHECK(row);
+  conn.Close();
+}
+
+// Against the preview engine: its core state changes, and a lateral 3D source sounds different with a
+// binaural profile than with a pan profile.
+SND_TEST(OutputProfileEditor, DevicePreviewOnThePreviewEngineChangesStateAndSound) {
+  std::map<std::string, std::string> files = ProfileFiles();
+  files["outputProfiles/Room.json"] = File("Room", G(60), "\"deviceKinds\": [\"speakers\"], \"spatial\": \"pan\", \"stage\": \"off\"");
+  ProfileRig rig(files);
+  SND_REQUIRE(rig.ok);
+  AuditionRouter router;
+  router.Bind(nullptr, rig.engine.get());
+  router.SetTarget(AuditionTarget::Preview);
+  SND_CHECK(router.DevicePreviewAvailable());
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_UNKNOWN));  // no compose: unknown device
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, 0u);
+  // Phones (binaural) for headphones; Room (pan, stage off) for speakers. Same stage, same snapshot? Phones
+  // has a snapshot (Sfx -6 dB): the 3D event plays on the master, which the snapshot does not touch.
+  bool played = true;
+  auto blockFor = [&](std::uint32_t kind, std::uint32_t wantSpatial) {
+    played = played && router.SetOutputDevice(prof::DeviceInput{kind, 0, kStereo, 2}, 0).ok;
+    rig.engine->StopAll();
+    played = played && rig.Run([&] {
+      return router.OutputState(&s) && s.device_kind == kind && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u &&
+             (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u;
+    });
+    SND_CHECK_EQ(s.spatial_effective, wantSpatial);
+    AuditionRequest q;
+    q.eventId = snd::HashId("Dc3D");
+    q.atPosition = true;
+    q.position[0] = 4.0f;  // to the side of a listener at the origin facing +z
+    played = played && router.PlayEvent(q).ok;
+    for (int i = 0; i < 40; ++i) rig.Frame();  // past every ramp (binaural crossfade, spatial smoothing)
+    return rig.out;
+  };
+  const std::vector<float> pan = blockFor(SND_DEVICE_KIND_SPEAKERS, SND_SPATIAL_MODE_PAN);
+  const std::vector<float> bin = blockFor(SND_DEVICE_KIND_HEADPHONES, SND_SPATIAL_MODE_BINAURAL);
+  SND_REQUIRE(played);
+  SND_REQUIRE_EQ(pan.size(), bin.size());
+  double diff = 0.0, level = 0.0;
+  for (std::size_t i = 0; i < pan.size(); ++i) {
+    diff += std::fabs(static_cast<double>(pan[i]) - static_cast<double>(bin[i]));
+    level += std::fabs(static_cast<double>(pan[i]));
+  }
+  SND_CHECK(level > 0.0);
+  SND_CHECK_MSG(diff > 0.01 * level, "pan and binaural output differ by %g (level %g)", diff, level);
+  SND_CHECK_EQ(s.profile, snd::HashId("Phones"));
+  // Release: the unknown device again.
+  SND_REQUIRE(router.ReleaseOutputDevice().ok);
+  SND_CHECK(rig.Run([&] { return router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_UNKNOWN));
+  // Out of range: refused (OverrideOutput's checks), nothing recorded.
+  SND_CHECK(!router.SetOutputDevice(prof::DeviceInput{32, 0, kStereo, 2}, 0).ok);
+  SND_CHECK(!router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, 7, 2}, 0).ok);
+  SND_CHECK(!router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 9}, 0).ok);
+  SND_CHECK(!router.devicePreviewActive());
+  // The state line in words.
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_USB, kStereo, 2}, 0).ok);
+  SND_CHECK(rig.Run([&] { return router.OutputState(&s) && s.profile == snd::HashId("PhonesUsb"); }));
+  OutputProfileEditor ed(rig.doc);
+  const std::string line = OutputStateText(s, &ed);
+  SND_CHECK_MSG(line.find("profile 'PhonesUsb' for headphones/usb/stereo/2ch: pan") == 0u, "%s", line.c_str());
+  SND_CHECK_MSG(line.find("device preview") != std::string::npos, "%s", line.c_str());
+}
+
+// --- event log --------------------------------------------------------------------------------
+SND_TEST(OutputProfileEditor, EventLogDecodesAProfileSwitchAndKeepsUnknownKindsRaw) {
+  ll::LogEntry e{};
+  e.kind = static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile);
+  e.id = SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE | SND_OUTPUT_PROFILE_FLAG_TRANSITIONING | 0x100u;
+  e.handleSlot = 0x0a1b2c3du;
+  e.detail = SND_DEVICE_KIND_HEADPHONES | (SND_DEVICE_TRANSPORT_USB << 8) | (kStereo << 16) | (2u << 24);
+  SND_CHECK_EQ(LogEntryText(e),
+           std::string("output profile  profile 0a1b2c3d  device headphones/usb/stereo/2ch  flags device preview, "
+                       "transitioning, 0x00000100"));
+  e.handleSlot = 0;
+  e.id = 0;
+  e.detail = 40u | (99u << 8);
+  SND_CHECK_EQ(LogEntryText(e), std::string("output profile  profile 0 (no bank profile)  device 40/99/unknown/0ch  flags -"));
+  ll::LogEntry u{};
+  u.kind = 999;
+  u.id = 0x12;
+  u.handleSlot = 3;
+  u.detail = 4;
+  SND_CHECK_EQ(LogEntryText(u), std::string("event 999  id 00000012  slot 3  detail 4"));
+  SND_CHECK_EQ(LogEntryKindName(999), std::string("event 999"));
+}
+
+namespace {
+// An engine that implements only the pure functions (no device preview).
+class PlainEngine final : public IPreviewEngine {
+ public:
+  bool LoadBuild(const DocBuild&, std::string*) override { return true; }
+  bool PutFile(const std::string&, const std::vector<std::uint8_t>&) override { return true; }
+  std::string PutRebuiltBank(const std::string& f, const std::vector<std::uint8_t>&) override { return f; }
+  ll::IConnector* connector() override { return nullptr; }
+  std::uint64_t projectBuildHash() const override { return 0; }
+  std::uint64_t Play(snd::Id, const EmitterPose*) override { return 0; }
+  bool MoveEmitter(std::uint64_t, const EmitterPose&) override { return false; }
+  bool SetListener(const ListenerPose&) override { return false; }
+  bool SetParam(snd::Id, float) override { return false; }
+  bool SetMusicState(std::uint64_t, snd::Id, std::uint64_t) override { return false; }
+  bool Stop(std::uint64_t) override { return false; }
+  std::uint32_t StopAll() override { return 0; }
+  std::uint64_t NextBlock() const override { return 0; }
+  std::uint32_t Render(std::uint32_t, std::vector<float>*) override { return 0; }
+  void Pump() override {}
+  PreviewStatus Status() const override { return PreviewStatus{}; }
+  double StreamPrimeMs() const override { return 0.0; }
+};
+}  // namespace
+
+// W4: an engine without the device-preview functions is not offered (the reason is said); the preview engine is.
+SND_TEST(OutputProfileEditor, DevicePreviewIsNotOfferedByAnEngineWithoutIt) {
+  PlainEngine plain;
+  AuditionRouter router;
+  router.Bind(nullptr, &plain);
+  router.SetTarget(AuditionTarget::Preview);
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK_EQ(why, std::string("the preview engine has no device preview"));
+  SND_CHECK(!router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 0).ok);
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  router.Bind(nullptr, rig.engine.get());
+  SND_CHECK(router.DevicePreviewAvailable(&why));
+  SND_CHECK(why.empty());
+}
+
+// live-1: a disconnect through the session releases the game's device preview first (its before-disconnect hook),
+// so the game does not keep it (the in-process game does not revert on disconnect).
+SND_TEST(OutputProfileEditor, SessionDisconnectReleasesTheDevicePreview) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  Session session;
+  ConnectionDesc d;
+  d.connector = rig.engine->connector();
+  d.name = "session-test";
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  d.projectBuildHash = rig.gameBuild.buildHash;
+  SND_REQUIRE(session.Connect(d) == SND_OK);
+  AuditionRouter router;
+  router.Bind(&session.connection(), rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  session.SetBeforeDisconnect([&router] { router.ReleaseForDisconnect(20000); });
+  auto frame = [&] {
+    rig.engine->Render(1, nullptr);
+    session.Tick(livetest::Now());
+    router.Tick();
+  };
+  auto run = [&](auto pred) {
+    for (int i = 0; i < 20000 && !pred(); ++i) {
+      frame();
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return pred();
+  };
+  SND_REQUIRE(run([&] { return session.connection().state() == LinkState::Online; }));
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  std::atomic<bool> stop{false};
+  std::thread renderer([&] {
+    while (!stop.load()) {
+      rig.engine->Render(1, nullptr);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  session.Disconnect();
+  stop.store(true);
+  renderer.join();
+  SND_CHECK(!session.connection().IsOpen());
+  SND_CHECK(run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  SND_CHECK(!router.devicePreviewActive());
+}
+
+namespace {
+ConnectionDesc SecondConnection(ProfileRig& rig, const char* name) {
+  ConnectionDesc d;
+  d.connector = rig.engine->connector();
+  d.name = name;
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  d.projectBuildHash = rig.gameBuild.buildHash;
+  return d;
+}
+}  // namespace
+
+// live-2: a preview another connection left in the game (it closed without a release) can be released by a new
+// router: ReleaseAvailable follows the game's state, not only what this router set.
+SND_TEST(OutputProfileEditor, ReleaseIsAvailableForAPreviewAnotherConnectionLeft) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  Connection other;
+  SND_REQUIRE(other.Open(SecondConnection(rig, "other-tool")) == SND_OK);
+  AuditionRouter a;
+  a.Bind(&other, rig.engine.get());
+  a.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(rig.Run([&] {
+    other.Poll();
+    return other.state() == LinkState::Online;
+  }));
+  SND_REQUIRE(a.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  other.Close();  // no release: the game keeps the override
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter b;
+  b.Bind(&rig.conn, rig.engine.get());
+  b.SetTarget(AuditionTarget::Game);
+  SND_CHECK(!b.devicePreviewActive());
+  SND_CHECK(rig.Run([&] {
+    b.Tick();
+    return b.ReleaseAvailable();
+  }));
+  SND_REQUIRE(b.ReleaseOutputDevice().ok);
+  SND_CHECK(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  SND_CHECK(rig.Run([&] {
+    b.Tick();
+    return !b.ReleaseAvailable();
+  }));
+}
+
+// live-2: switching the target while disconnected cannot release the game's preview: the router keeps it marked
+// active (instead of forgetting it).
+SND_TEST(OutputProfileEditor, ATargetSwitchWhileDisconnectedKeepsThePreviewMarked) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  rig.conn.Close();
+  router.SetTarget(AuditionTarget::Preview);
+  SND_CHECK(router.devicePreviewActive());
+  for (int i = 0; i < 4; ++i) rig.Frame();
+  SND_CHECK((rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u);  // still in the game
+}
+
+// live-3: the copied game state follows a live edit without any device-preview command (periodic queries).
+SND_TEST(OutputProfileEditor, TheCopiedGameStateFollowsLiveEdits) {
+  std::map<std::string, std::string> files = ProfileFiles();
+  files["outputProfiles/Room.json"] = File("Room", G(60), "\"deviceKinds\": [\"unknown\"], \"stage\": \"off\"");
+  ProfileRig rig(files);
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  snd_output_profile_state s{};
+  SND_REQUIRE(rig.Run([&] {
+    router.Tick();
+    return router.OutputState(&s) && s.profile == snd::HashId("Room") && Bits(s.stage_amount) == Bits(1.0f);
+  }));
+  OutputProfileEditor ed(rig.doc);
+  SND_REQUIRE(ed.SetStage(G(60), SND_OUTPUT_STAGE_OFF, 0.25f));
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return router.OutputState(&s) && Bits(s.stage_amount) == Bits(0.25f);
+  }));
+}
+
+// live-3: a forced profile id the game does not have: the game answers MANUAL_NOT_FOUND and the router stops its
+// refresh at that answer (no run of queries up to the limit).
+SND_TEST(OutputProfileEditor, AForcedProfileTheGameDoesNotHaveEndsTheRefresh) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  const std::uint64_t states = rig.conn.client()->Sequences().outputStates;
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0xDEADBEEFu).ok);
+  snd_output_profile_state s{};
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return !router.refreshing();
+  }));
+  SND_CHECK(router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u);
+  const std::uint64_t asked = rig.conn.client()->Sequences().outputStates - states;
+  SND_CHECK_MSG(asked < 200u, "%llu states for one command", static_cast<unsigned long long>(asked));
+}
+
+// live-5: Game -> Preview and a preview set at once on the engine (the in-process game is the same core): the
+// game's release is applied before the switch returns, so it does not cancel the new preview.
+SND_TEST(OutputProfileEditor, ASwitchToThePreviewEngineIsNotUndoneByTheGamesRelease) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  std::atomic<bool> stop{false};
+  std::thread renderer([&] {
+    while (!stop.load()) {
+      rig.engine->Render(1, nullptr);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  router.SetTarget(AuditionTarget::Preview);
+  stop.store(true);
+  renderer.join();
+  // The game's release is already applied in core when the switch returns (read from core, nothing rendered since).
+  SND_CHECK((rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, kStereo, 2}, 0).ok);
+  for (int i = 0; i < 10; ++i) rig.Frame();
+  SND_REQUIRE(rig.Settle());
+  const snd_output_profile_state s = rig.State();
+  SND_CHECK((s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u);
+  SND_CHECK_EQ(s.device_kind, static_cast<std::uint32_t>(SND_DEVICE_KIND_HEADPHONES));
+  SND_CHECK(router.devicePreviewActive());
+}
+
+// live-6 (b): after a release the copied state is asked for again (not left at the set's last answer): the
+// set's refresh has ended before the release.
+SND_TEST(OutputProfileEditor, TheCopiedStateIsAskedForAgainAfterARelease) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  snd_output_profile_state s{};
+  SND_REQUIRE(rig.Run([&] {
+    router.Tick();
+    return !router.refreshing();
+  }));
+  SND_REQUIRE(router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u);
+  SND_REQUIRE(router.ReleaseOutputDevice().ok);
+  SND_CHECK(router.refreshing());
+  SND_CHECK(rig.Run([&] {
+    router.Tick();
+    return !router.refreshing();
+  }));
+  SND_CHECK(router.OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u);
+}
+
+// live-6 (c): LiveSync's feature row of the device preview with a 1.1 game connected through it (peer minor 1):
+// not available, with the reason; the 1.1 rows are available (the peer's minor was read).
+SND_TEST(OutputProfileEditor, TheFeatureRowOfTheDevicePreviewWithAMinor1Peer) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 20));
+  ProjectDocument doc;
+  livetest::LoadLive(doc);
+  LiveSync sync(doc, livetest::MakeOptions());
+  Connection conn;
+  ConnectionDesc d;
+  d.connector = &link.connector();
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  SND_REQUIRE_EQ(conn.Open(sync.Prepare(d)), SND_OK);
+  v11::RawGame g;
+  SND_REQUIRE(g.Accept(link.acceptor()));
+  const v11::RawGame::Frame* hello = g.WaitFor(ll::MessageType::Hello);
+  SND_REQUIRE(hello != nullptr);
+  const ll::Hello h = ll::ReadFixed<ll::Hello>(hello->payload.data(), static_cast<std::uint32_t>(hello->payload.size()));
+  ll::HelloReply rep{};
+  rep.protocolMajor = 1;
+  rep.protocolMinor = 1;  // a 1.1 game
+  rep.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+  rep.runtimeBuildHash = h.projectBuildHash;
+  rep.sampleRate = 48000;
+  rep.blockSize = 256;
+  SND_REQUIRE(g.Send(ll::MessageType::HelloReply, &rep, sizeof(rep)));
+  auto rowOf = [&](const char* part) -> std::optional<LiveFeature> {
+    for (const LiveFeature& f : sync.features()) {
+      if (std::string(f.name).find(part) != std::string::npos) return f;
+    }
+    return std::nullopt;
+  };
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (std::chrono::steady_clock::now() < end) {
+    const ConnectionEvents ev = conn.Poll();
+    sync.Tick(conn, ev, livetest::Now());
+    const std::optional<LiveFeature> banks = rowOf("QueryBanks");
+    if (conn.state() == LinkState::Online && banks && banks->available) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  SND_REQUIRE_EQ(conn.peerMinor(), 1u);
+  const std::optional<LiveFeature> banks = rowOf("QueryBanks");
+  SND_REQUIRE(banks.has_value());
+  SND_REQUIRE(banks->available);  // the minor-1 peer is known to LiveSync
+  const std::optional<LiveFeature> row = rowOf("device preview");
+  SND_REQUIRE(row.has_value());
+  SND_CHECK(!row->available);
+  SND_CHECK_EQ(row->reason, std::string("device preview needs a live link 1.2 game"));
+  conn.Close();
+}
+
+// live-6 (d): the refresh after a set does not end while the game's state is still TRANSITIONING (a 1000 ms
+// transition: many blocks of the rig).
+SND_TEST(OutputProfileEditor, TheRefreshDoesNotEndWhileTheGameIsTransitioning) {
+  std::map<std::string, std::string> files = ProfileFiles();
+  files["outputProfiles/Slow.json"] = File("Slow", G(61), "\"deviceKinds\": [\"virtual\"], \"transitionMs\": 1000");
+  ProfileRig rig(files);
+  SND_REQUIRE(rig.ok);
+  SND_REQUIRE(rig.Connect());
+  SND_REQUIRE(rig.Live());
+  SND_REQUIRE(rig.Settle());
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_VIRTUAL, 0, kStereo, 2}, 0).ok);
+  bool sawTransition = false;
+  SND_REQUIRE(rig.Run([&] {
+    router.Tick();
+    sawTransition = sawTransition || (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u;
+    return !router.refreshing();
+  }));
+  SND_CHECK(sawTransition);  // the switch did transition in the game
+  snd_output_profile_state s{};
+  SND_REQUIRE(router.OutputState(&s));
+  SND_CHECK_EQ(s.profile, snd::HashId("Slow"));
+  SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+}
+
+// live-6 (e): a target switch with no game: the preview on the preview engine is released there, and the router
+// is no longer active.
+SND_TEST(OutputProfileEditor, ATargetSwitchWithNoGameReleasesOnThePreviewEngine) {
+  ProfileRig rig;
+  SND_REQUIRE(rig.ok);
+  AuditionRouter router;
+  router.Bind(&rig.conn, rig.engine.get());  // the connection is never opened
+  router.SetTarget(AuditionTarget::Preview);
+  SND_REQUIRE(router.SetOutputDevice(prof::DeviceInput{SND_DEVICE_KIND_HDMI, 0, kStereo, 2}, 0).ok);
+  SND_REQUIRE(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u; }));
+  router.SetTarget(AuditionTarget::Game);
+  SND_CHECK(!router.devicePreviewActive());
+  SND_CHECK(rig.Run([&] { return (rig.State().flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u; }));
+  std::string why;
+  SND_CHECK(!router.DevicePreviewAvailable(&why));
+  SND_CHECK(!router.ReleaseAvailable());
+}
+
+// live-4: a long line is not cut (every flag set, the longest names): the whole text is there.
+SND_TEST(OutputProfileEditor, TheEventLogLineIsNotCut) {
+  ll::LogEntry e{};
+  e.kind = static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile);
+  e.id = SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE | SND_OUTPUT_PROFILE_FLAG_TRANSITIONING |
+         SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING | SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE |
+         SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK | SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK |
+         SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND | 0x80000000u;
+  e.handleSlot = 0x0a1b2c3du;
+  e.detail = snd::cmd::PackOutputDevice(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, SND_DEVICE_TRANSPORT_BLUETOOTH,
+                                        SND_SPEAKER_LAYOUT_SURROUND_7, 8);
+  // Names from the build tool's tables (DeviceKindName etc.); flags in the order LogEntryText lists them.
+  const std::string want = "output profile  profile 0a1b2c3d  device " + DeviceKindName(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES) +
+                           "/" + TransportName(SND_DEVICE_TRANSPORT_BLUETOOTH) + "/" +
+                           SpeakerLayoutName(SND_SPEAKER_LAYOUT_SURROUND_7) +
+                           "/8ch  flags device preview, transitioning, snapshot missing, surround, surround fallback, "
+                           "binaural fallback, manual profile not found, 0x80000000";
+  SND_CHECK(want.size() > 160u);
+  SND_CHECK_EQ(LogEntryText(e), want);
+}

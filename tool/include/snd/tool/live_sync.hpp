@@ -291,6 +291,11 @@ class LiveSync {
   ReserveUsage reserve() const;
   bool UndoStructEdit(std::size_t index);
   std::vector<LiveFeature> features() const;
+  // The game's bank registration order as far as the tool knows it (bank ids, first registered first): the
+  // baseline's build order, then every bank this LiveSync hot reloaded successfully moves to the end (a reload
+  // registers the bank again). OutputProfileEditor takes it to resolve as the game does (ties across banks are
+  // decided by the later registered bank). Loads the tool did not make (the game's own) are not seen.
+  const std::vector<Id>& registrationOrder() const { return order_; }
   // D-184: banks whose last hot reload failed (file -> reason); not empty: phase Failed.
   const std::map<std::string, std::string>& failedBanks() const { return failedBanks_; }
   std::uint32_t queued() const { return static_cast<std::uint32_t>(queue_.size()); }
@@ -361,6 +366,7 @@ class LiveSync {
   bool flush_ = false, resync_ = false;
   bool haveBaseline_ = false;
   std::vector<BankImage> baseline_;
+  std::vector<Id> order_;  // registrationOrder()
   std::uint64_t baselineHash_ = 0;
   std::map<std::uint64_t, BankImage> known_;   // content hash -> image (builds the game may hold)
   std::vector<BankImage> sent_;                // what the game holds once the queued requests are applied

@@ -46,7 +46,6 @@ std::string LogEntryKindName(std::uint32_t kind) {
 }
 
 std::string LogEntryText(const ll::LogEntry& e) {
-  char b[160];
   if (e.kind == static_cast<std::uint32_t>(notify::EventType::OutputProfile)) {
     // cmd::PackOutputDevice: kind | transport << 8 | layout << 16 | channels << 24.
     const std::uint32_t kind = e.detail & 0xFFu, transport = (e.detail >> 8) & 0xFFu, layout = (e.detail >> 16) & 0xFFu,
@@ -70,15 +69,15 @@ std::string LogEntryText(const ll::LogEntry& e) {
       rest &= ~f.bit;
     }
     if (rest != 0u) flags += (flags.empty() ? "" : ", ") + ("0x" + Hex32(rest));
-    std::snprintf(b, sizeof b, "%s  profile %s  device %s/%s/%s/%uch  flags %s", LogEntryKindName(e.kind).c_str(),
-                  e.handleSlot == 0u ? "built-in" : Hex32(e.handleSlot).c_str(), named(DeviceKindName(kind), kind).c_str(),
-                  named(TransportName(transport), transport).c_str(), named(SpeakerLayoutName(layout), layout).c_str(),
-                  channels, flags.empty() ? "-" : flags.c_str());
-    return b;
+    // The profile id is the OPRF id when the source is a bank, else 0 (types.h: mode off and the built-in
+    // profile both give 0; the event does not carry the source).
+    return LogEntryKindName(e.kind) + "  profile " + (e.handleSlot == 0u ? std::string("0 (no bank profile)") : Hex32(e.handleSlot)) +
+           "  device " + named(DeviceKindName(kind), kind) + "/" + named(TransportName(transport), transport) + "/" +
+           named(SpeakerLayoutName(layout), layout) + "/" + std::to_string(channels) + "ch  flags " +
+           (flags.empty() ? std::string("-") : flags);
   }
-  std::snprintf(b, sizeof b, "%s  id %s  slot %u  detail %u", LogEntryKindName(e.kind).c_str(), Hex32(e.id).c_str(),
-                e.handleSlot, e.detail);
-  return b;
+  return LogEntryKindName(e.kind) + "  id " + Hex32(e.id) + "  slot " + std::to_string(e.handleSlot) + "  detail " +
+         std::to_string(e.detail);
 }
 
 bool ProfilerStreams::Available(std::uint32_t view, std::string* why) const {

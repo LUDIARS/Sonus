@@ -16,8 +16,10 @@
 //
 // Resolve: what the runtime would choose for a device in mode AUTO, from the document's current build:
 // the candidates are the build's OPRF rows (banks in build order = registration order, rows in bank order)
-// read the way core reads them (core/src/output_profile_bank.cpp), and snd::core::profile::Resolve picks
-// (the runtime's own selection code; no re-implementation of the rule).
+// read the way core reads them (core/src/output_profile_bank.cpp: milliseconds to seconds, transitionMs below 0
+// = not authored, decided on the bits) in core's floating-point mode (FTZ / DAZ on while the rows are read, as
+// in RenderBlock: a subnormal quotient is 0), and snd::core::profile::Resolve picks (the runtime's own selection
+// code; no re-implementation of the rule).
 //
 // Not thread-safe; the UI thread owns it (like the document).
 #ifndef SND_TOOL_OUTPUT_PROFILE_EDITOR_HPP
@@ -79,7 +81,9 @@ class OutputProfileEditor {
   bool SetDeviceKinds(const std::string& profile, const std::vector<std::uint32_t>& kinds);  // not empty, each < 18
   bool SetTransports(const std::string& profile, const std::vector<std::uint32_t>& transports);  // each < 14; [] = any
   bool SetSpeakerLayouts(const std::string& profile, const std::vector<std::uint32_t>& layouts);  // each <= 6
-  // "" removes the snapshot; else a snapshot object that is in a bank.
+  // "" removes the snapshot; else a snapshot object that is in a bank. Whether the profile's bank reaches the
+  // snapshot's bank (depends on it, directly or not) is not checked here: the build refuses an unreachable one
+  // ("snapshot 'Y' belongs to bank 'Z' but bank 'B' does not depend on it") and the problems list shows it.
   bool SetSnapshot(const std::string& profile, const std::string& snapshotGuid);
   bool SetSpatial(const std::string& profile, std::uint32_t mode);                 // SND_SPATIAL_MODE_*
   bool SetLatency(const std::string& profile, std::uint32_t policy, float offsetMs);  // offset [-1000, 1000]
@@ -91,21 +95,29 @@ class OutputProfileEditor {
   bool Get(const std::string& profile, OutputProfileValues* out) const;
 
   // --- what the runtime would do ------------------------------------------------------------
-  // The candidates of `build` as core offers them (bankSerial = the bank's position in build order + 1,
-  // row = the OPRF row).
-  static std::vector<core::profile::Candidate> Candidates(const DocBuild& build);
-  // What AUTO picks for `device` (render channels and binaural path: the caps of the system that renders).
+  // The candidates of `build` as core offers them: one image per bank (a language bank's variants share its
+  // id and carry the same rows; the runtime registers one), row = the OPRF row. `order` (bank ids, first
+  // registered first) is the runtime's registration order: bankSerial = position + 1, and a bank not in it is
+  // not registered there (no candidates). Empty `order`: the build order is assumed. Ties of equally specific
+  // rows with the same priority in different banks are decided by that order (the later registered bank wins),
+  // so a hot reload or the game's own load order can change the winner: pass the order the game has when
+  // connected (LiveSync::registrationOrder, IPreviewEngine::BankOrder).
+  static std::vector<core::profile::Candidate> Candidates(const DocBuild& build, const std::vector<Id>& order = {});
+  // What AUTO picks for `device`. renderChannels and binauralPath are the caps of the system that renders (the
+  // game's or the preview engine's render layout and snd_binaural_info.path: the UI lets the author pick them).
   core::profile::Resolved Resolve(const DocBuild& build, const core::profile::DeviceInput& device,
-                                  std::uint32_t renderChannels, std::uint32_t binauralPath) const;
+                                  std::uint32_t renderChannels, std::uint32_t binauralPath,
+                                  const std::vector<Id>& order = {}) const;
   // The document profile of a runtime id ("" if none).
   std::string ProfileOfId(Id runtimeId) const;
   // Every device kind (0..17) with this transport / layout / channels: the matrix of the UI.
   std::vector<OutputProfileChoice> Matrix(const DocBuild& build, std::uint32_t transport, std::uint32_t layout,
                                           std::uint32_t channels, std::uint32_t renderChannels,
-                                          std::uint32_t binauralPath) const;
-  // Rows that can never win, and ties decided by the row order ("'A' wins over 'B' by name order"), for
-  // the UI's warning list. One line per finding, in a stable order.
-  std::vector<std::string> Diagnostics(const DocBuild& build) const;
+                                          std::uint32_t binauralPath, const std::vector<Id>& order = {}) const;
+  // Rows that can never win, ties decided by the row order in a bank ("'A' wins over 'B' by name order") and
+  // ties across banks decided by the registration order ("'A' wins over 'B' by bank registration order";
+  // the loser is not called "never wins" for those), for the UI's warning list. One line per finding, stable.
+  std::vector<std::string> Diagnostics(const DocBuild& build, const std::vector<Id>& order = {}) const;
 
  private:
   const DocObject* Profile(const std::string& guid) const;

@@ -9,8 +9,10 @@
 #include <cstdlib>
 #include <set>
 
+#include "snd/buildtool/float_conversion.hpp"
 #include "snd/buildtool/output_profile_names.hpp"
 #include "snd/format/bank_check.hpp"
+#include "snd/platform/cpu.hpp"
 #include "snd/format/bank_format.hpp"
 #include "snd/tool/doc_build.hpp"
 
@@ -72,11 +74,18 @@ std::uint32_t EnumOf(const Value& o, const char* key, const names::NameValue (&t
   return def;
 }
 
-// The float the build writes for a JSON number (document.hpp NumberToFloat: the build tool's rounding,
-// independent of FTZ / DAZ).
-float AsFloat(double d) { return NumberToFloat(d); }
+// The float the build writes for a JSON number: the build tool's own ToFloat (independent of FTZ / DAZ).
+float AsFloat(double d) { return ::snd::buildtool::ToFloat(d); }
 
 bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
+
+// A float member as the build reads it (ReadNumber: AsDouble, finite, then ToFloat); NaN when the build refuses
+// it (not a number, not finite), so that it never counts as the same value and a setter rewrites it (editor-6).
+float BuildFloat(const Value& v) {
+  double d = 0.0;
+  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d)) return std::nanf("");
+  return AsFloat(d);
+}
 
 // The JSON number to write for `f`: the shortest decimal whose build conversion gives f back (so the file
 // says "0.1", not "0.10000000149011612"); a subnormal is written as its exact value.
@@ -247,7 +256,7 @@ namespace {
 // read is the same bits.
 bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def) {
   const Value* v = Present(p.doc, member);
-  const float cur = v == nullptr ? def : v->IsNumber() ? AsFloat(NumberAt(p.doc, member, 0.0)) : std::nanf("");
+  const float cur = v == nullptr ? def : BuildFloat(*v);
   if (SameFloat(cur, value)) return true;  // also a null member when value is the default
   return doc.SetDefaulted(p.guid, member, Number(NumberFor(value)), Number(NumberFor(def)));
 }
@@ -292,7 +301,7 @@ bool OutputProfileEditor::SetTransitionMs(const std::string& profile, std::optio
   if (!ms.has_value()) return Present(p->doc, "transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
   if (!TransitionOk(*ms)) return false;
   const Value* v = Present(p->doc, "transitionMs");
-  if (v != nullptr && v->IsNumber() && SameFloat(AsFloat(NumberAt(p->doc, "transitionMs", 0.0)), *ms)) return true;
+  if (v != nullptr && SameFloat(BuildFloat(*v), *ms)) return true;
   return doc_.Set(p->guid, "transitionMs", Number(NumberFor(*ms)));
 }
 
@@ -300,8 +309,22 @@ bool OutputProfileEditor::SetPriority(const std::string& profile, std::uint32_t 
   const DocObject* p = Profile(profile);
   if (p == nullptr) return false;
   const Value* v = Present(p->doc, "priority");
-  const double cur = v == nullptr ? 0.0 : v->IsNumber() ? NumberAt(p->doc, "priority", 0.0) : -1.0;
-  if (cur == static_cast<double>(priority)) return true;
+  // The value is known only when the build takes it (a non-negative integer literal <= 0xFFFFFFFF): "-0", "1e3",
+  // "5.0" or "1e400" are refused by the build however close their value is (editor-6).
+  std::uint64_t u = 0;
+  const bool known = v == nullptr || (v->AsU64(&u) && u <= 0xFFFFFFFFull);
+  if (known && (v == nullptr ? 0u : u) == priority) return true;
+  if (!known) {
+    // The document keeps a literal of the same value as written (D-177b): replace it in one step.
+    doc_.BeginGroup();
+    const bool ok = doc_.Erase(p->guid, "priority") && doc_.Set(p->guid, "priority", Number(priority));
+    if (ok) {
+      doc_.EndGroup();
+    } else {
+      doc_.AbortGroup();
+    }
+    return ok;
+  }
   return doc_.SetDefaulted(p->guid, "priority", Number(priority), Number(0));
 }
 
@@ -340,10 +363,10 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
   v.spatial = EnumOf(p->doc, "spatial", names::kSpatialModes, SND_SPATIAL_MODE_INHERIT);
   v.latency = EnumOf(p->doc, "latency", names::kLatencyPolicies, SND_LATENCY_POLICY_INHERIT);
   v.stage = EnumOf(p->doc, "stage", names::kOutputStages, SND_OUTPUT_STAGE_INHERIT);
-  if (Present(p->doc, "latencyOffsetMs") != nullptr) v.latencyOffsetMs = AsFloat(NumberAt(p->doc, "latencyOffsetMs", 0.0));
-  if (Present(p->doc, "stageAmount") != nullptr) v.stageAmount = AsFloat(NumberAt(p->doc, "stageAmount", 1.0));
+  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o);
+  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a);
   if (const Value* t = Present(p->doc, "transitionMs"); t != nullptr && t->IsNumber()) {
-    v.transitionMs = AsFloat(NumberAt(p->doc, "transitionMs", 0.0));
+    v.transitionMs = BuildFloat(*t);
   }
   v.priority = U32At(p->doc, "priority", 0);
   *out = std::move(v);
@@ -351,10 +374,28 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
 }
 
 // --- what the runtime would do ---------------------------------------------------------------
-std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& build) {
+std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& build, const std::vector<Id>& order) {
+  // Core reads the rows inside RenderBlock with FTZ / DAZ on (core/src/frame.cpp): the same mode here, so that the
+  // millisecond divisions give core's values (a subnormal quotient is 0 there; editor-2).
+  const platform::ScopedFlushDenormals ftz;
+  // One image per bank id, first image (editor-5), in registration order (editor-1).
+  std::vector<const BankImage*> banks;
+  auto imageOf = [&](Id id) -> const BankImage* {
+    for (const BankImage& b : build.banks) {
+      if (b.bankId == id) return &b;
+    }
+    return nullptr;
+  };
+  if (order.empty()) {
+    for (const BankImage& b : build.banks) {
+      if (imageOf(b.bankId) == &b) banks.push_back(&b);
+    }
+  } else {
+    for (Id id : order) banks.push_back(imageOf(id));  // null: registered but not in this build (offers nothing)
+  }
   std::vector<prof::Candidate> out;
-  for (std::size_t b = 0; b < build.banks.size(); ++b) {
-    const ParsedBank* v = build.banks[b].view();
+  for (std::size_t b = 0; b < banks.size(); ++b) {
+    const ParsedBank* v = banks[b] != nullptr ? banks[b]->view() : nullptr;
     if (v == nullptr || !v->ok()) continue;
     std::uint32_t rows = v->Rows(ch::OPRF);
     if (rows > prof::kMaxRowsPerBank) rows = prof::kMaxRowsPerBank;  // core's reader clamp
@@ -381,8 +422,10 @@ std::vector<prof::Candidate> OutputProfileEditor::Candidates(const DocBuild& bui
 }
 
 prof::Resolved OutputProfileEditor::Resolve(const DocBuild& build, const prof::DeviceInput& device,
-                                            std::uint32_t renderChannels, std::uint32_t binauralPath) const {
-  const std::vector<prof::Candidate> c = Candidates(build);
+                                            std::uint32_t renderChannels, std::uint32_t binauralPath,
+                                            const std::vector<Id>& order) const {
+  const std::vector<prof::Candidate> c = Candidates(build, order);
+  const platform::ScopedFlushDenormals ftz;  // the selection's arithmetic in core's mode too
   prof::Request rq;
   rq.mode = SND_OUTPUT_PROFILE_AUTO;
   prof::Caps caps;
@@ -402,20 +445,21 @@ std::string OutputProfileEditor::ProfileOfId(Id runtimeId) const {
 std::vector<OutputProfileChoice> OutputProfileEditor::Matrix(const DocBuild& build, std::uint32_t transport,
                                                              std::uint32_t layout, std::uint32_t channels,
                                                              std::uint32_t renderChannels,
-                                                             std::uint32_t binauralPath) const {
+                                                             std::uint32_t binauralPath,
+                                                             const std::vector<Id>& order) const {
   std::vector<OutputProfileChoice> out;
   for (std::uint32_t k = 0; k < Count(names::kDeviceKinds); ++k) {
     OutputProfileChoice c;
     c.kind = k;
-    c.resolved = Resolve(build, prof::DeviceInput{k, transport, layout, channels}, renderChannels, binauralPath);
+    c.resolved = Resolve(build, prof::DeviceInput{k, transport, layout, channels}, renderChannels, binauralPath, order);
     if (c.resolved.source == SND_OUTPUT_PROFILE_SOURCE_BANK) c.guid = ProfileOfId(c.resolved.profile);
     out.push_back(std::move(c));
   }
   return out;
 }
 
-std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build) const {
-  const std::vector<prof::Candidate> c = Candidates(build);
+std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build, const std::vector<Id>& order) const {
+  const std::vector<prof::Candidate> c = Candidates(build, order);
   auto nameOf = [&](const prof::Candidate& x) {
     const std::string g = ProfileOfId(x.id);
     const DocObject* o = g.empty() ? nullptr : doc_.Find(g);
@@ -424,7 +468,11 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
     std::snprintf(b, sizeof b, "%08x", static_cast<unsigned>(x.id));
     return Quote(b);
   };
-  std::vector<bool> matches(c.size(), false), wins(c.size(), false);
+  // lostOtherwise: beaten somewhere for a reason other than the bank registration order (editor-1: a row that
+  // loses only to a later registered bank's equal row is not "never wins": another load order can change it).
+  std::vector<bool> matches(c.size(), false), wins(c.size(), false), lostOtherwise(c.size(), false);
+  std::set<std::pair<std::size_t, std::size_t>> bankTies;
+  std::vector<std::pair<std::pair<std::size_t, std::size_t>, prof::DeviceInput>> bankTieAt;
   std::vector<std::set<std::size_t>> beatenBy(c.size());
   std::set<std::pair<std::size_t, std::size_t>> ties;
   std::vector<std::pair<std::pair<std::size_t, std::size_t>, prof::DeviceInput>> tieAt;
@@ -448,6 +496,12 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
           prof::Candidate a = c[best], b = c[i];
           std::swap(a.row, b.row);
           if (prof::Precedes(b, a) && ties.insert({best, i}).second) tieAt.push_back({{best, i}, d});
+          // A tie decided by the bank order (equal rows in two banks): swapping the banks swaps the winner.
+          prof::Candidate x = c[best], y = c[i];
+          std::swap(x.bankSerial, y.bankSerial);
+          const bool byBank = c[best].bankSerial != c[i].bankSerial && prof::Precedes(y, x);
+          if (byBank && bankTies.insert({best, i}).second) bankTieAt.push_back({{best, i}, d});
+          if (!byBank) lostOtherwise[i] = true;
         }
       }
     }
@@ -456,7 +510,7 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
   for (std::size_t i = 0; i < c.size(); ++i) {
     if (!matches[i]) {
       out.push_back(nameOf(c[i]) + " matches no device");
-    } else if (!wins[i]) {
+    } else if (!wins[i] && lostOtherwise[i]) {
       std::string by;
       std::size_t n = 0;
       for (std::size_t w : beatenBy[i]) {
@@ -472,6 +526,12 @@ std::vector<std::string> OutputProfileEditor::Diagnostics(const DocBuild& build)
   for (const auto& [pair, d] : tieAt) {
     out.push_back(nameOf(c[pair.first]) + " wins over " + nameOf(c[pair.second]) +
                   " by name order (same specificity and priority), e.g. for " + DeviceText(d));
+  }
+  for (const auto& [pair, d] : bankTieAt) {
+    out.push_back(nameOf(c[pair.first]) + " wins over " + nameOf(c[pair.second]) +
+                  " by bank registration order (same specificity and priority in two banks; the later registered "
+                  "bank wins: " + (order.empty() ? "the build order is assumed" : "the given order") +
+                  "; a hot reload or the game's load order can change it), e.g. for " + DeviceText(d));
   }
   return out;
 }

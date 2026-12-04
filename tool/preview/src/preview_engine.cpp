@@ -97,6 +97,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
   // The previous banks go first (their playbacks stop with a short fade).
   StopAll();
   for (auto it = banks_.rbegin(); it != banks_.rend(); ++it) host_->UnloadBank(snd_bank_handle{*it}, desc_.bankTimeoutMs);
+  loadOrder_.clear();
   banks_.clear();
   // Banks a hot reload loaded (the live link's ReloadBank from the files PutRebuiltBank wrote): the
   // engine holds no handle of them. LoadBankAsync of a loaded path gives its handle (a path that is
@@ -160,6 +161,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
     const snd_bank_handle h = host_->LoadBank(path, desc_.bankTimeoutMs, &err);
     if (h.value == 0u) return fail(err);
     banks_.push_back(h.value);
+    loadOrder_.push_back(b->bankId);
   }
   buildHash_ = build.buildHash;
   error_.clear();

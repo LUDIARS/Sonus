@@ -2,6 +2,8 @@
 #include "snd/tool/preview.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 
 #include "snd/livelink/client.hpp"
@@ -211,15 +213,41 @@ constexpr const char* kNeeds12 = "device preview needs a live link 1.2 game";
 
 void AuditionRouter::SetTarget(AuditionTarget t) {
   if (t != target_ && outputActive_) {
-    // The preview leaves the old destination: release it there (a game that went away keeps nothing to
-    // release on this side; the protocol's own rules apply to it).
+    // The preview leaves the old destination: release it there. A release that could not be sent (no game, an
+    // engine that refuses) keeps the preview marked active, so it can be released later (live-2).
     const AuditionTarget now = target_;
     target_ = outputTarget_;
-    ReleaseOutputDevice();
+    const AuditionResult r = ReleaseOutputDevice();
+    if (r.ok && outputTarget_ == AuditionTarget::Game) {
+      // live-5: the game applies the release at its next block, after the Ack. Wait (bounded) until it answers
+      // with the override gone, so that a preview set right after the switch is not cancelled by it (with the
+      // in-process game the preview engine is the same core).
+      ll::Client* c = game_->client();
+      const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kReleaseWaitMs);
+      while (std::chrono::steady_clock::now() < end) {
+        const std::uint32_t seq = c->QueryOutput(false);
+        if (seq == 0u) break;
+        lastQuery_ = seq;
+        snd_output_profile_state s{};
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now());
+        if (!c->WaitOutputState(seq, static_cast<std::uint32_t>(std::max<std::int64_t>(1, left.count())), &s)) break;
+        if ((s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) == 0u) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }
     target_ = now;
-    outputActive_ = false;
+    if (r.ok) outputActive_ = false;
   }
   target_ = t;
+}
+
+bool AuditionRouter::ReleaseAvailable() const {
+  if (!DevicePreviewAvailable()) return false;
+  if (outputActive_ && outputTarget_ == target_) return true;
+  // A preview this router did not set (another tool's connection, a restart, a switch while disconnected): the
+  // destination's own state says whether there is one to release (live-2).
+  snd_output_profile_state s{};
+  return OutputState(&s) && (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u;
 }
 
 bool AuditionRouter::DevicePreviewAvailable(std::string* why) const {
@@ -354,15 +382,31 @@ void AuditionRouter::Tick() {
     if (seq != 0u) lastQuery_ = seq;
     return;
   }
-  if (refreshLeft_ == 0u) return;
   snd_output_profile_state s{};
-  if (lastQuery_ != 0u && !c->WaitOutputState(lastQuery_, 0, &s)) return;  // the last query is not answered yet
+  const bool answered = lastQuery_ == 0u || c->WaitOutputState(lastQuery_, 0, &s);
+  if (refreshLeft_ == 0u) {
+    // live-3: keep the copy fresh while bound to an online 1.2 game (live edits, hot reloads and the game's own
+    // changes switch profiles too): one query every kPeriodMs, one in flight.
+    const auto now = std::chrono::steady_clock::now();
+    if (answered && now - lastPeriodic_ >= std::chrono::milliseconds(kPeriodMs)) {
+      const std::uint32_t seq = c->QueryOutput(false);
+      if (seq != 0u) lastQuery_ = seq;
+      lastPeriodic_ = now;
+    }
+    return;
+  }
+  if (!answered) return;  // the last query is not answered yet
   const bool active = (s.flags & SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE) != 0u;
   const bool shown = lastQuery_ != 0u && active == expectActive_ &&
                      (!expectActive_ || (s.device_kind == expectKind_ && (expectProfile_ == 0u || s.profile == expectProfile_))) &&
                      (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
-  if (shown) {
+  // A forced profile the game does not have (MANUAL_NOT_FOUND) is answered as such: the command is applied.
+  const bool notFound = expectActive_ && expectProfile_ != 0u && active &&
+                        (s.flags & SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND) != 0u &&
+                        (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  if (shown || notFound) {
     refreshLeft_ = 0;
+    lastPeriodic_ = std::chrono::steady_clock::now();
     return;
   }
   --refreshLeft_;

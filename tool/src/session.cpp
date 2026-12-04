@@ -40,7 +40,10 @@ int Session::Connect(ConnectionDesc desc) {
   return r;
 }
 
-void Session::Disconnect() { connection_.Close(); }
+void Session::Disconnect() {
+  if (beforeDisconnect_ && connection_.IsOpen()) beforeDisconnect_();
+  connection_.Close();
+}
 
 void Session::Tick(std::uint64_t nowNs) {
   ++ticks_;

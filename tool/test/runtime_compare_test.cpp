@@ -291,15 +291,17 @@ SND_TEST(RuntimeCompare, OutputProfileResolveMatchesTheCoreSelection) {
   };
   profile("Phones", 81, "Main",
           "\"deviceKinds\": [\"headphones\", \"bluetoothHeadphones\"], \"snapshot\": \"Quiet\", \"spatial\": \"binaural\", "
-          "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 12.5, \"stage\": \"off\", \"transitionMs\": 5");
+          "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 12.5, \"stage\": \"off\", \"transitionMs\": 20");
   profile("Speakers5", 82, "Main",
           "\"deviceKinds\": [\"speakers\", \"builtinSpeaker\"], \"speakerLayouts\": [\"surround5\"], \"stage\": \"television\", "
-          "\"stageAmount\": 0.5, \"transitionMs\": 5");
-  profile("TieA", 83, "Main", "\"deviceKinds\": [\"lineOut\", \"spdif\"], \"spatial\": \"pan\", \"transitionMs\": 5");
-  profile("TieB", 84, "Main", "\"deviceKinds\": [\"lineOut\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 5");
-  profile("HdmiHigh", 85, "Main", "\"deviceKinds\": [\"hdmi\"], \"priority\": 5, \"transitionMs\": 5");
-  profile("PhonesExtra", 86, "Extra", "\"deviceKinds\": [\"headphones\", \"headset\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 5");
-  profile("SpdifExtra", 87, "Extra", "\"deviceKinds\": [\"spdif\"], \"priority\": 1, \"transitionMs\": 5");
+          "\"stageAmount\": 0.5, \"transitionMs\": 20, \"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 1e-36");
+  profile("TieA", 83, "Main",
+          "\"deviceKinds\": [\"lineOut\", \"spdif\"], \"spatial\": \"pan\", \"transitionMs\": 20, \"latency\": \"offsetOnly\", "
+          "\"latencyOffsetMs\": -1e-40");
+  profile("TieB", 84, "Main", "\"deviceKinds\": [\"lineOut\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 20");
+  profile("HdmiHigh", 85, "Main", "\"deviceKinds\": [\"hdmi\"], \"priority\": 5, \"transitionMs\": 20");
+  profile("PhonesExtra", 86, "Extra", "\"deviceKinds\": [\"headphones\", \"headset\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 20");
+  profile("SpdifExtra", 87, "Extra", "\"deviceKinds\": [\"spdif\"], \"priority\": 1, \"transitionMs\": 20");
   ProjectDocument doc;
   LoadBase(doc, f);
   const DocBuild b = BuildDocument(doc);
@@ -310,7 +312,12 @@ SND_TEST(RuntimeCompare, OutputProfileResolveMatchesTheCoreSelection) {
   // The banks in build order (the editor's bank serials follow it).
   for (const BankImage& bank : b.banks) h.Load(bank.file, bank.bytes);
   const snd::core::System::BinauralInfo bi = h.sys->GetBinauralInfo();
-  std::uint32_t bankWins = 0, compared = 0;
+  std::uint32_t bankWins = 0, compared = 0, transitions = 0, changes = 0;
+  {
+    snd_output_profile_state st0{};
+    SND_REQUIRE(h.sys->GetOutputProfileState(&st0) == SND_OK);
+    changes = st0.change_count;
+  }
   for (std::uint32_t layout : {static_cast<std::uint32_t>(SND_SPEAKER_LAYOUT_STEREO), static_cast<std::uint32_t>(SND_SPEAKER_LAYOUT_SURROUND_5)}) {
     for (std::uint32_t k = 0; k < 18u; ++k) {
       const snd::core::profile::DeviceInput d{k, SND_DEVICE_TRANSPORT_UNKNOWN, layout, layout == SND_SPEAKER_LAYOUT_STEREO ? 2u : 6u};
@@ -332,11 +339,29 @@ SND_TEST(RuntimeCompare, OutputProfileResolveMatchesTheCoreSelection) {
       SND_CHECK_EQ(st.stage, r.fields.stage);
       SND_CHECK_EQ(st.latency_policy, r.fields.latency);
       SND_CHECK_EQ(std::bit_cast<std::uint32_t>(st.stage_amount), std::bit_cast<std::uint32_t>(r.fields.stageAmount));
+      // The offset core publishes (output_profile.cpp EffectiveOffset, no player offset): 0 for policy DEVICE, else
+      // the profile's; a subnormal quotient (1e-36 ms, -1e-40 ms) is 0 in core's mode, and the editor's too.
+      const double player = 0.0;
+      const double offset =
+          r.fields.latency == SND_LATENCY_POLICY_DEVICE ? player : static_cast<double>(r.fields.latencyOffsetSeconds) + player;
+      SND_CHECK_MSG(std::bit_cast<std::uint64_t>(st.latency_offset_seconds) == std::bit_cast<std::uint64_t>(offset),
+                    "kind %u layout %u: core offset %.17g, editor %.17g", k, layout, st.latency_offset_seconds, offset);
+      // Flags decided by the selection (TRANSITIONING and SNAPSHOT_MISSING come from the switch and the banks).
+      const std::uint32_t mask = ~(SND_OUTPUT_PROFILE_FLAG_TRANSITIONING | SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+      SND_CHECK_MSG((st.flags & mask) == (r.flags & mask), "kind %u layout %u: core flags %x, editor %x", k, layout, st.flags,
+                    r.flags);
+      // After a switch to a bank row, the transition is the row's authored 20 ms (inside core's clamp).
+      if (st.change_count != changes && r.source == SND_OUTPUT_PROFILE_SOURCE_BANK) {
+        SND_CHECK_EQ(std::bit_cast<std::uint32_t>(st.transition_seconds), std::bit_cast<std::uint32_t>(r.fields.transitionSeconds));
+        ++transitions;
+      }
+      changes = st.change_count;
       bankWins += r.source == SND_OUTPUT_PROFILE_SOURCE_BANK ? 1u : 0u;
       ++compared;
     }
   }
   SND_CHECK_EQ(compared, 36u);
+  SND_CHECK(transitions >= 8u);
   SND_CHECK(bankWins >= 14u);  // the rows above win for most kinds named in them
   // The later registered bank wins among equals: headphones -> PhonesExtra if Extra registered after Main.
   const snd::core::profile::Resolved hp =

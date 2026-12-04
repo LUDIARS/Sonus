@@ -27,6 +27,7 @@
 #ifndef SND_TOOL_PREVIEW_HPP
 #define SND_TOOL_PREVIEW_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -115,6 +116,10 @@ class IPreviewEngine {
   // were connected (selection AUTO for it, state flag LIVE_OVERRIDE), with `profile` forced when not 0
   // (an OPRF id), like a game's OverrideOutput (livelink-protocol.md §9). ReleaseOutputDevice removes it.
   // OutputState: the core's snd_output_profile_state. Not pure: an engine without them says false.
+  // The bank ids the engine registered, first registered first (LoadBuild's order: dependencies first; language
+  // banks are not loaded). Live hot reloads through its live link are tracked by LiveSync::registrationOrder.
+  // Empty: unknown (the build order is assumed).
+  virtual std::vector<Id> BankOrder() const { return {}; }
   // Whether this engine implements the three functions below (AuditionRouter::DevicePreviewAvailable).
   virtual bool SupportsOutputDevice() const { return false; }
   virtual bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
@@ -198,14 +203,24 @@ class AuditionRouter {
   bool DevicePreviewAvailable(std::string* why = nullptr) const;
   // UI thread, once per frame: asks a newly connected 1.2 game for its state (once per session) and, after a
   // device-preview command, keeps asking (one query in flight, at most one per Tick, at most kMaxRefreshes) until
-  // the answer shows the command applied and no transition: the game answers QueryOutput at once on its live
-  // link thread, before the audio thread applied a command sent just before it.
+  // the answer shows the command applied and no transition (or MANUAL_NOT_FOUND for a forced profile the game
+  // does not have): the game answers QueryOutput at once on its live link thread, before the audio thread applied
+  // a command sent just before it. Otherwise it asks every kPeriodMs while bound to an online 1.2 game (one
+  // query in flight), so the state follows live edits, hot reloads and the game's own changes.
   void Tick();
   static constexpr std::uint32_t kMaxRefreshes = 2000;
   // The latest output-profile state of the destination (game: the last OutputState received, false before
   // the first; engine: its core now).
   bool OutputState(snd_output_profile_state* out) const;
   bool devicePreviewActive() const { return outputActive_; }
+  // Whether a Release makes sense now: this router's preview on the current destination, or the destination's
+  // state shows a device override that someone else set (another connection, before a restart). The UI enables
+  // its Release button with it.
+  bool ReleaseAvailable() const;
+  // A device-preview command is not yet shown in the game's answered state (Tick keeps asking).
+  bool refreshing() const { return refreshLeft_ != 0u; }
+  static constexpr std::uint32_t kPeriodMs = 500;      // periodic state query while bound to an online 1.2 game
+  static constexpr std::uint32_t kReleaseWaitMs = 250;  // SetTarget: wait for the game to drop a released override
   // Orderly disconnect: releases the game's device preview and waits up to `waitMs` for its Ack.
   AuditionResult ReleaseForDisconnect(std::uint32_t waitMs = 250);
 
@@ -225,6 +240,7 @@ class AuditionRouter {
   std::uint32_t queriedSessions_ = 0;     // Connection::sessions() / opens() of the last state query
   std::uint32_t queriedOpens_ = 0;
   std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game)
+  std::chrono::steady_clock::time_point lastPeriodic_{};  // the last periodic query
   std::uint32_t refreshLeft_ = 0;         // queries left until the state shows the last device command
   bool expectActive_ = false;             // ... with the override on (and expectKind_) or off
   std::uint32_t expectKind_ = 0;

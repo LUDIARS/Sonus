@@ -191,6 +191,13 @@ SND_TEST(ToolUiBuses, OutputProfilesTab) {
   SND_CHECK(t.Label("op.matrix.4").find(name) != std::string::npos);
   SND_CHECK(t.Label("op.matrix.4").rfind("> ", 0) == 0u);
   SND_CHECK(t.Label("op.matrix.7").find("built-in") != std::string::npos);  // hdmi
+  // The matrix says what it assumes: the caps picked here and, with no game, the build order.
+  SND_CHECK(t.Label("op.caps.note").find("render 2ch, binaural path per voice") != std::string::npos);
+  SND_CHECK(t.Label("op.caps.note").find("build order") != std::string::npos);
+  SND_REQUIRE(t.Pick("op.caps.render", "6ch"));
+  SND_REQUIRE(t.Pick("op.caps.binaural", "virtualiser"));
+  t.Frame();
+  SND_CHECK(t.Label("op.caps.note").find("render 6ch, binaural path virtualiser") != std::string::npos);
   // No audition destination: the device preview says why.
   SND_CHECK(t.Has("op.dp.why"));
   SND_CHECK(t.Label("op.dp.state").find("not known") != std::string::npos);

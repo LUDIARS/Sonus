@@ -68,10 +68,6 @@ bool JsonSameMeaning(const json::Value& a, const json::Value& b);
 // values are written as 0.
 std::string FormatNumber(double v);
 json::Value Number(double v);
-// The float the build writes into a float column for a JSON number (the build tool's ToFloat,
-// buildtool/src/output_profile_emit.cpp, which the tool cannot reach): nearest, ties to even, the same bits
-// whatever the calling thread's FTZ / DAZ (a value in the float subnormal range is rounded on the bits).
-float NumberToFloat(double v);
 // The exact double of a float, decided on its bits (a subnormal float is not flushed when DAZ is on).
 double FloatToNumber(float f);
 json::Value String(std::string s);
