@@ -90,7 +90,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 01 | 契約 1.3、設定の受け取り、仮の関数、提案書、CONTRACTS.md | — | 完了 | アカウント A | 6ff5b76 ff7fa2e 4cca7d5 c509336 153b94f 191e89d 4caa0b2 055106e 7b373cd（独立テスト 6e0149c 11911b9 459c26b） | なし。MSVC / clang-cl と 32 ビットは未確認 |
 | 02 | platform: 種類への対応表、名前の検査、内部の口、ALSA | 01 | 完了 | アカウント A | 68fa0c2 87384c4 069c26d f3f03ea 989009a ef8adf5（独立テスト 9c8f029 94c89cf 5be2597 fd2862c b9f9ddc） | なし。確かめられなかった定数に UNVERIFIED の印がある（HDMI / DisplayPort の GUID、Windows の列挙子の名前、Core Audio と Android の値の一部、ALSA のドライバの PCM id）。実機のサウンドカード、Windows、Apple、Android では未実行 |
-| 03 | platform: WASAPI、macOS、iOS | 02 | 作業中 | アカウント B | ab1a7b1 b6804cb 540e993 | 実装の子セッションを 12-04 00:39 UTC に起動した（7 節）。実装と報告が入った（c64daae、報告 cc4b634。統括が d4056ef と d8035a9 で確かめた結果は 7 節。MinGW のコンパイルは通った。Apple のファイルはこの環境ではコンパイルできない。OS の単位は Praesidium で解析できない）。独立テストは終わった（テスト 0fc656f、報告 47212d4。論理のテスト 23 件、変異 27 件を全部捕まえた。OS のコードの読み合わせの指摘 R-1〜R-6。5 節「03（WASAPI・macOS・iOS）の独立テストで分かったこと」）。統括が e0ab7b8 で確かめた結果は 7 節。R-1 と R-2 の直しは 24418cd（統括が差分を読んだ。3296152 で gcc Debug・ツール込み・Release・Praesidium、12767be で MinGW を統括が確かめた。7 節）。実装の子セッションの直しの報告も入った（a0e9bf3。直しを戻して落ちる行、6 構成と Praesidium と MinGW の結果。7 節）。反証は 12-04 07:46 UTC に始め、08:32 UTC ごろ終わった（b8d8025、3 つの観点とも返り、落ちたものも未確認も無い。指摘 9 件。5 節「03（WASAPI・macOS・iOS）の反証の結果」、原文は `reports/WP-03-refutation.md`）。残り: 指摘の直し（直しの子セッションを 12-04 08:38 UTC に起動した。`prompts/b-fixer-WP-03.md`）、直しのあとの独立テスト側の追加、完了の確認 |
+| 03 | platform: WASAPI、macOS、iOS | 02 | 完了 | アカウント B | ab1a7b1 b6804cb 540e993 c64daae、直し 24418cd ffb5c14 8c26b44（独立テスト 0fc656f、直しのあと afbf513） | 実装の子セッションを 12-04 00:39 UTC に起動した（7 節）。実装と報告が入った（c64daae、報告 cc4b634。統括が d4056ef と d8035a9 で確かめた結果は 7 節。MinGW のコンパイルは通った。Apple のファイルはこの環境ではコンパイルできない。OS の単位は Praesidium で解析できない）。独立テストは終わった（テスト 0fc656f、報告 47212d4。論理のテスト 23 件、変異 27 件を全部捕まえた。OS のコードの読み合わせの指摘 R-1〜R-6。5 節「03（WASAPI・macOS・iOS）の独立テストで分かったこと」）。統括が e0ab7b8 で確かめた結果は 7 節。R-1 と R-2 の直しは 24418cd（統括が差分を読んだ。3296152 で gcc Debug・ツール込み・Release・Praesidium、12767be で MinGW を統括が確かめた。7 節）。実装の子セッションの直しの報告も入った（a0e9bf3。直しを戻して落ちる行、6 構成と Praesidium と MinGW の結果。7 節）。反証は 12-04 07:46 UTC に始め、08:32 UTC ごろ終わった（b8d8025、3 つの観点とも返り、落ちたものも未確認も無い。指摘 9 件。5 節「03（WASAPI・macOS・iOS）の反証の結果」、原文は `reports/WP-03-refutation.md`）。指摘の直しは ffb5c14 と 8c26b44（報告 9495e19・75a7408。直しごとに直しが無いと落ちる行がある。統括が差分を読み、偽の HAL で Apple のソースを動かして確かめた）。直しのあとの独立テストは afbf513（報告 9bd043f・b644e2b。テスト 12 件、変異 30 件のうち文書が決めている 29 件を捕まえた。グルーの読み合わせは問題なし）。**完了**（12-04。統括が 9bd043f（コードは 510f35c と同じ）で gcc Debug・ツール込みの全テスト、Release のビルド、Praesidium を確かめ、新しいテストを CI の条件で 50 回回した。MinGW は統括が ac8b843（03 のコードは同じ）で確かめた。clang・アドレス検査・スレッド検査・Release の全テストは独立テスト側が f2ccc8f で 352 件とも通した。CI 47317896548（19eb76d）は直しのコードで 5 ジョブとも通った。7 節）。Apple のファイルはこの環境ではビルドできず、Windows の実行と実機は未確認（6 節）。直し（Apple の失った状態、R-5、性質だけの読み直し）は最後の差分全体への反証で見る。`UNVERIFIED(` の印 1 つは最後の直しで足す（5 節） |
 | 04 | dsp: バイノーラルの計算 | 01 | 完了 | アカウント A | bbadffc b9b12d1 e13e4ef 397dea5 9dcccd7（独立テスト 71d0d96 f80dd31） | なし。聞こえ方と MSVC は未確認 |
 | 05 | api: 機器の照会、通知、ゲームからの報告、遅延の読み直し | 01, 02 | 完了 | アカウント A | f2d3acb 5437cc7 79d3b31 4d484d6 84c5fd8 25bc3ab 58cbd92（独立テスト 326a5e8 b4fb9d2） | なし。実物の OS のバックエンド（ALSA・WASAPI・Core Audio の実機）、Windows・Apple・Android、MSVC は未確認 |
 | 06 | core: バイノーラルの組み込み、間引き、負荷の測定 | 01, 04 | 完了 | アカウント A | a5a8885 c731ee4 9cc0ed2 dad12df ee7c17f 6c6e7c4 b65771e f931a0b 02e6502 0de3c14 8c94f68（独立テスト 41ad9ea 4adc8f3 abf389e） | なし。聞こえ方、ほかの CPU での負荷、MSVC は未確認 |
@@ -513,6 +513,16 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
   - `platform_indep_audio_driver_test` は既知の一覧に無く、落ちた回の出力が残っていない（`--output-on-failure` なしで回し、ログを残す前に回し直した）。そのあと単独 30 回、CI の条件で 30 回、6 並列 × 25 回は失敗 0。この直しで Linux でコンパイルされる変更は `endpoint_logic.hpp`、`wasapi_endpoint_logic.hpp` のコメント、`os_glue_logic_test.cpp` だけで、このテストはどれも使わない。統括も Release のバイナリで繰り返す（下の「負荷がかかると落ちることがあるテスト」）。
 - 独立テスト側の追い: 03 の独立テストの子セッション（`session_01K4Pd9SNARogkHYtUZfedRZ`）は使わず、新しい子セッションを `prompts/b-tester-WP-03-followup.md` で起動する（logic-3 の項目、判断 1 の新しい関数、グルーの変わった行の読み合わせ、変異 14 通り以上）。
 
+直しのあとの独立テストの結果（12-04 13:12 UTC に報告。テスト afbf513、報告 9bd043f・b644e2b。`reports/WP-03.md` の最後の節）:
+- 新しいテスト `platform/test/indep_os_glue_fix_test.cpp`（12 件）。期待は判断 1〜6、R-1・R-2・R-5、D-63・D-221・D-226、WP-03 の指示書から書いた。iOS の経路の判断（理由 0〜9・100・0xFFFFFFFF × 8 の状態）、失った状態の移り方、判断 1 から作った iOS の模型（乱数の列 2000 本、反証が見つけた「初期化し直しに失敗したあとで成功すると失った状態が終わり、経路がまた公開される」）、`MacEventPlan` の模型（通知の 5 ビット × 既定に従うか × 3 つの開始状態 × 512 の環境 = 98 304 回）、`NextInfoRefreshMaxNs`、遅延の減り、windows-1 を WP-02 の対応表まで通したもの（USB は EXTERNAL_DAC と USB、Bluetooth と Bluetooth LE は BLUETOOTH と接続をそのまま、形の種類にならない）、`ReinitChannels` と `ChannelsDiffer`（512 バイトの上限は固定しない）。統括はテストの全部を読んだ。既存のテストの変更は無い。
+- 項目 5（遅延が減ったときに知らせるか）: 文書は黙っていない。WP-03 の指示書 128 行「`published || latencyChanged` を返す（保存の前と後の遅延を比べる）」。減っても変化に数え、コードもそうしている。
+- 直しの子セッションの選択: 1・2・3・5 は判断 1 と D-63 から支持された。4（`statReopens_` の数え方）と 6（iOS は媒体のサービスを失うたびに LOST を出す）は文書が決めていない。どちらも 979a121 の動きのまま。**統括の判断: 受け入れる**（変える量が一番少ない）。6 は、macOS が 2 度目の死んだ通知で LOST を繰り返さないので、2 つの OS で違う。合成では LOST がもう一度立つだけで害は無い。最後の報告に書く。
+- 項目 8（ffb5c14 が変えたグルーの読み合わせ。Apple はビルドしていない）: 点検した 8 点とも問題なし（行番号つき。その時点の失った状態を渡す、段の順、`ReinitAndAnnounce`、失っている間に公開も CHANGED も無い、読む前に聞き手を登録し失敗の出口で止める、`Open` の失敗中の通知が解放した状態に触れない、`control_` と通知側のロックの順）。細かい点 1 つ: `coreaudio_output_device.cpp:289-292` の apple-2 のコメントは HAL の振る舞い（読んでいる間の変化が `AddPropertyListener` のあとで届くこと）に頼るが、その関数に `UNVERIFIED(` の印が無い（ファイルの頭の印がゆるく覆うだけ）。**統括の判断: 最後の差分全体への反証のあとの直しにまとめて足す**（コメントの印だけで、動きは変わらない）。
+- 979a121 からある動きで、今回の指摘ではないもの（最後の差分全体への反証に入れる）: (a) iOS の理由 7 の LOST は失った状態を立てないので、あとで読み直しの道の CHANGED（理由 1 のほか、理由 8 や形式の変わる 0・3・6 でも）が出ると LOST が消える。どの経路で「合う経路が戻った」とみなすかは文書が決めていない。(b) iOS の割り込みの終わりの枝は、`lost_` が立っていても `StartUnit` を呼び RESUMED を出す（合成では RESUMED は LOST を消さないので、ゲームには LOST のまま見える）。
+- 変異 30 件。文書が決めている 29 件は新しいテストが全部捕まえた（前の独立テストが捕まえるのは M27・M28 だけ）。M23（フレームの遅延の減りを無視）は実装側のテストでは生き残り、新しいテストだけが捕まえる。M26（gone の機器の初期化し直しの失敗が (ii) でなく (i) のまま）はどのテストでも生き残る。判断の関数は gone の間に初期化し直さないので、この組は起きない。**統括の判断: 固定しない**（届かない組で、文書も決めていない。テストを足すと文書の決めていないことを決めてしまう）。
+- 読む順の申告: テストを書く前に `reports/` を `reopenOnLoss` で grep したとき、直しの子セッションの `MacEventPlan` の表の 1 行（作り直しの行）が見えた。期待は判断 1・D-63・指示書から書いたもので、同じ行。**統括の判断: 受け入れる**（その 1 行の期待は文書から一意に決まる）。
+- 構成ごとの結果と繰り返しは 7 節。
+
 ## 6. この環境では確かめられないこと
 
 Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS / iOS のソースのコンパイル、Tela の画面、聞こえ方、Bluetooth の遅延の正しさ、Praesidium の Windows / Apple 向けの単位。12 の報告に「未確認」として書く。
@@ -580,7 +590,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
 | 03 | 反証の指摘の直し | `session_01K4Pd9SCdBf712n2QFzDamL` | 12-04 08:38 | 完了（報告 9495e19。直し ffb5c14、報告の直し 8c26b44）（`prompts/b-fixer-WP-03.md`）。独立テスト側の追いの指摘のために待機 |
-| 03 | 独立テスト（直しのあと） | `session_01K4Pd9QTowwiuMgeyvbFVzn` | 12-04 11:15 | 作業中（`prompts/b-tester-WP-03-followup.md`） |
+| 03 | 独立テスト（直しのあと） | `session_01K4Pd9QTowwiuMgeyvbFVzn` | 12-04 11:15 | 完了（13:12 UTC に報告。テスト afbf513、報告 9bd043f・b644e2b）（`prompts/b-tester-WP-03-followup.md`）。待機 |
 
 統括が自分で回したもの（引き継ぎのあと）:
 
@@ -701,6 +711,12 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a3d8ea9（コード。5553132 の取り込みは buildtool・platform・文書だけ） | clang 18、全テスト | 10 の直し（子セッション） | `100% tests passed, 0 tests failed out of 347` |
 | 最後のコード（a3d8ea9） | Praesidium | 10 の直し（子セッション） | passed。指摘 0、単位 163。解析できなかった単位は OS の 7 本 |
 | a3d8ea9 | 繰り返し | 10 の直し（子セッション） | `livelink_v12_record_test` は単独 200 回・4 並列 × 50 回・CI の条件で 100 回・スレッド検査で 10 回、`livelink_v12_output_test` は単独 50 回・4 並列 × 20 回・CI の条件で 100 回・スレッド検査で 10 回、どれも失敗 0。途中の全体の実行で、5 節の負荷で落ちることがあるテスト（`physics_indep_review`、`physics_indep_recheck`、`livelink_indep_s7_live_test` の `StopAllStopsOnlyAuditions`）が落ちたことがあり、単独で 5〜10 回回して全部通った |
+| afbf513（03 の直しのあとの独立テスト） | gcc Debug、全テスト | 03 の直しのあとの独立テスト（子セッション） | `100% tests passed, 0 tests failed out of 352` |
+| afbf513 | ツール込みの構成、全テスト | 03 の直しのあとの独立テスト（子セッション） | `100% tests passed, 0 tests failed out of 424` |
+| f2ccc8f（afbf513 と文書だけの取り込み） | clang 18・gcc Release・アドレス検査・スレッド検査、全テスト | 03 の直しのあとの独立テスト（子セッション） | どれも `100% tests passed, 0 tests failed out of 352` |
+| afbf513 | Praesidium（基準 979a121） | 03 の直しのあとの独立テスト（子セッション） | passed。指摘 0、単位 169。解析できなかった単位は OS の 7 本 |
+| f2ccc8f | MinGW（`sonus_platform` と `sonus`） | 03 の直しのあとの独立テスト（子セッション） | 通った（164 段）。警告は既知の `-Wnon-virtual-dtor` 2 件だけ |
+| afbf513 | 繰り返し | 03 の直しのあとの独立テスト（子セッション） | `platform_indep_os_glue_fix_test` は単独 100 回・4 並列 × 30 回・CI の条件で 50 回・スレッド検査で 10 回、失敗 0 |
 | 9bd043f（03 の直しのあとの独立テスト afbf513 と報告。コードは 510f35c と同じ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 352` |
 | 9bd043f | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 424` |
 | 9bd043f | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
