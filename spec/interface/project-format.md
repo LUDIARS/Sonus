@@ -133,6 +133,8 @@
 警告:
 
 - `bank` の無いプロファイル（`outputProfile without "bank" is not built into any bank`）。
+- 同じバンクの 2 つが同じ機器に当たりうる（種類が重なり、接続と配置も重なるか書かれていない）うえに特定度と `priority` が同じ
+  （`… wins by name order`。名前順で先のものが勝つ）。
 
 `null` の読み方（出力プロファイルだけの決まり。ほかの種類の `null` の扱いは種類ごとに違い、ここでは決めない）:
 
@@ -143,8 +145,6 @@
 - `aliases: null` はエラー（`"aliases" must be an array of strings`）。配列の要素の `null`（`["hdmi", null]` など）は、知らない名前の
   エラー（`unknown deviceKinds name (non-string)`。`transports` と `speakerLayouts` も同じ）。
 - 同じメンバを 2 回書くのは、値が `null` でもエラー（1 節。`duplicate member`）。
-- 同じバンクの 2 つが同じ機器に当たりうる（種類が重なり、接続と配置も重なるか書かれていない）うえに特定度と `priority` が同じ
-  （`… wins by name order`。名前順で先のものが勝つ）。
 
 ### asset → `ASST`, `WAVE`, `PREL`, `SEEK`, `STRM`, `SPTH`
 
