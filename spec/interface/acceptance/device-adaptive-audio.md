@@ -2,7 +2,7 @@
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
 - 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）、基準 979a121（この作業を始めた時点の main）
-- 報告したコミット: 99e1bf1（コード）（この報告を書いたコミットのコードと同じ。下の「実行したコマンドと結果」の各行にもコミットを書く）
+- 報告したコミット: コードは 2cf6b7c（このあとのコミットは文書と `STATUS.md` だけ）。3 節の各行にもコミットを書く
 - 日付: 2026-12-05
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
   サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
@@ -142,75 +142,85 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 
 ## 3. 実行したコマンドと結果
 
-すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。コードは 99e1bf1（受け入れのテストを足したコミット）。そのあとのコミット（dcb2a08、5b3ee33、f390dde と
-この報告のコミット）は文書と `STATUS.md` だけで、コードは同じ。**この報告を書いたセッションが自分で回した。** CI（`.github/workflows/ci.yml` の 5 つのジョブ:
-gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の tool-core の行だけ）。
+すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。コードは 2cf6b7c（`Acceptance.Replay` と待ちの直しを足したコミット）。そのあとのコミットは
+文書と `STATUS.md` だけで、コードは同じ（報告の先頭は 6 節のあとの「報告のコミット」）。**この報告を書いたセッションが自分で回した。** CI
+（`.github/workflows/ci.yml` の 5 つのジョブ: gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らない
+ので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
 
-| 構成 | コマンド | 結果の行（そのまま） | 登録 / 実行 / スキップ・無効 |
+| 構成 | コマンド | 結果の行（そのまま、2cf6b7c） | 数 |
 | --- | --- | --- | --- |
-| gcc 13 Debug | `cmake -S . -B build -G Ninja` → `ctest --test-dir build -j4` | `100% tests passed, 0 tests failed out of 353` | 登録 355、実行 353。スキップ 1、無効 1（下） |
-| clang 18 Debug | `-B build-clang -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | `99% tests passed, 1 tests failed out of 353`（`physics_playback_test`。下） | 同上 |
-| アドレス + 未定義動作 | `-B build-asan -DSND_SANITIZE=address,undefined` | `100% tests passed, 0 tests failed out of 353` | 同上 |
-| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | `100% tests passed, 0 tests failed out of 353`（1250.58 秒） | 同上 |
-| gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 353` | 同上 |
-| ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 435` | 登録 440、実行 435。スキップ 1、無効 4（下） |
-| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（`[164/164] Linking CXX static library api/libsonus.a`）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。WASAPI のファイルもコンパイルされた。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
+| gcc 13 Debug | `cmake -S . -B build -G Ninja` → `ctest --test-dir build -j4` | `100% tests passed, 0 tests failed out of 358` | 登録 359（うち無効 1）。ctest の母数 358 = 実行 357 + スキップ 1 |
+| clang 18 Debug | `-B build-clang -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | `100% tests passed, 0 tests failed out of 358` | 同上 |
+| アドレス + 未定義動作 | `-B build-asan -DSND_SANITIZE=address,undefined` | `100% tests passed, 0 tests failed out of 358` | 同上 |
+| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | `100% tests passed, 0 tests failed out of 358` | 同上 |
+| gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358` | 同上 |
+| ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440` | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
+| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（2cf6b7c で組み直した: `[4/4] Linking CXX static library livelink/libsonus_livelink.a`。99e1bf1 からこの 2 つのターゲットのソースは変わっておらず、変異を戻したファイルの時刻で組み直しただけ）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
-失敗したもの（負荷で落ちることがあるテストの一覧にあるもの。単独で 5 回回した）:
+失敗したもの: 2cf6b7c の 6 構成では無い。前の版（99e1bf1）では clang 18 で `physics_playback_test`（`PhysicsPlayback.HeldEmitterWaitsForTheSystem`、
+`physics/test/physics_playback_test.cpp:391` の `w.ok`。負荷で落ちることがあるテストの一覧にある）が 1 回落ち、単独で 5 回中 5 回通った。
 
-- clang 18: `physics_playback_test`（`PhysicsPlayback.HeldEmitterWaitsForTheSystem`、`physics/test/physics_playback_test.cpp:391` の `w.ok`）。単独で 5 回中 5 回通った。`physics/` はこの作業で変えていない。
-
-スキップと無効（どの構成も同じ。理由はどれも 979a121 から）:
+スキップと無効（どの構成も同じ。どれも 979a121 から）:
 
 - `platform_device_play_test`: スキップ。実機の音を出すテストで、`SND_DEVICE_TEST=1` のときだけ動く（README）。
-- `buildtool_indep_s7_defects_test`: 無効（979a121 から。段階 7 の独立テストの、直す前の欠陥を残したもの）。
-- ツール込みだけ: `tool_indep_s7_live_defects_test`、`tool_indep_s7_live_hang_test`、`tool_indep_s7_defects_test`: 無効（979a121 から、同じ理由）。
+- `buildtool_indep_s7_defects_test`、ツール込みでは `tool_indep_s7_live_defects_test`、`tool_indep_s7_live_hang_test`、`tool_indep_s7_defects_test`: 無効。
+  どれも、ケースを 1 つずつ別の CTest のテストとして登録して回しているので、まとめのバイナリを無効にしている（CMake の `# run per defect below`）。
+  ケースごとのテストは回って通っている。
 
-受け入れのテストの繰り返し（gcc Debug、99e1bf1 のビルド。ツール込みのビルドと Praesidium が同じ機械で動いている間に回した）:
+受け入れのテストの繰り返し（2cf6b7c のビルド）:
 
 | 条件 | 結果 |
 | --- | --- |
-| 単独で 100 回 | 失敗 0 |
-| CI の条件（`setpriv --bounding-set -sys_nice --inh-caps -sys_nice taskset -c 0`）で 100 回 | 失敗 0 |
-| 4 つ同時 × 30 回（120 回） | 失敗 0 |
-| スレッド検査で単独 100 回、4 つ同時 × 30 回（120 回） | 失敗 0、失敗 0（1 回約 3.8 秒） |
+| 2cf6b7c での繰り返し | 回している途中（結果はこの次のコミットで書く。それまでは未確認） |
 
-ほかの確かめ（指示書 5 節）:
+ほかの確かめ（指示書 5 節、先頭で）:
 
-- `git diff --stat 979a121`: 306 ファイル（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、`praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
+- `git diff --stat 979a121`: 315 ファイル（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
+  `praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
 - 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
-- `praesidium.json`: 単位 192、重複なし、無いファイルを指す単位なし。
-- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（{{ADDED}}）。`.anatomia/layers.json` に `buildtool/test/data/sample/outputProfiles/*` がある。
+- `praesidium.json`: 単位 197、重複なし、無いファイルを指す単位なし。
+- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 177 本。12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
+  `buildtool/test/data/sample/outputProfiles/*` がある。
 - `grep -rn "NOT_IMPLEMENTED" api/compose/c_api_*.cpp` は空。
-- `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の 3 行、「§7 へ移す」の印は残っていない。
-- README の実機用のプログラム（`sonus_device_info.cpp`）は、この環境で `-Wall -Wextra -Wconversion -Wsign-conversion` で警告なくコンパイルでき、ALSA の既定を null の PCM にして動いた（`at start: kind 0 transport 0 layout 0 mask 0x0 speakers 0 channels 2 render 2 rate 48000 flags 0x0 latency 0.0160 s source 1 changes 0 name "default"`）。実機では動かしていない。
-
+- `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の
+  3 行、「§7 へ移す」の印は残っていない。
+- README の実機用のプログラム（`sonus_device_info.cpp`）は、Linux で CMake のプロジェクトとして組み立てて ALSA の既定を null の PCM にして動いた
+  （`at start: kind 0 transport 0 layout 0 mask 0x0 speakers 0 channels 2 render 2 rate 48000 flags 0x0 latency 0.0160 s source 1 changes 0 name "default"`）。
+  MinGW-w64 では構成とリンクまで（`sonus_device_info.exe`）。実機では動かしていない。
 
 ## 4. Praesidium
 
-Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。main が 979a121 の先へ進んだため）。
+Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。
+main が 979a121 の先へ進んだため）。
 
-**本当の実行**（99e1bf1）。結果の行（そのまま）:
+**本当の実行**（2cf6b7c）。結果の行（そのまま）:
 
 ```
-{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":3429}
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2570}
 ```
 
 原因: Tela の画面の単位（`"packages": ["tela"]`、`tool/ui` と `tool/app/main.cpp`）が変更の範囲にあり、この環境には Tela のヘッダが無いので解析できない（`STATUS.md` 3 節）。
 **Praesidium は passed ではない。** 受け入れ条件の「Praesidium が通る」は未確認（オーナーの決定待ち: Tela のヘッダを Structor で持ち込むか、Tela の単位の扱いを決める）。
 単位を外したり偽のパッケージを置いたり、Tela のヘッダを持ち込んだりはしていない。
 
-**Tela の単位を除いた参考の実行**（passed には数えない。push していない写し: 99e1bf1 の上で `tool/ui`、`tool/app/main.cpp`、`tool/test/ui_buses_screen_test.cpp` を
-画面のコミットの前（7ea2f76）に戻し、画面のコミットのあとに足した Tela の単位 6 本を `praesidium.json` から外した）:
+**Tela の単位を除いた参考の実行**（passed には数えない。`b-common.md` の作り方: 2cf6b7c を別の場所に `git worktree add --detach` し、`tool/ui`、`tool/app/main.cpp`、
+`tool/test/ui_buses_screen_test.cpp` を 7ea2f76 に戻し、7ea2f76 のあとに足した画面のファイルを `git rm` し、7ea2f76 に無かった Tela の単位を `praesidium.json` から
+外して、その状態を写しの中でコミットした（f9eb61a、push していない））:
 
-- `status` passed、指摘 0、検査 203 本が通った、`nativeUnits` 203（1 回の検査で解析するファイルの数。上限 256、`native.mjs:27`）、`nativeScope` changed、`durationMs` 1093490。
+- `status` passed、指摘 0、検査 208 本が通った、`nativeUnits` 208、`nativeScope` changed、`durationMs` 922121。
 - `coverage.nativeNotAnalyzed`（そのまま）: `["platform/src/apple/ios_audio_session.mm", "platform/src/windows/wasapi_endpoint_info.cpp", "platform/src/windows/wasapi_output_device.cpp", "platform/src/windows/wasapi_notification_client.cpp", "platform/src/apple/macos_devices.cpp", "platform/src/apple/macos_device_watch.cpp", "platform/src/apple/coreaudio_output_device.cpp"]`
   （Windows と Apple の単位。Linux の機械では OS のヘッダが無いので解析しない。`.mm` は Objective-C++ で単位が無い）。
 
-単位ごと: 上の 7 本と Tela の単位 8 本（`tool/ui/src/image_file.cpp`、`kit.cpp`、`output_profiles_view.cpp`、`buses_view.cpp`、`app.cpp`、`profiler_view.cpp`、
-`tool/app/main.cpp`、`tool/test/ui_buses_screen_test.cpp`）はこの環境では解析していない。ほかの単位は参考の実行で解析され、指摘は 0。
+1 回の検査で解析するファイルの数（上限 256、`native.mjs:27` の `UNIT_LIMIT`。上限の検査は「範囲の単位 + 変わったヘッダの仕事 + 断片の仕事」の和）:
+Revisor の写し（このリポジトリの外）の上限の検査の直前に、その 3 つの数を表示する 1 行を足して回した（ほかは変えていない）。
 
+| 対象 | 範囲の単位 | ヘッダの仕事 | 断片 | 合計 |
+| --- | --- | --- | --- | --- |
+| ブランチそのもの（2cf6b7c） | 155 | 66 | 0 | **221**（240 より少ない） |
+| 参考の写し（Tela の単位を除いたもの） | 149 | 65 | 0 | 214。そのうち解析されたのが `nativeUnits` 208 |
+
+ブランチの 221 のうち、この環境で解析できないのは Windows / Apple の単位と Tela の単位（Tela の単位がある限り、検査は解析の前に `error` で止まる）。
 
 ## 5. 実機で確かめること
 
@@ -422,7 +432,7 @@ README の「出力機器の種類の確認（実機）」の表。
 `output_downmix` の終わりが `sizeof(snd_config)` と同じ（`contract/test/contract13_test.cpp:162`〜`:260`）。
 `sizeof(snd_config)` は 424（`contract_indep13_test` の `indep_contract13_test.cpp:235` が固定）。受け取る前の配置は、1.3 の直前の配置が `sizeof` 408（最後の項目の終わり 404）、1.2 のホスト用の配置が 384（終わり 380）。どれもこの環境で `api/compose/config_check.hpp` の `kConfigSizePre13`・`kConfigSize12Host` を表示して確かめた（408、384）。
 
-### 7.5 受け入れのテストで測った値（`integration_device_profile_acceptance_test`、gcc Debug、{{CODE}}）
+### 7.5 受け入れのテストで測った値（`integration_device_profile_acceptance_test`、gcc Debug、2cf6b7c）
 
 範囲は、同じバイナリを 20 回回したときの最小〜最大（いま push してあるテストが表示する値）。1 つの値だけのものは 20 回とも同じだった。
 取り外しのブロックの差とサラウンドのエネルギーは、イベントがブロックのどこで始まるかで回ごとに少し変わる。
