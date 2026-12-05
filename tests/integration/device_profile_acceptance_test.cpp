@@ -11,9 +11,13 @@
 //
 // Determinism (tests of the shared list): one scenario per test; every wait is for an observable (bank
 // state, profile state, a counter) in a bounded number of device periods with a named failure, never
-// wall-clock time or a fixed number of updates; audio is compared only between runs driven block by block
-// (ExactStep: the ring is full before snd_update, so what an update publishes applies to the next block).
+// wall-clock time or a fixed number of updates. Inside each period the rig waits for the audio thread's
+// refill at most 20 s of wall clock (api_rig.hpp WaitRefill); a refill that does not come is counted
+// (refillTimeouts, printed by every failed wait) and BluetoothLatencyPolicy ends at the first one. Audio is
+// compared only between runs driven block by block (ExactStep: the ring is full before snd_update, so what
+// an update publishes applies to the next block) or between a recording and its replay (Replay).
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "api_rig.hpp"
@@ -29,6 +34,17 @@
 #include "snd/buildtool/diagnostics.hpp"
 #include "snd/buildtool/source.hpp"
 #include "snd/buildtool/wav.hpp"
+#include "snd/base/allocator.hpp"
+#include "snd/codec/registry.hpp"
+#include "snd/core/core.hpp"
+#include "snd/io/io_scheduler.hpp"
+#include "snd/io/stream_pool.hpp"
+#include "snd/jobs/worker_pool.hpp"
+#include "snd/livelink/client.hpp"
+#include "snd/livelink/replayer.hpp"
+#include "snd/livelink/runtime.hpp"
+#include "snd/livelink/server.hpp"
+#include "snd/music/music_system.hpp"
 
 namespace bt = snd::buildtool;
 
@@ -211,9 +227,9 @@ class Acc : public apitest::Rig {
     const snd_output_profile_state s = State();
     SND_CHECK_MSG(false,
                   "%s: not observed within %u periods (mode %u source %u profile 0x%08x snapshot 0x%08x kind %u "
-                  "spatial %u stage %u flags 0x%x)",
+                  "spatial %u stage %u flags 0x%x; refill timeouts so far %u)",
                   what, max, s.mode, s.source, s.profile, s.snapshot, s.device_kind, s.spatial_effective, s.stage,
-                  s.flags);
+                  s.flags, refillTimeouts);
     return false;
   }
 
@@ -664,9 +680,10 @@ SND_TEST(Acceptance, BluetoothLatencyPolicy) {
   // beat from the newest rendered frame = the latency term plus a constant.
   std::vector<double> residual;
   std::vector<int> phase;
-  auto run = [&](int periods, int ph) {
+  // false at the first refill that does not come within the rig's bound (20 s): the case ends there.
+  auto run = [&](int periods, int ph) -> bool {
     for (int i = 0; i < periods; ++i) {
-      SND_REQUIRE(r.WaitRefill());
+      if (!r.WaitRefill()) return false;
       const std::uint64_t b0 = r.Driver()->Stats().core.blocksRendered;
       const std::size_t n0 = log.delay.size();
       snd_update(r.sys);
@@ -679,12 +696,13 @@ SND_TEST(Acceptance, BluetoothLatencyPolicy) {
       }
       r.device.Pump(1);
     }
+    return true;
   };
-  run(150, 0);
+  SND_REQUIRE(run(150, 0));
   const snd_output_profile_state s0 = r.State();
   SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, 0x3u, SND_DEVICE_TRANSPORT_BLUETOOTH, 0.18), SND_OK);
-  for (std::uint32_t i = 0; i < kMaxPeriods && r.State().profile != snd_hash_id("BtLate"); ++i) run(1, 1);
-  run(150, 2);
+  for (std::uint32_t i = 0; i < kMaxPeriods && r.State().profile != snd_hash_id("BtLate"); ++i) SND_REQUIRE(run(1, 1));
+  SND_REQUIRE(run(150, 2));
   const snd_output_profile_state s = r.State();
   SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
   SND_CHECK_EQ(s.profile, snd_hash_id("BtLate"));
@@ -867,4 +885,269 @@ SND_TEST(Acceptance, SurroundNeedsAWideRender) {
               six.energy[1], six.energy[4], six.energy[5]);
   SND_CHECK(six.energy[4] > six.energy[0] && six.energy[5] > six.energy[1]);
   SND_CHECK(six.energy[4] + six.energy[5] > 0.0);
+}
+
+// The first scenario, recorded through the live link of the snd_create system (a loopback client on its
+// server, livelink-protocol.md §7) and replayed in a fresh core System built from the recorded
+// configuration (ApplyRecordedOutputConfig, D-239): every replayed block equals the block the recorded run
+// rendered at the same block number, through both switches. The recorded system runs with a non-default
+// output_profile_transition_ms (120 ms), which the built-in switch back to the speakers uses, so a replay
+// built from the default configuration renders other audio.
+namespace {
+namespace ll = snd::livelink;
+
+constexpr float kRecordedTransitionMs = 120.0f;
+
+// A core System with the composition root's parts (api/compose/compose.cpp), no output device and no live
+// link: the test renders it block by block.
+class ReplayHost {
+ public:
+  ~ReplayHost() { Destroy(); }
+  bool Create(const snd_config& c, ll::Replayer* replayer) {
+    snd::IAllocator& a = snd::base::DefaultAllocator();
+    cfg_ = c;
+    cfg_.livelink.enabled = 0;
+    snd::jobs::WorkerPoolConfig wc;
+    wc.workers = cfg_.jobs.normal_workers == 0u ? 1u : cfg_.jobs.normal_workers;
+    wc.threadName = "snd-replay-worker";
+    if (!workers_.Init(a, wc)) return false;
+    workersStarted_ = true;
+    if (codecs_.Init(nullptr, 0) != snd::codec::RegistryStatus::Ok) return false;
+    if (!streamPool_.Init(a, cfg_.memory.stream_pool_bytes, cfg_.memory.stream_chunk_bytes, cfg_.max_streams)) return false;
+    if (!io_.Init(a, fs, streamPool_, snd::io::MakeIoSchedulerConfig(cfg_))) return false;
+    ioInit_ = true;
+    if (!io_.Start()) return false;
+    ioStarted_ = true;
+    if (!kinds_.Init(a, &io_, &streamPool_, cfg_.max_voice_channels, cfg_.max_banks)) return false;
+    snd::core::CoreDesc d;
+    d.config = &cfg_;
+    d.allocator = &a;
+    d.sources = kinds_.Kinds();
+    d.music = &music_;
+    d.jobs = &workers_;
+    d.bankScheduler = &io_;
+    d.bankUnregistered = &snd::compose::SourceKinds::BankUnregistered;
+    d.bankUser = kinds_.BankUser();
+    d.findCodec = &snd::codec::CodecRegistry::FindForSource;
+    d.codecUser = &codecs_;
+    d.rtWorkerRealtimePriority = false;
+    d.limits.maxBuses = cfg_.max_buses;
+    d.limits.maxCategories = cfg_.max_categories;
+    d.limits.maxSnapshots = cfg_.max_snapshots;
+    d.limits.maxLimitGroups = cfg_.max_limit_groups;
+    d.limits.maxParamDefs = cfg_.max_param_defs;
+    d.limits.maxDuckRules = cfg_.max_duck_rules;
+    replayer->Install(&d);
+    if (snd::core::System::Create(d, &sys) != SND_OK) return false;
+    replayer->Bind(sys);
+    block_.assign(std::size_t{cfg_.block_size == 0u ? 256u : cfg_.block_size} * 2u, 0.0f);
+    return true;
+  }
+  const std::vector<float>& Step() {
+    sys->Update();
+    sys->RenderBlock(block_.data());
+    ++rendered;
+    return block_;
+  }
+  // Loads a bank: polls the owner side and renders one block per 20 polls (the bank registers at a block
+  // boundary), so loading costs few blocks; at most 20 * kMaxPeriods polls of about 1 ms.
+  bool Load(const char* path) {
+    const snd_bank_handle h = sys->LoadBankAsync(path);
+    if (h.value == 0u) return false;
+    for (std::uint32_t i = 0; i < 20u * kMaxPeriods; ++i) {
+      sys->Update();
+      const snd_bank_state st = sys->GetBankState(h);
+      if (st == SND_BANK_STATE_LOADED) return true;
+      if (st == SND_BANK_STATE_FAILED) return false;
+      if (i % 20u == 19u) {
+        Step();
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    return false;
+  }
+  void Destroy() {
+    if (ioStarted_) io_.Shutdown();
+    ioStarted_ = false;
+    if (workersStarted_) workers_.Shutdown();
+    workersStarted_ = false;
+    if (sys != nullptr) snd::core::System::Destroy(sys);
+    sys = nullptr;
+    kinds_.Destroy();
+    if (ioInit_) io_.Destroy();
+    ioInit_ = false;
+    streamPool_.Destroy();
+  }
+
+  snd::mock::MemoryFileSystem fs;
+  snd::core::System* sys = nullptr;
+  std::uint64_t rendered = 0;
+
+ private:
+  snd_config cfg_{};
+  snd::jobs::WorkerPool workers_;
+  snd::codec::CodecRegistry codecs_;
+  snd::io::StreamPool streamPool_;
+  snd::io::IoScheduler io_;
+  snd::compose::SourceKinds kinds_;
+  snd::music::MusicSystem music_;
+  std::vector<float> block_;
+  bool workersStarted_ = false, ioInit_ = false, ioStarted_ = false;
+};
+
+struct ClientGuard {
+  ll::Client* c = nullptr;
+  ~ClientGuard() {
+    if (c != nullptr) {
+      c->Stop();
+      ll::Client::Destroy(c);
+    }
+  }
+};
+
+struct ReplayerGuard {
+  ll::Replayer* r = nullptr;
+  ~ReplayerGuard() { ll::Replayer::Destroy(r); }
+};
+}  // namespace
+
+SND_TEST(Acceptance, Replay) {
+  snd_config c = Config();
+  c.livelink.enabled = 1;
+  c.livelink.port = 0;  // any free port
+  c.output_profile_transition_ms = kRecordedTransitionMs;  // not the default: the replay must take it from the record
+  Acc r(c);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE(r.Load());
+  const snd::compose::Parts parts = snd::compose::PartsOf(r.sys);
+  SND_REQUIRE(parts.server != nullptr && parts.live != nullptr);
+
+  // Record: loopback client, StartRecording, wait until the runtime records before anything is played.
+  ll::ClientDesc cd;
+  cd.port = parts.server->Port();
+  cd.autoReconnect = false;
+  ClientGuard client;
+  SND_REQUIRE_EQ(ll::Client::Create(cd, &client.c), SND_OK);
+  SND_REQUIRE_EQ(client.c->Start(), SND_OK);
+  SND_REQUIRE(r.StepUntil([&] { return client.c->State() == ll::ClientState::Ready; }, "live link client ready"));
+  // The replay host loads the banks before the first recorded block: leave it room (block numbers kept).
+  SND_REQUIRE(r.StepUntil([&] { return r.Frames() / kBlock >= 600u; }, "600 blocks before the recording"));
+  const std::uint32_t startSeq = client.c->StartRecording(true);
+  SND_REQUIRE(startSeq != 0u);
+  std::int32_t ack = -1;
+  SND_REQUIRE(r.StepUntil([&] { return client.c->TakeAck(startSeq, &ack); }, "StartRecording acknowledged"));
+  SND_REQUIRE_EQ(ack, SND_OK);
+  SND_REQUIRE(r.StepUntil([&] { return parts.live->Recording(); }, "the runtime records"));
+
+  r.PlayTone();
+  r.Step(30);
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HEADPHONES, 0x3u), SND_OK);
+  SND_REQUIRE(r.StepUntil(
+      [&] {
+        const snd_output_profile_state x = r.State();
+        return x.source == SND_OUTPUT_PROFILE_SOURCE_BANK && !Has(x, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+      },
+      "recorded run: bank profile Headphones settled"));
+  r.Step(20);
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_SPEAKERS, 0x3u), SND_OK);
+  SND_REQUIRE(r.StepUntil(
+      [&] {
+        const snd_output_profile_state x = r.State();
+        return x.device_kind == SND_DEVICE_KIND_SPEAKERS && !Has(x, SND_OUTPUT_PROFILE_FLAG_TRANSITIONING);
+      },
+      "recorded run: built-in for speakers settled"));
+  SND_CHECK_NEAR(static_cast<double>(r.State().transition_seconds), kRecordedTransitionMs / 1000.0, 1e-6);
+  r.Step(20);
+  const std::uint32_t stopSeq = client.c->StopRecording(true);
+  SND_REQUIRE(stopSeq != 0u);
+  SND_REQUIRE(r.StepUntil([&] { return client.c->TakeAck(stopSeq, &ack); }, "StopRecording acknowledged"));
+  SND_REQUIRE_EQ(ack, SND_OK);
+  SND_REQUIRE(r.StepUntil([&] { return !parts.live->Recording(); }, "the runtime stopped recording"));
+  std::uint64_t last = 0;
+  SND_REQUIRE(r.StepUntil(
+      [&] {
+        const std::uint64_t n = client.c->RecordingBytes();
+        const bool stable = n != 0u && n == last && parts.server->Stats().recordBytes == n;
+        last = n;
+        return stable;
+      },
+      "all recorded bytes at the client"));
+  std::vector<std::uint8_t> rec(static_cast<std::size_t>(client.c->RecordingBytes()));
+  bool truncated = true;
+  client.c->CopyRecording(rec.data(), rec.size(), &truncated);
+  SND_REQUIRE(!truncated);
+  SND_CHECK_EQ(parts.server->Stats().recordsDropped, 0u);
+
+  // Replay configuration: the recorded system's, with the four create-time values of the Output record.
+  snd_config rc = Config();
+  ll::ReplayDesc rd;
+  rd.config = &rc;
+  rd.allocator = &snd::base::DefaultAllocator();
+  rd.record = rec.data();
+  rd.bytes = rec.size();
+  ReplayerGuard probe;
+  SND_REQUIRE_EQ(ll::Replayer::Create(rd, &probe.r), SND_OK);
+  const ll::ReplayInfo pi = probe.r->Info();
+  SND_REQUIRE(pi.haveOutput);
+  ll::ApplyRecordedOutputConfig(&pi.output, &rc);
+  SND_CHECK_EQ(rc.output_profile_transition_ms, kRecordedTransitionMs);
+  ReplayerGuard rep;
+  SND_REQUIRE_EQ(ll::Replayer::Create(rd, &rep.r), SND_OK);
+  const ll::ReplayInfo info = rep.r->Info();
+  SND_CHECK_EQ(info.skippedCommands, 0u);
+  SND_CHECK_EQ(info.invalidCommands, 0u);
+
+  // The recorded run keeps rendering until its capture covers the replayed blocks and 150 blocks more.
+  const std::uint64_t extra = 150;
+  const std::uint64_t needBlock = info.firstBlock + (rep.r->Blocks() - info.leadBlocks) + extra;
+  SND_REQUIRE(r.StepUntil([&] { return r.Frames() / kBlock >= needBlock; }, "capture covers the replayed blocks"));
+
+  ReplayHost host;
+  const Banks& b = BuiltBanks();
+  host.fs.AddFile("Main.sndb", b.main);
+  host.fs.AddFile("Profiles.sndb", b.profiles);
+  SND_REQUIRE(host.Create(rc, rep.r));
+  SND_REQUIRE(host.Load("Main.sndb"));
+  SND_REQUIRE(host.Load("Profiles.sndb"));
+  const std::uint64_t lead = info.leadBlocks;
+  // Keep the recorded block numbers: the replay host needs fewer blocks to load the banks than the recorded run
+  // had rendered before its first recorded block.
+  const bool aligned = host.rendered + lead <= info.firstBlock;
+  SND_CHECK_MSG(aligned, "replay host rendered %llu blocks to load the banks, lead %llu, recorded first block %llu",
+                static_cast<unsigned long long>(host.rendered), static_cast<unsigned long long>(lead),
+                static_cast<unsigned long long>(info.firstBlock));
+  if (!aligned) return;
+  while (host.rendered + lead < info.firstBlock) host.Step();
+  rep.r->Start();
+  const std::vector<float>& x = r.device.Captured();
+  std::uint64_t compared = 0, differing = 0, firstDiff = 0;
+  float maxDiff = 0.0f;
+  for (std::uint64_t i = 0; i < rep.r->Blocks() + extra; ++i) {
+    const std::vector<float>& y = host.Step();
+    if (i < lead) continue;
+    const std::uint64_t blk = info.firstBlock + (i - lead);
+    const float* rec0 = x.data() + static_cast<std::size_t>(blk) * kBlock * 2u;
+    ++compared;
+    if (std::memcmp(rec0, y.data(), y.size() * sizeof(float)) != 0) {
+      if (differing++ == 0u) firstDiff = blk;
+      for (std::size_t k = 0; k < y.size(); ++k) maxDiff = std::max(maxDiff, std::fabs(rec0[k] - y[k]));
+    }
+  }
+  SND_CHECK(rep.r->Finished());
+  std::printf("acceptance: replay: %zu bytes, arenas %u, commands %u, lead %u, first block %llu, compared %llu blocks, "
+              "differing %llu (first %llu, max |diff| %g), conditions 0x%x\n",
+              rec.size(), info.arenas, info.commands, info.leadBlocks, static_cast<unsigned long long>(info.firstBlock),
+              static_cast<unsigned long long>(compared), static_cast<unsigned long long>(differing),
+              static_cast<unsigned long long>(firstDiff), static_cast<double>(maxDiff), rep.r->Info().conditions);
+  SND_CHECK(compared > 200u);
+  SND_CHECK_MSG(differing == 0u, "replayed blocks differ from the recorded run (first block %llu, max |diff| %g)",
+                static_cast<unsigned long long>(firstDiff), static_cast<double>(maxDiff));
+  SND_CHECK(rep.r->BitExactExpected());
+  SND_CHECK(rep.r->ReproducesRecordedRun());
+  snd_output_profile_state st = snd::MakeOutputProfileState();
+  SND_REQUIRE_EQ(host.sys->GetOutputProfileState(&st), SND_OK);
+  SND_CHECK_EQ(st.device_kind, SND_DEVICE_KIND_SPEAKERS);
+  SND_CHECK_EQ(st.source, SND_OUTPUT_PROFILE_SOURCE_BUILTIN);
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
 }
