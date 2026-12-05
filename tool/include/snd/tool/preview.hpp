@@ -223,8 +223,10 @@ class AuditionRouter {
   // ReadCell that a newer command replaced in the same session is still taken when it comes (at most
   // kStaleBarriers are remembered; older ones are left to the client's limit). Otherwise, and as soon as a refresh
   // ends, Tick asks every kPeriodMs while bound to an online 1.2 game (one query in flight), so the state follows
-  // live edits, hot reloads and the game's own changes. refreshing() is for callers that wait for the copied state
-  // (tests); the UI shows OutputState() as it is.
+  // live edits, hot reloads and the game's own changes. A query that cannot be sent (the client's send queue is full,
+  // QueryOutput returns 0) leaves no query in flight, so an older answer is never taken for it: Tick asks again (the
+  // periodic one at its next period, during a refresh at the next Tick). refreshing() is for callers that wait for
+  // the copied state (tests); the UI shows OutputState() as it is.
   void Tick();
   // The default time bound of a refresh: the longest transition core applies (10 s, output_profile.cpp
   // TransitionFrames clamps a switch to [short fade, 10 s]) plus 10 s for the ordering ReadCells and the query
@@ -263,7 +265,7 @@ class AuditionRouter {
   AuditionTarget outputTarget_ = AuditionTarget::Preview;
   std::uint32_t queriedSessions_ = 0;     // Connection::sessions() / opens() of the last state query
   std::uint32_t queriedOpens_ = 0;
-  std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game)
+  std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game); 0 = none in flight (or not sent)
   std::chrono::steady_clock::time_point lastPeriodic_{};  // the last periodic query
   bool refreshing_ = false;               // the state does not yet show the last device command
   std::chrono::steady_clock::time_point refreshEnd_{};  // its time bound

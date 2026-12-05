@@ -388,7 +388,7 @@ void AuditionRouter::Refresh(bool active, const core::profile::DeviceInput& devi
   barrier_ = 1;
   if (!SendBarrier()) barrier_ = 0;  // no ReadCell: the answers are taken as they come (best effort)
   const std::uint32_t seq = game_->client()->QueryOutput(false);  // the copy follows meanwhile
-  if (seq != 0u) lastQuery_ = seq;
+  lastQuery_ = seq;  // 0 (not sent): nothing in flight, asked again (19d)
 }
 
 // W6: a ReadCell of a cell no game has (runtime id 0) orders the refresh after the command recorded before it.
@@ -428,7 +428,7 @@ void AuditionRouter::Tick() {
     staleBarriers_.clear();
     lastPeriodic_ = std::chrono::steady_clock::now();
     const std::uint32_t seq = c->QueryOutput(false);
-    if (seq != 0u) lastQuery_ = seq;
+    lastQuery_ = seq;  // 0 (not sent): nothing in flight, asked again (19d)
     return;
   }
   for (std::size_t i = 0; i < staleBarriers_.size();) {  // answers of replaced barriers (19b)
@@ -447,7 +447,7 @@ void AuditionRouter::Tick() {
     const auto now = std::chrono::steady_clock::now();
     if (answered && now - lastPeriodic_ >= std::chrono::milliseconds(kPeriodMs)) {
       const std::uint32_t seq = c->QueryOutput(false);
-      if (seq != 0u) lastQuery_ = seq;
+      lastQuery_ = seq;  // 0 (not sent): nothing in flight, asked again (19d)
       lastPeriodic_ = now;
     }
     return;
@@ -476,7 +476,7 @@ void AuditionRouter::Tick() {
     }
     barrier_ = 0;
     const std::uint32_t seq = c->QueryOutput(false);  // the first query that answers after the command
-    if (seq != 0u) lastQuery_ = seq;
+    lastQuery_ = seq;  // 0 (not sent): nothing in flight, asked again (19d)
     return;
   }
   if (!answered) return;  // the last query is not answered yet
@@ -494,7 +494,7 @@ void AuditionRouter::Tick() {
     return;
   }
   const std::uint32_t seq = c->QueryOutput(false);
-  if (seq != 0u) lastQuery_ = seq;
+  lastQuery_ = seq;  // 0 (not sent): nothing in flight, asked again (19d)
 }
 
 bool AuditionRouter::OutputState(snd_output_profile_state* out) const {
