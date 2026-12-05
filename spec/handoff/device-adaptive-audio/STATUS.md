@@ -759,6 +759,11 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 
 12 の実装側への依頼（`prompts/b-implementer-WP-12-fixes.md`）: 上の「直す」「足す」「書く」の全部と、独立テストで分かったこと（D-231 の文、design.md 4.7 の切り替えの時間の段と切り詰め、2.6 の機器のスレッドでの読み直し、依頼との違いの漏れ 6 つ）。受け入れのテストが変わるので、6 構成の全部と繰り返しを回し直し、3 節の表とハッシュを最後の先頭に合わせる。コードの直し（`UNVERIFIED(` の印 3 つ）は最後の差分全体への反証のあとの直しに回す。12 の実装側の push のあと、独立テスト側に、直した文書を木と照らすこと、D-231 のテストを直した文書の形（`output_latency_s` は機器の値のまま、`audible_delay_seconds` だけが 0.04 動く）で push すること、`Acceptance.Replay` を壊したコードで試すことを頼む。
 
+- 12 の実装側の直し（12-05 09:07 UTC に報告。テスト 2cf6b7c、文書 cfcccab・b4a4472・494cd88・3eeab6a、先頭 3eeab6a。コードは 2cf6b7c で、そのあとは文書だけ）。統括が差分を読んだ: コード・`contract/`・ほかのテストに触れていない。変えた既存のテストの行は `BluetoothLatencyPolicy` の `run` だけ（検査は強くなった）。
+  - `Acceptance.Replay`: `snd_create` のシステムを、記録が始まったのを確かめてから記録し、既定でない `output_profile_transition_ms`（120 ms）で作った記録を `ApplyRecordedOutputConfig` の設定の core で再生して、240〜242 ブロックがビットまで同じ。変異 3 つ（`ApplyRecordedOutputConfig` が何もしない、variant 2 の記録を捨てる、記録の Output が 250 ms を運ぶ）をどれも捕まえる（3 つ目は `ReproducesRecordedRun()` は真のままで、音の比べだけが捕まえる）。記録した側を 600 ブロックまで進めてから記録するので、再生のホストがバンクを読み込んでもブロック番号を保てる（保てなければ名前のついた失敗）。
+  - 文書: 頼んだ項目は全部入っている。判定の言葉は 3 つにそろった（統括が 08:5x UTC に頼んだ 2 つ: Linux のサラウンドは「ALSA がマスク 0 を公開する」を確認済み（`Alsa.OpenPublishesTheDeviceInfoOnce`、`IndepDeviceKind.AlsaRows`）と、実物のカードと後方への配置を未確認に分けた。変更履歴などは「未確認（テストではない。読んで確かめた）」）。数は 2cf6b7c の先頭のもの（登録 359 / 444）。1 回の検査で解析する数は、ブランチ 221、参考の写し 214（Revisor の写しに表示を 1 行足して数えた。リポジトリの外）。
+  - 統括の検査は 7 節（2e115a4）。**受け入れる**。独立テスト側に追いを頼んだ（`prompts/b-tester-WP-12-followup.md`: D-231 のテストを直した文書の形で push、`Acceptance.Replay` を負荷と変異で試す、直した文書を木と照らす）。
+
 ## 6. この環境では確かめられないこと
 
 Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS / iOS のソースのコンパイル、Tela の画面、聞こえ方、Bluetooth の遅延の正しさ、Praesidium の Windows / Apple 向けの単位。12 の報告に「未確認」として書く。
@@ -824,8 +829,8 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 10 | 独立テスト（直しのあと） | `session_01K4Pd9QAzQFi6j7qLbyKxpi` | 12-04 09:14 | 完了（12:39 UTC に報告。テスト 8c164eb、取り込み 923921f、報告 4db9be6、取り込み cc46d25）（`prompts/b-tester-WP-10-followup.md`）。待機 |
 | 11 | 実装 | `session_01K4Pd9SKWBhLfKATHuZoQuX` | 12-04 12:41 | 作業中（`prompts/b-implementer-WP-11.md`。2 回目の直しの報告 73109cd、15〜19 と 19b の報告 4b8ebbd。19c は 45c56fa、報告 3ad0c06。12-05 00:22 UTC に 19d を頼んだ（実装側が受け取ったのは 01:35 UTC。19c の検査の間は届いていなかった）。19d は 21d09d6（02:20 UTC に push）、報告 f1ae72b（03:48 UTC）。待機） |
 | 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 完了（`prompts/b-tester-WP-11.md`。報告 cf7eb76、直しのあとの報告 ba9e606。12-05 00:2x UTC に 19c のヘッダーからルーターのテストを頼んだ。3 回目はテスト db33b97、取り込み 93f3ffc、報告 90a4ece・fb26300（04:06 UTC）。統括が 93f3ffc で確かめて受け入れた）。待機 |
-| 12 | 実装 | `session_01K4Pd9PE4RSRiaAJTgyYZT7` | 12-05 04:11 | 報告済み（`prompts/b-implementer-WP-12.md`。テスト 99e1bf1、文書 5b3ee33、受け入れの報告 6eff46f・5315442・69964bd。06:02 UTC に報告）。起動のあと、指定どおりのモデルで動いていることを確かめた。反証のあとの直しに合わせた表・ハッシュの更新のために待機。12-05 07:4x UTC に、独立テストと反証の指摘の直しを頼んだ（`prompts/b-implementer-WP-12-fixes.md`） |
-| 12 | 独立テスト | `session_01K4Pd9TQxPEcHZ692rGR26U` | 12-05 05:11 | 報告済み（テスト 38d20a6・632a3af・b5c353c、報告 4d13444。07:17 UTC に報告。5 節「12 の独立テストで分かったこと」）。待機（`prompts/b-tester-WP-12.md`。起動の文では、負荷で落ちる既知のテストに `physics_indep_bank` と `core_fx_test` を足し、報告の見出しの日付と報告のファイル（`reports/WP-12.md`）を書いた。`b-common.md` の一覧にも足した）。起動のあと、指定どおりのモデルで動いていることを確かめた |
+| 12 | 実装 | `session_01K4Pd9PE4RSRiaAJTgyYZT7` | 12-05 04:11 | 報告済み（`prompts/b-implementer-WP-12.md`。テスト 99e1bf1、文書 5b3ee33、受け入れの報告 6eff46f・5315442・69964bd。06:02 UTC に報告）。起動のあと、指定どおりのモデルで動いていることを確かめた。反証のあとの直しに合わせた表・ハッシュの更新のために待機。12-05 07:4x UTC に、独立テストと反証の指摘の直しを頼んだ（`prompts/b-implementer-WP-12-fixes.md`）。直しは 2cf6b7c・cfcccab・b4a4472・494cd88・3eeab6a（09:07 UTC に報告）。待機 |
+| 12 | 独立テスト | `session_01K4Pd9TQxPEcHZ692rGR26U` | 12-05 05:11 | 報告済み（テスト 38d20a6・632a3af・b5c353c、報告 4d13444。07:17 UTC に報告。5 節「12 の独立テストで分かったこと」）。待機（`prompts/b-tester-WP-12.md`。起動の文では、負荷で落ちる既知のテストに `physics_indep_bank` と `core_fx_test` を足し、報告の見出しの日付と報告のファイル（`reports/WP-12.md`）を書いた。`b-common.md` の一覧にも足した）。起動のあと、指定どおりのモデルで動いていることを確かめた。12-05 09:1x UTC に、直しのあとの追いを頼んだ（`prompts/b-tester-WP-12-followup.md`） |
 | 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 報告済み（`prompts/b-fixer-WP-11.md`。直し 3eb860b・50ba23e・0a29535、報告 `reports/WP-11-fixer.md`（サニタイザの結果は a3b00ef）） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
@@ -1065,6 +1070,11 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | ce8a669 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | ce8a669 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | ce8a669 の参考の写し（3 節の作り方。12-05 に足した手順どおり、写しの状態を作業ツリーでコミットした。push しない） | Praesidium（基準 979a121） | 統括 | 参考: passed、単位 208、指摘 0、1073 秒（外した単位 6 つ: `output_profiles_view.cpp`、`buses_view.cpp`、`ui_buses_screen_test.cpp`、`app.cpp`、`profiler_view.cpp`、`tool/app/main.cpp`。解析しない 7 つは Windows と Apple のソース）。69964bd の写しでは 1 単位が負荷で打ち切られたので、機械が空いているときに回し直した。数は 69964bd の 203 に 12 の独立テストの 5 本を足したもの。passed とはみなさない |
+| 2e115a4（12 の直しの先頭。コードは 2cf6b7c: `Acceptance.Replay` と待ちの直し） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358`（スキップ 1、無効 1） |
+| 2e115a4 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（スキップ 1、無効 4） |
+| 2e115a4 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 2e115a4 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| 2cf6b7c（12 の実装側の報告。3eeab6a まで文書だけ） | gcc Debug・clang 18・アドレス検査・スレッド検査・Release | 12 の実装側 | どれも `100% tests passed, 0 tests failed out of 358`。ツール込み `… out of 440`。MinGW 終了コード 0。受け入れのテストの繰り返し: 単独 100 回・CI の条件 100 回・4 並列 120 回・スレッド検査 20 回、失敗 0。Praesidium は error、参考の写し（f9eb61a、push していない）は passed・単位 208 |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
