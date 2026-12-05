@@ -1002,6 +1002,8 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a4b956e | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 435` |
 | a4b956e | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | a4b956e | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| a4b956e の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 203。解析できなかった単位は OS の 7 本。passed とはみなさない |
+| a4b956e | `integration_device_profile_acceptance_test`（gcc Debug のバイナリ）、CI の条件（CAP_SYS_NICE を外して 1 コア）で 50 回 | 統括 | 失敗 0（50 回で 76 秒） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
