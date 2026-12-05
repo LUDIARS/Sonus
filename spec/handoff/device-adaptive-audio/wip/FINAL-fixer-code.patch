@@ -1,0 +1,1219 @@
+From 1762f09a1cd9db89c85d3b562bd507e3b4d0f6b6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 11:37:07 +0000
+Subject: [PATCH] =?UTF-8?q?fix(output-profile):=20=E6=9C=80=E5=BE=8C?=
+ =?UTF-8?q?=E3=81=AE=E5=8F=8D=E8=A8=BC=E3=81=AE=E6=8C=87=E6=91=98=EF=BC=88?=
+ =?UTF-8?q?core-3=E3=83=BBapi-2=E3=83=BBlivelink-1=E3=83=BBlivelink-3?=
+ =?UTF-8?q?=E3=83=BBtooling-1=E3=83=BBtooling-2=E3=83=BBplatform-4?=
+ =?UTF-8?q?=EF=BC=89=E3=82=92=E7=9B=B4=E3=81=97=E3=80=81UNVERIFIED(=20?=
+ =?UTF-8?q?=E3=81=AE=E5=8D=B0=E3=82=92=E8=B6=B3=E3=81=99?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- core: SameFields の 3 つの浮動小数を「ビット列が同じか、両方 0」で比べる（±0 の書き込みで切り替えない）。
+  RampSnapshot は切り替えのたびに落ち着いていないスナップショットのランプを全部この切り替えの時間で引き直す。
+- api: 遅延の比べ（SameDeviceState と SetOutputLatency の判断）を DAZ に左右されない比べにする。
+- livelink: Client の AgeOf で、次に出す seq も出していない seq として一番古いとみなす。
+- buildtool / tool: ビルドの範囲の検査（倍精度）を公開ヘッダに出し、エディタの BuildFloat が同じ範囲を使う。
+- tool: 19d の Refresh の行のテストを足す（コードは変えない）。
+- platform: iOS の割り込みの終わりと割り込み中の Start() の判断を endpoint_logic.hpp の純関数にし、
+  機器を失っている間はユニットを起こさず、起こせなかったら RESUMED を出さない。
+- platform: UNVERIFIED( の印を 7 つ足す（33 から 40）。
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01K4Pd9SLvWdsKNVBBnv67GZ
+---
+ api/compose/device_info.cpp                   |  11 +-
+ api/test/api_output_device_test.cpp           |  71 ++++++++++
+ .../snd/buildtool/float_conversion.hpp        |  28 +++-
+ buildtool/src/output_profile_emit.cpp         |  24 +---
+ core/src/output_profile.cpp                   |  31 ++--
+ core/test/core_output_profile_test.cpp        |  90 ++++++++++++
+ livelink/src/client.cpp                       |   6 +-
+ livelink/test/livelink_v12_common.hpp         |  38 ++++-
+ livelink/test/livelink_v12_output_test.cpp    | 133 ++++++++++++++++++
+ livelink/test/livelink_v12_record_test.cpp    |  65 ++++++++-
+ .../src/apple/coreaudio_output_device.cpp     |  40 ++++--
+ platform/src/apple/endpoint_logic.hpp         |  19 +++
+ platform/src/windows/wasapi_endpoint_info.cpp |   2 +
+ .../windows/wasapi_notification_client.cpp    |   4 +
+ platform/test/os_glue_logic_test.cpp          |  48 +++++++
+ tool/src/output_profile_editor.cpp            |  29 ++--
+ tool/test/output_profile_router_test.cpp      |  97 +++++++++++++
+ tool/test/output_profile_values_test.cpp      |  51 +++++++
+ 18 files changed, 724 insertions(+), 63 deletions(-)
+
+diff --git a/api/compose/device_info.cpp b/api/compose/device_info.cpp
+index 52ca9d7..39156dc 100644
+--- a/api/compose/device_info.cpp
++++ b/api/compose/device_info.cpp
+@@ -25,6 +25,13 @@ bool NotNegative(double v) noexcept { return std::bit_cast<std::uint64_t>(v) <=
+ 
+ bool LatencyUsable(double v) noexcept { return std::isfinite(v) && NotNegative(v) && v < 60.0; }
+ 
++// The same latency: equal bits, or both zero (+0 and -0 are one value, so a +0 -> -0 report is no
++// change). Integer-only: on a thread with DAZ on a positive subnormal does not compare equal to 0.
++bool SameLatency(double a, double b) noexcept {
++  const std::uint64_t x = std::bit_cast<std::uint64_t>(a), y = std::bit_cast<std::uint64_t>(b);
++  return x == y || ((x | y) << 1) == 0u;
++}
++
+ std::uint32_t SourceOf(const snd_system& sys) noexcept {
+   if (sys.ownDevice == nullptr) return SND_DEVICE_INFO_SOURCE_NONE;
+   const platform::OutputBackend b = sys.ownDevice->Backend();
+@@ -173,7 +180,7 @@ bool SameDeviceState(const snd_output_device_info& a, const snd_output_device_in
+   return a.struct_size == b.struct_size && a.kind == b.kind && a.transport == b.transport &&
+          a.speaker_layout == b.speaker_layout && a.speaker_mask == b.speaker_mask &&
+          a.speaker_count == b.speaker_count && a.channels == b.channels && a.render_channels == b.render_channels &&
+-         a.sample_rate == b.sample_rate && a.flags == b.flags && a.output_latency_seconds == b.output_latency_seconds &&
++         a.sample_rate == b.sample_rate && a.flags == b.flags && SameLatency(a.output_latency_seconds, b.output_latency_seconds) &&
+          a.source == b.source && std::memcmp(a.name, b.name, SND_DEVICE_NAME_BYTES) == 0;
+ }
+ 
+@@ -208,7 +215,7 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
+ 
+   snd_output_device_info next = BuildDeviceInfo(in);
+   if (!initial && SameDeviceState(next, sys.deviceInfo)) return;
+-  if (initial || next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
++  if (initial || !SameLatency(next.output_latency_seconds, sys.deviceInfo.output_latency_seconds)) {
+     sys.core->SetOutputLatency(next.output_latency_seconds);  // 8.1: notification timing follows the device
+   }
+   next.change_count = initial ? 0u : sys.deviceInfo.change_count + 1u;
+diff --git a/api/test/api_output_device_test.cpp b/api/test/api_output_device_test.cpp
+index a7796b4..b9e0523 100644
+--- a/api/test/api_output_device_test.cpp
++++ b/api/test/api_output_device_test.cpp
+@@ -1276,3 +1276,74 @@ SND_TEST(ApiOutputDevice, LatencySignDoesNotDependOnDaz) {
+     snd::platform::RestoreFpControl(saved);
+   }
+ }
++
++// Final review, api-2: whether a reported latency changed is decided on the bits (equal bits, or both
++// zero), not by a floating-point compare, which a thread with DAZ on makes equal for 0 and a positive
++// subnormal. With DAZ off and on around snd_report_output_device and snd_update:
++//  - 0, then a positive subnormal (the smallest and the largest): one change (change_count + 1), one
++//    callback, the published latency and snd_get_output_profile_state's device_latency_seconds hold
++//    the reported bits (the second covers the core's latency, set only when the latency changed);
++//  - the same together with a kind change;
++//  - +0 then -0: no change (+0 and -0 are one value).
++SND_TEST(ApiOutputDevice, SubnormalLatencyIsAChangeWhateverDaz) {
++  auto bitsOf = [](double d) {
++    std::uint64_t b = 0;
++    std::memcpy(&b, &d, sizeof(b));
++    return b;
++  };
++  auto fromBits = [](std::uint64_t b) {
++    double d = 0;
++    std::memcpy(&d, &b, sizeof(d));
++    return d;
++  };
++  auto profileLatencyBits = [&](snd_system* sys) {
++    snd_output_profile_state s{};
++    s.struct_size = static_cast<std::uint32_t>(sizeof(s));
++    SND_CHECK_EQ(snd_get_output_profile_state(sys, &s), SND_OK);
++    return bitsOf(s.device_latency_seconds);
++  };
++  for (const bool daz : {false, true}) {
++    for (const bool kindChange : {false, true}) {
++      Rig r;
++      SND_REQUIRE_EQ(r.created, SND_OK);
++      Recorder rec;
++      Install(r.sys, &rec);
++      std::size_t calls = 0;
++      std::uint32_t count = Info(r.sys).change_count;
++      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
++      if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
++      const auto report = [&](std::uint32_t kind, double latency) {
++        const snd_output_device_report rep = Report(kind, 0x3u, "D", latency);
++        SND_CHECK_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
++        snd_update(r.sys);
++      };
++      for (const std::uint64_t sub : {0x0000000000000001ull, 0x000FFFFFFFFFFFFFull}) {
++        report(SND_DEVICE_KIND_HEADPHONES, 0.0);
++        SND_REQUIRE_EQ(rec.calls.size(), ++calls);
++        count = Info(r.sys).change_count;
++        SND_CHECK_EQ(bitsOf(Info(r.sys).output_latency_seconds), 0u);
++        report(kindChange ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_HEADPHONES, fromBits(sub));
++        SND_CHECK_MSG(rec.calls.size() == calls + 1u, "DAZ %d, kind change %d, bits %016llx: %zu callbacks (expected 1)", daz ? 1 : 0,
++                      kindChange ? 1 : 0, static_cast<unsigned long long>(sub), rec.calls.size() - calls);
++        if (rec.calls.size() != calls + 1u) break;
++        ++calls;
++        const snd_output_device_info info = Info(r.sys);
++        SND_CHECK_EQ(info.change_count, count + 1u);
++        SND_CHECK_EQ(bitsOf(rec.calls.back().output_latency_seconds), sub);
++        SND_CHECK_EQ(bitsOf(info.output_latency_seconds), sub);
++        SND_CHECK_MSG(profileLatencyBits(r.sys) == sub, "DAZ %d, kind change %d: device_latency_seconds bits %016llx, expected %016llx",
++                      daz ? 1 : 0, kindChange ? 1 : 0, static_cast<unsigned long long>(profileLatencyBits(r.sys)),
++                      static_cast<unsigned long long>(sub));
++      }
++      // +0 -> -0: the same latency.
++      report(SND_DEVICE_KIND_HEADPHONES, 0.0);
++      calls = rec.calls.size();
++      count = Info(r.sys).change_count;
++      report(SND_DEVICE_KIND_HEADPHONES, -0.0);
++      SND_CHECK_EQ(rec.calls.size(), calls);
++      SND_CHECK_EQ(Info(r.sys).change_count, count);
++      SND_CHECK_EQ(bitsOf(Info(r.sys).output_latency_seconds), 0u);
++      snd::platform::RestoreFpControl(saved);
++    }
++  }
++}
+diff --git a/buildtool/include/snd/buildtool/float_conversion.hpp b/buildtool/include/snd/buildtool/float_conversion.hpp
+index d9c107e..ca37f96 100644
+--- a/buildtool/include/snd/buildtool/float_conversion.hpp
++++ b/buildtool/include/snd/buildtool/float_conversion.hpp
+@@ -1,12 +1,15 @@
+ // Narrowing a JSON number to a float column the way the build tool writes it (bank format 2.2 OPRF, WP-09;
+ // exported for the authoring tool, WP-11, so that the tool reads a document number as the build does without a
+-// second copy of the rule).
++// second copy of the rule), and the build's range test of the OPRF float members, made on the double before the
++// narrowing (exported for the tool's editor: a number the build refuses never counts as a value).
+ #ifndef SND_BUILDTOOL_FLOAT_CONVERSION_HPP
+ #define SND_BUILDTOOL_FLOAT_CONVERSION_HPP
+ 
+ #include <bit>
+ #include <cstdint>
+ 
++#include "snd/format/bank_check.hpp"
++
+ namespace snd::buildtool {
+ 
+ // x narrowed to float with IEEE round-to-nearest-even, as without FTZ/DAZ, so the bank bytes do not
+@@ -29,6 +32,29 @@ inline float ToFloat(double x) noexcept {
+   return std::bit_cast<float>(sign | static_cast<std::uint32_t>(q));
+ }
+ 
++// The range the build accepts for an OPRF float member of a project's "outputProfile" (project-format.md),
++// in the project's units, checked on the double before the narrowing.
++struct NumberRange {
++  double lo, hi;
++};
++inline constexpr NumberRange kLatencyOffsetMsRange{-1000.0, 1000.0};
++inline constexpr NumberRange kStageAmountRange{0.0, 1.0};
++inline constexpr NumberRange kTransitionMsRange{0.0, 10000.0};
++
++// True when the finite x lies outside [lo, hi] (lo and hi are 0 or of magnitude >= FLT_MIN), as
++// without DAZ. A double subnormal compares equal to 0 under DAZ; it lies strictly between -DBL_MIN and
++// +DBL_MIN, so it is on the same side of every such bound as a float subnormal of its sign, and the
++// checker's helper places it (bank_check.hpp OutsideRangeNoDaz). -0 is 0.
++inline bool OutsideRange(double x, double lo, double hi) noexcept {
++  const std::uint64_t b = std::bit_cast<std::uint64_t>(x);
++  if ((b & 0x7FF0000000000000ull) == 0u && (b & 0x000FFFFFFFFFFFFFull) != 0u) {
++    const float sameSide = std::bit_cast<float>((b >> 63) != 0u ? 0x80000001u : 0x00000001u);
++    return bank_format::check::detail::OutsideRangeNoDaz(sameSide, static_cast<float>(lo), static_cast<float>(hi));
++  }
++  return !(x >= lo && x <= hi);
++}
++inline bool OutsideRange(double x, NumberRange r) noexcept { return OutsideRange(x, r.lo, r.hi); }
++
+ }  // namespace snd::buildtool
+ 
+ #endif  // SND_BUILDTOOL_FLOAT_CONVERSION_HPP
+diff --git a/buildtool/src/output_profile_emit.cpp b/buildtool/src/output_profile_emit.cpp
+index b56797f..3800bb5 100644
+--- a/buildtool/src/output_profile_emit.cpp
++++ b/buildtool/src/output_profile_emit.cpp
+@@ -86,19 +86,6 @@ std::string Num(double x) {
+ // the narrowing below may use a floating-point operation whose result FTZ/DAZ change (STATUS.md 5, 09:
+ // results do not depend on the calling thread's FTZ/DAZ).
+ 
+-// True when the finite x lies outside [lo, hi] (lo and hi are 0 or of magnitude >= FLT_MIN), as
+-// without DAZ. A double subnormal compares equal to 0 under DAZ; it lies strictly between -DBL_MIN and
+-// +DBL_MIN, so it is on the same side of every such bound as a float subnormal of its sign, and the
+-// checker's helper places it (bank_check.hpp OutsideRangeNoDaz). -0 is 0.
+-bool OutsideRange(double x, double lo, double hi) noexcept {
+-  const std::uint64_t b = std::bit_cast<std::uint64_t>(x);
+-  if ((b & 0x7FF0000000000000ull) == 0u && (b & 0x000FFFFFFFFFFFFFull) != 0u) {
+-    const float sameSide = std::bit_cast<float>((b >> 63) != 0u ? 0x80000001u : 0x00000001u);
+-    return bank_format::check::detail::OutsideRangeNoDaz(sameSide, static_cast<float>(lo), static_cast<float>(hi));
+-  }
+-  return !(x >= lo && x <= hi);
+-}
+-
+ // Number in [lo, hi] (checked as a double, before narrowing to float).
+ bool ReadNumber(const Project& p, const Object& o, const char* key, double lo, double hi, double def, Diagnostics& d,
+                 float* out) {
+@@ -110,7 +97,7 @@ bool ReadNumber(const Project& p, const Object& o, const char* key, double lo, d
+     p.ErrorAt(o, *v, std::string("\"") + key + "\" must be a finite number", d);
+     return false;
+   }
+-  if (OutsideRange(x, lo, hi)) {
++  if (::snd::buildtool::OutsideRange(x, lo, hi)) {
+     p.ErrorAt(o, *v, std::string("\"") + key + "\" must be in [" + Num(lo) + ", " + Num(hi) + "] (got " + v->text + ")",
+               d);
+     return false;
+@@ -138,9 +125,12 @@ bool ReadOutputProfile(const Project& p, const Object& o, Diagnostics& d, Output
+   ok = ReadName(p, o, "spatial", names::kSpatialModes, d, &r.spatialMode) && ok;
+   ok = ReadName(p, o, "latency", names::kLatencyPolicies, d, &r.latencyPolicy) && ok;
+   ok = ReadName(p, o, "stage", names::kOutputStages, d, &r.stagePreset) && ok;
+-  ok = ReadNumber(p, o, "latencyOffsetMs", -1000.0, 1000.0, 0.0, d, &r.latencyOffsetMs) && ok;
+-  ok = ReadNumber(p, o, "stageAmount", 0.0, 1.0, 1.0, d, &r.stageAmount) && ok;
+-  ok = ReadNumber(p, o, "transitionMs", 0.0, 10000.0, -1.0, d, &r.transitionMs) && ok;
++  using ::snd::buildtool::kLatencyOffsetMsRange;
++  using ::snd::buildtool::kStageAmountRange;
++  using ::snd::buildtool::kTransitionMsRange;
++  ok = ReadNumber(p, o, "latencyOffsetMs", kLatencyOffsetMsRange.lo, kLatencyOffsetMsRange.hi, 0.0, d, &r.latencyOffsetMs) && ok;
++  ok = ReadNumber(p, o, "stageAmount", kStageAmountRange.lo, kStageAmountRange.hi, 1.0, d, &r.stageAmount) && ok;
++  ok = ReadNumber(p, o, "transitionMs", kTransitionMsRange.lo, kTransitionMsRange.hi, -1.0, d, &r.transitionMs) && ok;
+   if (const Value* pv = o.doc.Find("priority"); pv != nullptr && !pv->IsNull()) {
+     std::uint64_t pr = 0;
+     if (!pv->AsU64(&pr) || pr > 0xFFFFFFFFull) {
+diff --git a/core/src/output_profile.cpp b/core/src/output_profile.cpp
+index fb12b76..30c0e80 100644
+--- a/core/src/output_profile.cpp
++++ b/core/src/output_profile.cpp
+@@ -20,11 +20,16 @@ constexpr std::uint32_t kOutputDeviceOverride = static_cast<std::uint32_t>(cmd::
+ bool SameDevice(const profile::DeviceInput& a, const profile::DeviceInput& b) noexcept {
+   return a.kind == b.kind && a.transport == b.transport && a.layout == b.layout && a.channels == b.channels;
+ }
++// Same value: equal bits, or both zero (+0 and -0 are one value). Integer-only, so a thread with DAZ on
++// decides the same as any other thread and subnormals still compare exactly.
++bool SameValue(float a, float b) noexcept {
++  const std::uint32_t x = std::bit_cast<std::uint32_t>(a), y = std::bit_cast<std::uint32_t>(b);
++  return x == y || ((x | y) & 0x7FFFFFFFu) == 0u;
++}
+ bool SameFields(const profile::Fields& a, const profile::Fields& b) noexcept {
+   return a.snapshot == b.snapshot && a.spatial == b.spatial && a.latency == b.latency && a.stage == b.stage &&
+-         std::bit_cast<std::uint32_t>(a.latencyOffsetSeconds) == std::bit_cast<std::uint32_t>(b.latencyOffsetSeconds) &&
+-         std::bit_cast<std::uint32_t>(a.stageAmount) == std::bit_cast<std::uint32_t>(b.stageAmount) &&
+-         std::bit_cast<std::uint32_t>(a.transitionSeconds) == std::bit_cast<std::uint32_t>(b.transitionSeconds);
++         SameValue(a.latencyOffsetSeconds, b.latencyOffsetSeconds) && SameValue(a.stageAmount, b.stageAmount) &&
++         SameValue(a.transitionSeconds, b.transitionSeconds);
+ }
+ // The applied profile: what reaches the sound (bank or not, bank id, resolved fields, effective
+ // spatial mode). A change of it is a switch: ramps, TRANSITIONING, change_count + 1, one event.
+@@ -125,17 +130,19 @@ std::uint32_t TransitionFrames(Impl& im, const profile::Fields& f, std::uint32_t
+   return static_cast<std::uint32_t>(std::llround(t * rate));
+ }
+ 
+-// The profile's snapshot layer: the old slot ramps to 0, the new one to 1, both from their current value.
++// The profile's snapshot layer: the new slot ramps to 1 and every other slot to 0, each from its
++// current value over this switch's frames. Every ramp that has not settled is re-timed, also one an
++// earlier, longer switch started (a fade must not outlast the TRANSITIONING of the last switch). A
++// slot already at its target with its ramp ending there is left as it is, so re-selecting the same,
++// settled snapshot changes no bit.
+ void RampSnapshot(Impl& im, std::uint32_t slot, std::uint32_t frames) noexcept {
+   OutputProfilePriv& p = im.prof;
+-  if (slot == p.snapSlot) return;
+-  if (p.snapSlot != kNoSnap) {
+-    TimedRamp& w = p.snapWeight[p.snapSlot];
+-    w = TimedRamp{RampValue(w, im.clock), 0.0f, im.clock, frames, 0u};
+-  }
+-  if (slot != kNoSnap) {
+-    TimedRamp& w = p.snapWeight[slot];
+-    w = TimedRamp{RampValue(w, im.clock), 1.0f, im.clock, frames, 0u};
++  for (std::uint32_t s = 0; s < im.cfg.snapCap; ++s) {
++    const float target = s == slot ? 1.0f : 0.0f;
++    TimedRamp& w = p.snapWeight[s];
++    const float cur = RampValue(w, im.clock);
++    if (cur == target && w.to == target) continue;
++    w = TimedRamp{cur, target, im.clock, frames, 0u};
+   }
+   p.snapSlot = slot;
+ }
+diff --git a/core/test/core_output_profile_test.cpp b/core/test/core_output_profile_test.cpp
+index e119047..7a0b079 100644
+--- a/core/test/core_output_profile_test.cpp
++++ b/core/test/core_output_profile_test.cpp
+@@ -1691,3 +1691,93 @@ SND_TEST(CoreOutputProfile, SnapOfANeutralStartStateIsConsumed) {
+     SND_CHECK(Transitioning(s));
+   }
+ }
++
++// Final review, livelink-1: a switch re-times every profile-snapshot ramp that has not settled with
++// its own frames, so no fade of an earlier, longer switch outlasts the TRANSITIONING of the last one.
++// Once TRANSITIONING clears, the DC level on Sfx no longer changes (bit for bit), in both chains:
++//   (1) A (snapshot Quiet, 20 ms) -> B (no snapshot, 1000 ms) -> C (no snapshot, authored 0 ms);
++//   (2) X (no snapshot) -> B (Quiet, 1000 ms) -> A (the same Quiet, 20 ms).
++// The rows match kinds whose built-in is neutral (SPEAKERS, LINE_OUT, EXTERNAL_DAC, CAR_AUDIO), so
++// the snapshot layer is the only thing that moves the level. B is left after 2 blocks, so without
++// the re-timing its ramp (188 blocks) would still run for about 185 blocks.
++SND_TEST(CoreOutputProfile, OlderSnapshotFadesEndWithTheLastSwitch) {
++  for (int chain = 0; chain < 2; ++chain) {
++    Rig r(Config());
++    SND_REQUIRE_EQ(r.created, SND_OK);
++    SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
++    pf::Candidate rows[4] = {Row(0x71u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.02f),
++                             Row(0x72u, SND_DEVICE_KIND_LINE_OUT, chain == 0 ? 0u : kQuiet, 1.0f),
++                             Row(0x73u, SND_DEVICE_KIND_EXTERNAL_DAC, 0u, 0.0f),
++                             Row(0x74u, SND_DEVICE_KIND_CAR_AUDIO, 0u, 0.02f)};
++    for (std::uint32_t i = 0; i < 4; ++i) rows[i].row = i;
++    r.sys->SetOutputProfileRowsForTesting(rows, 4u);
++    SND_REQUIRE(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
++    r.Steps(8);
++    const float ref = r.At(r.Frames() - 1, 0);  // no device reported: neutral, no snapshot
++    SND_REQUIRE(ref > 0.1f);
++    // The first profile, settled: A in chain 1, X in chain 2.
++    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(chain == 0 ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_CAR_AUDIO)), SND_OK);
++    r.Step();
++    for (std::uint32_t k = 0; k < 400 && Transitioning(r.State()); ++k) r.Step();
++    SND_REQUIRE(!Transitioning(r.State()));
++    r.Steps(4);
++    // B for 2 blocks, then the short last switch (C in chain 1, A in chain 2).
++    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_LINE_OUT)), SND_OK);
++    r.Steps(2);
++    SND_REQUIRE_EQ(r.State().profile, 0x72u);
++    const std::uint32_t count = r.State().change_count;
++    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(chain == 0 ? SND_DEVICE_KIND_EXTERNAL_DAC : SND_DEVICE_KIND_SPEAKERS)), SND_OK);
++    r.Step();
++    SND_REQUIRE_EQ(r.State().change_count, count + 1u);
++    std::uint32_t waited = 0;
++    while (Transitioning(r.State()) && waited < 400) {
++      r.Step();
++      ++waited;
++    }
++    SND_REQUIRE(!Transitioning(r.State()));
++    // The level of the next block's start is the target evaluated at the end of this block: one more
++    // block, then every sample of the following 250 blocks equals it.
++    r.Step();
++    const std::size_t from = r.Frames();
++    r.Steps(250);
++    std::size_t changed = 0;
++    for (std::size_t f = from; f < r.Frames(); ++f) {
++      changed += std::bit_cast<std::uint32_t>(r.At(f, 0)) != std::bit_cast<std::uint32_t>(r.At(from - 1, 0)) ? 1u : 0u;
++    }
++    SND_CHECK_MSG(changed == 0u, "chain %d: %zu samples of 250 blocks changed after TRANSITIONING cleared (%u blocks after the last switch)",
++                  chain + 1, changed, waited + 1u);
++    // And the level is the one the last profile asks for: no snapshot (0 dB) in chain 1, Quiet in chain 2.
++    SND_CHECK_NEAR(r.At(from, 0) / ref, Gain(chain == 0 ? 0.0 : 1.0), 2e-5);
++    r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
++    r.Step();
++  }
++}
++
++// Re-selecting the same, settled snapshot (a switch whose only change is the transition time) changes
++// no sample: the slot is at its target and its ramp ends there, so the switch leaves it alone.
++SND_TEST(CoreOutputProfile, SettledSnapshotIsLeftAloneBySwitches) {
++  Rig r(Config());
++  SND_REQUIRE_EQ(r.created, SND_OK);
++  SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
++  pf::Candidate rows[2] = {Row(0x81u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.02f), Row(0x82u, SND_DEVICE_KIND_LINE_OUT, kQuiet, 1.0f)};
++  rows[1].row = 1;
++  r.sys->SetOutputProfileRowsForTesting(rows, 2u);
++  SND_REQUIRE(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
++  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
++  r.Step();
++  for (std::uint32_t k = 0; k < 400 && Transitioning(r.State()); ++k) r.Step();
++  r.Steps(2);
++  const std::size_t from = r.Frames();
++  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_LINE_OUT)), SND_OK);
++  r.Step();
++  SND_CHECK_EQ(r.State().profile, 0x82u);
++  SND_CHECK(Transitioning(r.State()));  // a switch all the same (another row)
++  r.Steps(20);
++  std::size_t changed = 0;
++  for (std::size_t f = from; f < r.Frames(); ++f) {
++    changed += std::bit_cast<std::uint32_t>(r.At(f, 0)) != std::bit_cast<std::uint32_t>(r.At(from - 1, 0)) ? 1u : 0u;
++  }
++  SND_CHECK_MSG(changed == 0u, "%zu samples changed", changed);
++  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
++  r.Step();
++}
+diff --git a/livelink/src/client.cpp b/livelink/src/client.cpp
+index 805b85b..bd6b0c5 100644
+--- a/livelink/src/client.cpp
++++ b/livelink/src/client.cpp
+@@ -203,9 +203,9 @@ struct Client::Impl final : FrameReader::Handler {
+     if (seqOut == 0u) seqOut = 1u;  // 0 means "no seq" in the API
+     return seqOut++;
+   }
+-  // How many seqs ago `seq` was issued (1 = the last one). A seq this client never issued (at or after
+-  // seqOut) wraps to a large age: it counts as the oldest. Mutex held.
+-  std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return seqOut - seq; }
++  // How many seqs ago `seq` was issued (0 = the last one). A seq this client never issued (at or after
++  // seqOut, the next one included) wraps to a large age: it counts as the oldest. Mutex held.
++  std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return (seqOut - 1u) - seq; }
+   std::uint32_t QueueLocked(bool control, MessageType type, bool wantAck, const void* a, std::uint32_t na,
+                             const void* b = nullptr, std::uint32_t nb = 0) noexcept {
+     if (conn == nullptr) return 0;
+diff --git a/livelink/test/livelink_v12_common.hpp b/livelink/test/livelink_v12_common.hpp
+index 585a0b3..4c3233f 100644
+--- a/livelink/test/livelink_v12_common.hpp
++++ b/livelink/test/livelink_v12_common.hpp
+@@ -8,6 +8,11 @@
+ // and, when asked, OPRF rows:
+ //   "HpRow"  kindMask HEADPHONES, spatial PAN, stage COMPACT_SPEAKER 0.5, transition 20 ms
+ //   "TvRow"  kindMask HDMI, spatial PAN, stage TELEVISION 1.0, transition not authored
++// and, when asked (snapRows), a snapshot "Quiet" (Sfx -12 dB) and three rows on kinds whose built-in is
++// neutral (every other field INHERIT):
++//   "SnapRow"  kindMask SPEAKERS, snapshot Quiet, transition 20 ms
++//   "LongRow"  kindMask LINE_OUT, no snapshot, transition 1000 ms
++//   "ShortRow" kindMask EXTERNAL_DAC, no snapshot, transition 0 ms (the shortest fade)
+ #ifndef SND_LIVELINK_TEST_V12_COMMON_HPP
+ #define SND_LIVELINK_TEST_V12_COMMON_HPP
+ 
+@@ -29,6 +34,10 @@ namespace co = bf::col;
+ inline constexpr snd::Id kHpRow = HashId("HpRow");
+ inline constexpr snd::Id kTvRow = HashId("TvRow");
+ inline constexpr snd::Id kNoise3d = HashId("Noise3d");
++inline constexpr snd::Id kQuietSnap = HashId("Quiet");
++inline constexpr snd::Id kSnapRow = HashId("SnapRow");
++inline constexpr snd::Id kLongRow = HashId("LongRow");
++inline constexpr snd::Id kShortRow = HashId("ShortRow");
+ inline constexpr std::uint32_t kNoiseFrames = 4800;
+ 
+ inline std::uint32_t Bit(std::uint32_t v) { return 1u << v; }
+@@ -50,7 +59,7 @@ inline std::vector<float> NoiseSamples() {
+ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial = SND_SPATIAL_MODE_PAN,
+                                              std::uint32_t hpLatency = SND_LATENCY_POLICY_INHERIT,
+                                              std::uint32_t hpStage = SND_OUTPUT_STAGE_COMPACT_SPEAKER,
+-                                             std::uint32_t knobScope = 0u) {
++                                             std::uint32_t knobScope = 0u, bool snapRows = false) {
+   bt::BankWriter w;
+   bt::TableBuilder ev(bf::chunk::EVNT), tr(bf::chunk::TRAK), cl(bf::chunk::CLIP), bu(bf::chunk::BUSS),
+       as(bf::chunk::ASST), pa(bf::chunk::PARM), op(bf::chunk::OPRF);
+@@ -106,13 +115,13 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial
+   pa.F32(co::PARM_maxValue, r, 1.0f);
+   if (knobScope != 0u) pa.U32(co::PARM_scopeMask, r, knobScope);
+   auto row = [&](snd::Id id, std::uint32_t kindMask, std::uint32_t spatial, std::uint32_t latency, std::uint32_t stage,
+-                 float amount, float transitionMs) {
++                 float amount, float transitionMs, snd::Id snapshot = 0u) {
+     const std::uint32_t o = op.AddRow();
+     op.U32(co::OPRF_id, o, id);
+     op.U32(co::OPRF_kindMask, o, kindMask);
+     op.U32(co::OPRF_transportMask, o, 0u);
+     op.U32(co::OPRF_layoutMask, o, 0u);
+-    op.U32(co::OPRF_snapshot, o, 0u);
++    op.U32(co::OPRF_snapshot, o, snapshot);
+     op.U32(co::OPRF_spatialMode, o, spatial);
+     op.U32(co::OPRF_latencyPolicy, o, latency);
+     op.F32(co::OPRF_latencyOffsetMs, o, 0.0f);
+@@ -127,6 +136,14 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial
+     row(kTvRow, Bit(SND_DEVICE_KIND_HDMI), SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_TELEVISION,
+         1.0f, -1.0f);
+   }
++  if (snapRows) {
++    row(kSnapRow, Bit(SND_DEVICE_KIND_SPEAKERS), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
++        SND_OUTPUT_STAGE_INHERIT, 1.0f, 20.0f, kQuietSnap);
++    row(kLongRow, Bit(SND_DEVICE_KIND_LINE_OUT), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
++        SND_OUTPUT_STAGE_INHERIT, 1.0f, 1000.0f);
++    row(kShortRow, Bit(SND_DEVICE_KIND_EXTERNAL_DAC), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
++        SND_OUTPUT_STAGE_INHERIT, 1.0f, 0.0f);
++  }
+   w.AddTable(ev);
+   w.AddTable(tr);
+   w.AddTable(cl);
+@@ -134,7 +151,20 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial
+   w.AddTable(as);
+   w.AddBlob(bf::chunk::WAVE, wave);
+   w.AddTable(pa);
+-  if (rows) w.AddTable(op);
++  if (rows || snapRows) w.AddTable(op);
++  if (snapRows) {
++    bt::TableBuilder sn(bf::chunk::SNAP), sv(bf::chunk::SNPV);
++    const std::uint32_t q = sn.AddRow(), v = sv.AddRow();
++    sn.U32(co::SNAP_id, q, kQuietSnap);
++    sn.U32(co::SNAP_valueFirst, q, 0u);
++    sn.U32(co::SNAP_valueCount, q, 1u);
++    sv.U32(co::SNPV_targetKind, v, 0u);  // bus volume of row 0 (Sfx)
++    sv.U32(co::SNPV_targetRow, v, 0u);
++    sv.U32(co::SNPV_paramIndex, v, 0u);
++    sv.F32(co::SNPV_value, v, -12.0f);
++    w.AddTable(sn);
++    w.AddTable(sv);
++  }
+   bt::BankHeaderInfo hi;
+   hi.bankId = kBankId;
+   hi.projectBuildHash = kProjectHash;
+diff --git a/livelink/test/livelink_v12_output_test.cpp b/livelink/test/livelink_v12_output_test.cpp
+index 9b474b7..1e6db97 100644
+--- a/livelink/test/livelink_v12_output_test.cpp
++++ b/livelink/test/livelink_v12_output_test.cpp
+@@ -1502,6 +1502,83 @@ SND_TEST(LivelinkV12Live, EveryOprfColumnReselectsAlone) {
+   }
+ }
+ 
++// Final review, core-3: +0 and -0 are one value. A live write that only flips the sign of a zero in the
++// stageAmount, transitionMs or latencyOffsetMs cell of the active row is no switch: change_count is
++// kept, TRANSITIONING stays clear and no OutputProfile event is posted (D-228: change_count counts
++// changes of what is applied). Each cell is first set to +0 by a real switch (counted), then flipped
++// to -0 and back to +0; the write itself lands (ReadCell answers the written bits).
++SND_TEST(LivelinkV12Live, SignOfAZeroCellIsNoSwitch) {
++  Game g(Config(), true);
++  SND_CHECK_EQ(g.Ack(g.client->SetProfilerMask(ll::kProfEventLog, 0, true)), SND_OK);
++  SND_REQUIRE_EQ(g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)),
++                 SND_OK);
++  SND_REQUIRE(g.Until([](const snd_output_profile_state& s) {
++    return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
++  }));
++  std::vector<ll::LogSample> log(8192);
++  std::uint32_t markers = 0;
++  auto eventsUpToMarker = [&]() -> std::uint32_t {  // OutputProfile entries before the n-th "Blip" Play
++    SND_CHECK(g.f.sys->Play(HashId("Blip"), snd_emitter_handle{0}, nullptr).value != 0u);
++    ++markers;
++    std::uint32_t profile = 0;
++    const bool seen = g.f.StepUntil([&] {
++      const std::uint32_t n = g.client->CopyEventLog(log.data(), static_cast<std::uint32_t>(log.size()));
++      std::uint32_t plays = 0;
++      profile = 0;
++      for (std::uint32_t i = 0; i < n && i < log.size() && plays < markers; ++i) {
++        const ll::LogEntry& e = log[i].entry;
++        if (e.kind == static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile)) ++profile;
++        if (e.kind == (0x8000u | static_cast<std::uint32_t>(cmd::CommandType::Play)) && e.id == HashId("Blip")) ++plays;
++      }
++      return plays >= markers;
++    });
++    SND_CHECK(seen);
++    return profile;
++  };
++  auto cellBits = [&](std::uint32_t column) -> std::uint64_t {
++    const std::uint32_t seq = g.client->ReadCell(Cell(kHpRow, bf::chunk::OPRF, column));
++    ll::CellValue cv{};
++    SND_CHECK(seq != 0u && g.f.StepUntil([&] { return g.client->TakeCell(seq, &cv); }));
++    return cv.current;
++  };
++  struct Case {
++    const char* what;
++    std::uint32_t column;
++  };
++  const Case cases[] = {{"stageAmount", co::OPRF_stageAmount},
++                        {"transitionMs", co::OPRF_transitionMs},
++                        {"latencyOffsetMs", co::OPRF_latencyOffsetMs}};
++  for (const Case& k : cases) {
++    // +0 (a real switch for stageAmount 0.5 and transitionMs 20; latencyOffsetMs is +0 in the bank).
++    const snd_output_profile_state start = g.State();
++    SND_CHECK_MSG(g.Ack(g.client->SetValue(OprfCell(kHpRow, k.column, static_cast<std::uint32_t>(ll::ValueType::F32), 0u))) ==
++                      SND_OK,
++                  "%s", k.what);
++    if (k.column != co::OPRF_latencyOffsetMs) {
++      SND_CHECK_MSG(g.Until([&](const snd_output_profile_state& s) { return s.change_count == start.change_count + 1u; }),
++                    "%s: setting +0 did not switch", k.what);
++    }
++    SND_REQUIRE(g.Settled());
++    for (const std::uint32_t bits : {0x80000000u, 0x00000000u}) {
++      const std::uint32_t eventsBefore = eventsUpToMarker();
++      const snd_output_profile_state before = g.State();
++      SND_CHECK_MSG(g.Ack(g.client->SetValue(OprfCell(kHpRow, k.column, static_cast<std::uint32_t>(ll::ValueType::F32), bits))) ==
++                        SND_OK,
++                    "%s %08x", k.what, bits);
++      SND_CHECK_MSG(cellBits(k.column) == bits, "%s: the cell does not hold %08x", k.what, bits);
++      for (int b = 0; b < 8; ++b) {
++        g.f.Step();
++        const snd_output_profile_state s = g.State();
++        SND_CHECK_MSG(s.change_count == before.change_count && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u,
++                      "%s -> %08x, block %d: change_count %u (before %u), flags 0x%x", k.what, bits, b, s.change_count,
++                      before.change_count, s.flags);
++      }
++      SND_CHECK_MSG(eventsUpToMarker() == eventsBefore, "%s -> %08x: an OutputProfile event was posted", k.what, bits);
++      SND_CHECK_EQ(g.State().profile, kHpRow);
++    }
++  }
++}
++
+ // The order the Client keeps OutputStates in is the order it issued the query seqs: an OutputState
+ // whose seq this client never issued (a peer's mistake, or a fuzzer) counts as the oldest and does not
+ // hide the answer to a real query; the answer to a later query replaces the stored one.
+@@ -1557,3 +1634,59 @@ SND_TEST(LivelinkV12Compat, OutputStateOfASeqNeverIssuedIsTheOldest) {
+   SND_CHECK_EQ(latest(5), 4u);  // an older query's answer does not
+   ll::Client::Destroy(c);
+ }
++
++// Final review, livelink-3: the next seq the client will issue (q1 + 1 right after QueryOutput gave
++// q1) is a seq this client never issued as well, so it counts as the oldest (§9.3): after the real
++// answer to q1, a state carrying q1 + 1 does not replace it, and the query that then gets q1 + 1 is
++// not taken as answered before its own reply comes. No heartbeat Ping takes a seq in between (the
++// heartbeat and the timeout are longer than the test), so the next QueryOutput is q1 + 1.
++SND_TEST(LivelinkV12Compat, OutputStateOfTheNextSeqIsTheOldest) {
++  ll::MemoryLink link;
++  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 20));
++  ll::ClientDesc cd = MemoryClient(link);
++  cd.heartbeatMs = 600000u;
++  cd.timeoutMs = 600000u;
++  ll::Client* c = nullptr;
++  SND_REQUIRE_EQ(ll::Client::Create(cd, &c), SND_OK);
++  SND_REQUIRE_EQ(c->Start(), SND_OK);
++  RawGame game;
++  SND_REQUIRE(game.Accept(link.acceptor()));
++  const RawGame::Frame* hello = game.WaitFor(MT::Hello);
++  SND_REQUIRE(hello != nullptr);
++  ll::HelloReply r{};
++  r.protocolMajor = 1;
++  r.protocolMinor = 2;
++  r.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
++  r.runtimeBuildHash = kProjectHash;
++  SND_REQUIRE(game.Send(MT::HelloReply, &r, sizeof(r), hello->header.seq));
++  SND_REQUIRE(c->WaitReady(2000));
++  auto stateWith = [](std::uint32_t profile) {
++    snd_output_profile_state s{};
++    s.struct_size = 96;
++    s.profile = profile;
++    return s;
++  };
++  auto latest = [&](std::uint64_t count) -> std::uint32_t {  // the stored profile once `count` states arrived
++    SND_CHECK(WaitFor([&] { return c->Sequences().outputStates >= count; }));
++    snd_output_profile_state s{};
++    return c->LatestOutputState(&s) ? s.profile : 0u;
++  };
++  const std::uint32_t q1 = c->QueryOutput(false);
++  SND_REQUIRE(q1 != 0u);
++  snd_output_profile_state s = stateWith(1u);
++  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
++  SND_CHECK_EQ(latest(1), 1u);
++  s = stateWith(2u);
++  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1 + 1u));
++  SND_CHECK_EQ(latest(2), 1u);  // still the real answer
++  const std::uint32_t q2 = c->QueryOutput(false);
++  SND_REQUIRE_EQ(q2, q1 + 1u);
++  snd_output_profile_state got{};
++  SND_CHECK(!c->WaitOutputState(q2, 50, &got));  // q2 is not answered yet
++  s = stateWith(3u);
++  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q2));
++  SND_CHECK_EQ(latest(3), 3u);
++  SND_CHECK(c->WaitOutputState(q2, 2000, &got));
++  SND_CHECK_EQ(got.profile, 3u);
++  ll::Client::Destroy(c);
++}
+diff --git a/livelink/test/livelink_v12_record_test.cpp b/livelink/test/livelink_v12_record_test.cpp
+index b094396..dc2802e 100644
+--- a/livelink/test/livelink_v12_record_test.cpp
++++ b/livelink/test/livelink_v12_record_test.cpp
+@@ -112,8 +112,9 @@ struct Replayed {
+ // Replay with the host's config `cfg` (as the tool's ReplayConfigFor builds it); applyHelper: the
+ // recorded config through ApplyRecordedOutputConfig first.
+ // rows: the replay host loads the bank with the OPRF rows (a recording made with them).
++// snapRows: the bank also has the snapshot and its rows (ProfileBank's snapRows).
+ void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp, bool applyStart = true,
+-            bool rows = false) {
++            bool rows = false, bool snapRows = false) {
+   {  // the four values the helper writes come from the recording (an Info() before Create needs a parse)
+     ll::RecordReader rr(rec.bytes.data(), rec.bytes.size());
+     ll::RecordItem it;
+@@ -139,7 +140,8 @@ void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp,
+   {
+     Fixture f(Hooks::Replay, cfg, r);
+     SND_REQUIRE_EQ(f.created, SND_OK);
+-    f.Load(ProfileBank(rows));
++    f.Load(snapRows ? ProfileBank(rows, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0u, true)
++                    : ProfileBank(rows));
+     const std::uint64_t lead = r->Info().leadBlocks;
+     SND_REQUIRE(f.sys->LastBlock().block + 1u + lead <= r->Info().firstBlock);
+     while (f.sys->LastBlock().block + 1u + lead < r->Info().firstBlock) f.Step();
+@@ -787,6 +789,7 @@ namespace {
+ // sound before it, with or without waiting for the end of a profile switch before StartRecording.
+ struct MidRunPlan {
+   bool rows = false;         // the bank has the OPRF rows (the replay must load the same bank)
++  bool snapRows = false;     // the bank has the snapshot and its rows (ProfileBank's snapRows)
+   bool tone = false;         // "Tone" plays before the recording (stopped before it starts)
+   bool waitSettled = true;   // StartRecording only once no profile switch runs
+   int blocks = 48;           // rendered blocks after the scene; a closing command keeps them all recorded
+@@ -797,7 +800,9 @@ void RecordMidRunWith(const MidRunPlan& plan, MidRun* m) {
+   SND_REQUIRE_EQ(f.created, SND_OK);
+   Track& t = m->rec.track;
+   m->rec.blockSamples = f.sys->BlockFrames() * f.sys->OutputChannels();
+-  LoadT(f, t, ProfileBank(plan.rows));
++  LoadT(f, t,
++        plan.snapRows ? ProfileBank(plan.rows, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0u, true)
++                      : ProfileBank(plan.rows));
+   SND_REQUIRE_EQ(f.StartServer(), SND_OK);
+   ll::Client* c = nullptr;
+   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+@@ -999,6 +1004,60 @@ SND_TEST(LivelinkV12Record, RecordingStartedInsideATransitionCountsAsLostState)
+   }
+ }
+ 
++// Final review, livelink-1: a profile-snapshot fade an earlier, longer switch started is re-timed by the
++// next switch, so it never outlasts TRANSITIONING. SnapRow (snapshot Quiet, 20 ms), then LongRow (no
++// snapshot, 1000 ms) for 2 blocks, then ShortRow (no snapshot, shortest fade); the recording starts a
++// few blocks after TRANSITIONING clears. Nothing is lost (no switch runs), and the replay is bit for bit
++// the recorded run in every recorded block, audio and state (change_count and transition_seconds
++// aside, §9.5). Without the re-timing, Quiet kept fading out over LongRow's 1000 ms while the
++// recording ran, and the replay, which starts settled, differed.
++SND_TEST(LivelinkV12Record, OlderSnapshotFadeEndsBeforeAMidRunRecording) {
++  MidRun m;
++  MidRunPlan plan;
++  plan.snapRows = true;
++  plan.tone = true;  // the Sfx bus carries sound while the profiles switch
++  plan.before = [&](Fixture& f, ll::Client&, const std::function<std::int32_t(std::uint32_t)>&) {
++    const auto device = [&](std::uint32_t kind) {
++      SND_REQUIRE_EQ(f.sys->SetOutputDevice(Dev(kind, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)), SND_OK);
++    };
++    device(SND_DEVICE_KIND_SPEAKERS);
++    SND_REQUIRE(UntilT(f, m.rec.track, [&] {
++      const snd_output_profile_state s = StateOf(*f.sys);
++      return s.profile == kSnapRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
++    }));
++    device(SND_DEVICE_KIND_LINE_OUT);
++    SND_REQUIRE(UntilT(f, m.rec.track, [&] { return StateOf(*f.sys).profile == kLongRow; }));
++    StepT(f, m.rec.track);
++    device(SND_DEVICE_KIND_EXTERNAL_DAC);
++    SND_REQUIRE(UntilT(f, m.rec.track, [&] {
++      const snd_output_profile_state s = StateOf(*f.sys);
++      return s.profile == kShortRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
++    }));
++    for (int i = 0; i < 3; ++i) StepT(f, m.rec.track);
++  };
++  RecordMidRunWith(plan, &m);
++  SND_CHECK_EQ(BeginOf(m.rec.bytes).lostState, 0u);
++  Replayed rp;
++  Replay(m.rec, BaseConfig(), true, &rp, true, false, true);
++  SND_REQUIRE_EQ(rp.created, SND_OK);
++  SND_CHECK_EQ(rp.info.lostState, 0u);
++  SND_CHECK(rp.reproduces);
++  SND_REQUIRE(rp.states.size() >= 49u);  // the scene's 48 blocks and the closing one
++  for (const snd_output_profile_state& s : rp.states) SND_CHECK_EQ(s.profile, kShortRow);
++  SND_CHECK_MSG(StateDifferences(m.rec, rp, true, true) == 0u, "%zu blocks of state differ",
++                StateDifferences(m.rec, rp, true, true));
++  // Every recorded block, one by one.
++  const std::size_t from = static_cast<std::size_t>(rp.info.firstBlock) * m.rec.blockSamples;
++  std::size_t blocks = 0;
++  for (std::size_t b = 0; b < rp.states.size(); ++b) {
++    const std::size_t at = b * m.rec.blockSamples;
++    SND_REQUIRE(m.rec.out.size() >= from + at + m.rec.blockSamples && rp.out.size() >= at + m.rec.blockSamples);
++    blocks += std::memcmp(&m.rec.out[from + at], &rp.out[at], m.rec.blockSamples * sizeof(float)) != 0 ? 1u : 0u;
++  }
++  SND_CHECK_MSG(blocks == 0u, "%zu of %zu recorded blocks differ (%zu samples)", blocks, rp.states.size(),
++                AudioDifferences(m.rec, rp));
++}
++
+ // Findings replay-4 and replay-3 (M9, M13): a mid-run recording whose only non-default input is the
+ // player offset, with the DEVICE latency policy (no device reported: the built-in neutral profile),
+ // where the reported latency_offset_seconds is the player offset itself. -0 is not what a fresh System
+diff --git a/platform/src/apple/coreaudio_output_device.cpp b/platform/src/apple/coreaudio_output_device.cpp
+index 5fc78b9..71bc6db 100644
+--- a/platform/src/apple/coreaudio_output_device.cpp
++++ b/platform/src/apple/coreaudio_output_device.cpp
+@@ -290,6 +290,9 @@ bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void
+   // the read is queued (dispatch_async_f) and handled after control_ is released. Following the
+   // default, RefreshRoute's Retarget moves the device listeners onto the real device before
+   // MacQueryEndpoint reads it.
++  // UNVERIFIED(not built, not run on a Mac): that the HAL delivers a property change made during
++  // the read to a listener added before the read. The same fact holds up the rebuild path in
++  // ProcessEvents (watch_.Retarget before BuildUnit, when the chosen device's UID is back).
+   watch_.Start(followDefault_ ? 0 : device_, &CoreAudioOutputDevice::OnOsEvent, this);
+ #endif
+   if (!BuildUnit()) {
+@@ -313,11 +316,17 @@ bool CoreAudioOutputDevice::Start() {
+   wantRunning_ = true;
+ #if TARGET_OS_IPHONE
+   if (interrupted_) {
+-    // The app asks to resume after an interruption that did not say ShouldResume.
++    // The app asks to resume after an interruption that did not say ShouldResume. While the device
++    // is lost the unit is not started (the lost-state path starts it when the device is back); the
++    // suspension ends only when no start is needed or the start succeeded (endpoint_logic.hpp).
++    // UNVERIFIED(not built: no Apple SDK here): this call site is only reviewed; IosResumePlan is
++    // tested on Linux.
+     if (manageSession_ && !session_.Reactivate()) return false;
+-    interrupted_ = false;
+     unit_.Stop();  // the system stopped it; reset our flag
+-    if (!StartUnit()) return false;
++    const IosResumePlan plan = IosStartWhileInterruptedAction(lost_.lost);
++    const bool started = plan.startUnit && StartUnit();
++    if (!IosResumeCommits(plan, started)) return false;
++    interrupted_ = false;
+     PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
+     return true;
+   }
+@@ -421,12 +430,19 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
+     // An ended without a preceding began (not interrupted) does nothing.
+     if (!began && interrupted_ && session_.LastInterruptionShouldResume()) {
+       // Ended with ShouldResume: reactivate and continue. Without it the
+-      // device stays SUSPENDED until the app calls Start() again.
++      // device stays SUSPENDED until the app calls Start() again. While the device is lost the unit
++      // is not started (the lost-state path starts it when the device is back); a start that fails
++      // posts nothing and the device stays SUSPENDED (endpoint_logic.hpp IosResumePlan).
++      // UNVERIFIED(not built: no Apple SDK here): this call site is only reviewed; IosResumePlan is
++      // tested on Linux.
+       if (!manageSession_ || session_.Reactivate()) {
+-        interrupted_ = false;
+         unit_.Stop();  // reset our started flag; the unit was stopped by the system
+-        if (wantRunning_) StartUnit();
+-        PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
++        const IosResumePlan plan = IosInterruptionEndAction(lost_.lost, wantRunning_);
++        const bool started = plan.startUnit && StartUnit();
++        if (IosResumeCommits(plan, started)) {
++          interrupted_ = false;
++          PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
++        }
+       }
+     }
+   }
+@@ -471,8 +487,12 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
+                     (bits & kMacDeviceDied) != 0u, (bits & kMacDeviceFormat) != 0u,
+                     (bits & kMacDeviceEndpoint) != 0u, followDefault_);
+   if (plan.DefaultRuns(LostStateIsGone(lost_))) {
+-    // DefaultOutput already moved to the new device; adopt its format. After a failed
+-    // re-initialisation the unit is re-initialised also with the same channel count.
++    // Adopt the new default's format; after a failed re-initialisation the unit is re-initialised
++    // also with the same channel count. The new device is read from the DefaultOutput unit.
++    // UNVERIFIED(not run on a Mac): that the DefaultOutput AUHAL's kAudioOutputUnitProperty_CurrentDevice
++    // already names the new default output when this default-change event is handled (O20). If it
++    // does not, the previous device's kind and name stay published here and in RefreshRoute, which
++    // reads the same property when following the default.
+     const AudioObjectID dev = unit_.CurrentDevice();
+     MacDeviceInfo info;
+     std::uint32_t want = 0;
+@@ -499,6 +519,8 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
+     if (MacFindDeviceByUid(deviceUid_, &dev)) {
+       // The same device (UID) is back with a new object id: rebuild on it. The listeners move first
+       // (fix apple-2): a change during BuildUnit's read is queued and handled afterwards.
++      // UNVERIFIED(not run on a Mac): as in Open, that the HAL delivers a change made during the read
++      // to the listener moved before it.
+       StopUnit();
+       unit_.Dispose();
+       device_ = dev;
+diff --git a/platform/src/apple/endpoint_logic.hpp b/platform/src/apple/endpoint_logic.hpp
+index 0b6c4c1..3dba115 100644
+--- a/platform/src/apple/endpoint_logic.hpp
++++ b/platform/src/apple/endpoint_logic.hpp
+@@ -138,6 +138,25 @@ inline IosRouteAction PlanIosRouteChange(std::uint32_t reason, bool mediaLost, b
+   return IosRouteAction::Refresh;
+ }
+ 
++// ---- iOS: resuming after an interruption ----
++//
++// Two places resume a suspended (interrupted) device: an interruption that ended with ShouldResume,
++// and the app's Start() after an interruption that did not say it (final review, platform-4).
++//   startUnit  whether the unit is started: not while the device is lost (the lost-state path starts
++//              it when the device is back: a re-initialisation or the media-services rebuild), and
++//              not when the app does not want it running (an ended interruption only);
++//   commits    whether the suspension ends (interrupted cleared, RESUMED posted): always without a
++//              start; with a start only when it succeeded (a failed start posts nothing and the
++//              device stays suspended; Start() then returns false).
++struct IosResumePlan {
++  bool startUnit;
++};
++constexpr IosResumePlan IosInterruptionEndAction(bool lost, bool wantRunning) noexcept {
++  return IosResumePlan{!lost && wantRunning};
++}
++constexpr IosResumePlan IosStartWhileInterruptedAction(bool lost) noexcept { return IosResumePlan{!lost}; }
++constexpr bool IosResumeCommits(IosResumePlan plan, bool started) noexcept { return !plan.startUnit || started; }
++
+ // ---- macOS: the bits of one ProcessEvents pass ----
+ //
+ // The glue asks each step at the point where it runs, with the lost state of that moment: the
+diff --git a/platform/src/windows/wasapi_endpoint_info.cpp b/platform/src/windows/wasapi_endpoint_info.cpp
+index 8c20eb2..51e2ca8 100644
+--- a/platform/src/windows/wasapi_endpoint_info.cpp
++++ b/platform/src/windows/wasapi_endpoint_info.cpp
+@@ -137,6 +137,8 @@ void ReadTopology(IMMDevice* dev, bool needBus, WindowsEndpointRaw* raw) noexcep
+   if (FAILED(part->Activate(CLSCTX_INPROC_SERVER, kIidIKsJackDescription, jacks.PutVoid())) || !jacks) return;
+   UINT count = 0;
+   if (FAILED(jacks->GetJackCount(&count)) || count == 0u) return;
++  // UNVERIFIED(not run on Windows): that jack 0 of the connected part describes this endpoint (a
++  // part with several jacks is read through its first one only).
+   KSJACK_DESCRIPTION desc;
+   std::memset(&desc, 0, sizeof(desc));
+   if (FAILED(jacks->GetJackDescription(0, &desc))) return;
+diff --git a/platform/src/windows/wasapi_notification_client.cpp b/platform/src/windows/wasapi_notification_client.cpp
+index 10a3525..0932193 100644
+--- a/platform/src/windows/wasapi_notification_client.cpp
++++ b/platform/src/windows/wasapi_notification_client.cpp
+@@ -61,6 +61,10 @@ HRESULT STDMETHODCALLTYPE NotificationClient::OnPropertyValueChanged(LPCWSTR dev
+   // a property the device info is built from (a kind can change without a
+   // format change: "Configure speakers", a re-tasked jack) is only remembered
+   // here; the device thread re-reads the store (MaybeRefreshEndpoint).
++  // UNVERIFIED(not run on Windows): that "Configure speakers", a jack re-task and a rename arrive here
++  // as OnPropertyValueChanged with one of the four keys PropertyKeyConcernsEndpointInfo accepts, and
++  // with a deviceId equal, unit for unit, to IMMDevice::GetId of the open endpoint (the hashes are
++  // compared).
+   if (!PropertyKeyConcernsEndpointInfo(FromGuid(key.fmtid), static_cast<std::uint32_t>(key.pid))) return S_OK;
+   const std::uint64_t open = endpointIdHash_.load(std::memory_order_acquire);
+   if (!PropertyChangeIsForEndpoint(HashEndpointId(deviceId), open)) return S_OK;
+diff --git a/platform/test/os_glue_logic_test.cpp b/platform/test/os_glue_logic_test.cpp
+index 6de42c2..59b663d 100644
+--- a/platform/test/os_glue_logic_test.cpp
++++ b/platform/test/os_glue_logic_test.cpp
+@@ -551,6 +551,54 @@ SND_TEST(OsGlueApple, MacPassScenarios) {
+   }
+ }
+ 
++// iOS, resuming a suspended device (final review, platform-4). The glue (coreaudio_output_device.cpp,
++// ProcessEvents' interruption end and Start()) does: plan; started = plan.startUnit && StartUnit();
++// if IosResumeCommits(plan, started) { interrupted = false; post RESUMED }. Every combination of
++// lost, wantRunning (the ended interruption only) and the start's result, against the rule:
++//   ended with ShouldResume  lost: resume without a start; not lost, the app wants it running: start,
++//                            resume only when the start succeeded; the app does not want it running:
++//                            resume without a start (as at 979a121);
++//   Start() while suspended  lost: resume without a start (Start returns true); not lost: start,
++//                            resume (and return true) only when the start succeeded.
++SND_TEST(OsGlueApple, IosResumeAfterInterruption) {
++  using coreaudio::IosInterruptionEndAction;
++  using coreaudio::IosResumeCommits;
++  using coreaudio::IosResumePlan;
++  using coreaudio::IosStartWhileInterruptedAction;
++  struct Outcome {
++    bool startCalled, resumed;
++  };
++  auto run = [](IosResumePlan plan, bool startOk) {
++    const bool started = plan.startUnit && startOk;
++    return Outcome{plan.startUnit, IosResumeCommits(plan, started)};
++  };
++  for (const bool lost : {false, true}) {
++    for (const bool wantRunning : {false, true}) {
++      for (const bool startOk : {false, true}) {
++        const Outcome o = run(IosInterruptionEndAction(lost, wantRunning), startOk);
++        const bool expectStart = !lost && wantRunning;
++        const bool expectResume = !expectStart || startOk;
++        SND_CHECK_MSG(o.startCalled == expectStart && o.resumed == expectResume,
++                      "end: lost %d want %d startOk %d -> start %d resumed %d", lost, wantRunning, startOk, o.startCalled,
++                      o.resumed);
++      }
++    }
++    for (const bool startOk : {false, true}) {
++      const Outcome o = run(IosStartWhileInterruptedAction(lost), startOk);
++      const bool expectStart = !lost;
++      const bool expectResume = lost || startOk;
++      SND_CHECK_MSG(o.startCalled == expectStart && o.resumed == expectResume,
++                    "Start(): lost %d startOk %d -> start %d resumed %d", lost, startOk, o.startCalled, o.resumed);
++    }
++  }
++  // The four rows the review named, spelled out.
++  SND_CHECK(!IosInterruptionEndAction(true, true).startUnit);           // lost: no StartUnit
++  SND_CHECK(IosResumeCommits(IosInterruptionEndAction(true, true), false));  // ... and RESUMED
++  SND_CHECK(!IosResumeCommits(IosInterruptionEndAction(false, true), false));  // failed start: stays suspended
++  SND_CHECK(!IosStartWhileInterruptedAction(true).startUnit);
++  SND_CHECK(!IosResumeCommits(IosStartWhileInterruptedAction(false), false));
++}
++
+ // R-2: Stats().infoRefreshMaxNs counts only re-reads on a running stream (the DeviceStats comment
+ // and FINAL.md S2).
+ SND_TEST(OsGlueWasapi, RefreshMaxCountsOnlyRunningStream) {
+diff --git a/tool/src/output_profile_editor.cpp b/tool/src/output_profile_editor.cpp
+index 06841a6..369a78a 100644
+--- a/tool/src/output_profile_editor.cpp
++++ b/tool/src/output_profile_editor.cpp
+@@ -79,11 +79,15 @@ float AsFloat(double d) { return ::snd::buildtool::ToFloat(d); }
+ 
+ bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
+ 
+-// A float member as the build reads it (ReadNumber: AsDouble, finite, then ToFloat); NaN when the build refuses
+-// it (not a number, not finite), so that it never counts as the same value and a setter rewrites it (editor-6).
+-float BuildFloat(const Value& v) {
++// A float member as the build reads it (ReadNumber: AsDouble, finite, in the member's range on the double, then
++// ToFloat); NaN when the build refuses it (not a number, not finite, outside the range, e.g. 1.0000000000000002
++// for stageAmount, whose float is 1), so that it never counts as the same value and a setter rewrites it
++// (editor-6). The range is the build's own (float_conversion.hpp), not a copy.
++float BuildFloat(const Value& v, ::snd::buildtool::NumberRange range) {
+   double d = 0.0;
+-  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d)) return std::nanf("");
++  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d) || ::snd::buildtool::OutsideRange(d, range)) {
++    return std::nanf("");
++  }
+   return AsFloat(d);
+ }
+ 
+@@ -254,9 +258,10 @@ bool OutputProfileEditor::SetSpatial(const std::string& profile, std::uint32_t m
+ namespace {
+ // Writes a float member with a default (`def`; absent / null = def): nothing when the float the build would
+ // read is the same bits.
+-bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def) {
++bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def,
++              ::snd::buildtool::NumberRange range) {
+   const Value* v = Present(p.doc, member);
+-  const float cur = v == nullptr ? def : BuildFloat(*v);
++  const float cur = v == nullptr ? def : BuildFloat(*v, range);
+   if (SameFloat(cur, value)) return true;  // also a null member when value is the default
+   return doc.SetDefaulted(p.guid, member, Number(NumberFor(value)), Number(NumberFor(def)));
+ }
+@@ -269,7 +274,7 @@ bool OutputProfileEditor::SetLatency(const std::string& profile, std::uint32_t p
+   doc_.BeginGroup();
+   bool ok = SetName(g, "latency", policy, Count(names::kLatencyPolicies));
+   const DocObject* again = Profile(g);
+-  ok = ok && again != nullptr && SetFloat(doc_, *again, "latencyOffsetMs", offsetMs, 0.0f);
++  ok = ok && again != nullptr && SetFloat(doc_, *again, "latencyOffsetMs", offsetMs, 0.0f, ::snd::buildtool::kLatencyOffsetMsRange);
+   if (ok) {
+     doc_.EndGroup();
+   } else {
+@@ -285,7 +290,7 @@ bool OutputProfileEditor::SetStage(const std::string& profile, std::uint32_t pre
+   doc_.BeginGroup();
+   bool ok = SetName(g, "stage", preset, Count(names::kOutputStages));
+   const DocObject* again = Profile(g);
+-  ok = ok && again != nullptr && SetFloat(doc_, *again, "stageAmount", amount, 1.0f);
++  ok = ok && again != nullptr && SetFloat(doc_, *again, "stageAmount", amount, 1.0f, ::snd::buildtool::kStageAmountRange);
+   if (ok) {
+     doc_.EndGroup();
+   } else {
+@@ -301,7 +306,7 @@ bool OutputProfileEditor::SetTransitionMs(const std::string& profile, std::optio
+   if (!ms.has_value()) return Present(p->doc, "transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
+   if (!TransitionOk(*ms)) return false;
+   const Value* v = Present(p->doc, "transitionMs");
+-  if (v != nullptr && SameFloat(BuildFloat(*v), *ms)) return true;
++  if (v != nullptr && SameFloat(BuildFloat(*v, ::snd::buildtool::kTransitionMsRange), *ms)) return true;
+   return doc_.Set(p->guid, "transitionMs", Number(NumberFor(*ms)));
+ }
+ 
+@@ -363,10 +368,10 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
+   v.spatial = EnumOf(p->doc, "spatial", names::kSpatialModes, SND_SPATIAL_MODE_INHERIT);
+   v.latency = EnumOf(p->doc, "latency", names::kLatencyPolicies, SND_LATENCY_POLICY_INHERIT);
+   v.stage = EnumOf(p->doc, "stage", names::kOutputStages, SND_OUTPUT_STAGE_INHERIT);
+-  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o);
+-  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a);
++  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o, ::snd::buildtool::kLatencyOffsetMsRange);
++  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a, ::snd::buildtool::kStageAmountRange);
+   if (const Value* t = Present(p->doc, "transitionMs"); t != nullptr && t->IsNumber()) {
+-    v.transitionMs = BuildFloat(*t);
++    v.transitionMs = BuildFloat(*t, ::snd::buildtool::kTransitionMsRange);
+   }
+   v.priority = U32At(p->doc, "priority", 0);
+   *out = std::move(v);
+diff --git a/tool/test/output_profile_router_test.cpp b/tool/test/output_profile_router_test.cpp
+index 26d9912..50ed3fa 100644
+--- a/tool/test/output_profile_router_test.cpp
++++ b/tool/test/output_profile_router_test.cpp
+@@ -1099,3 +1099,100 @@ SND_TEST(OutputProfileEditor, AQueryLostAfterTheBarrierDoesNotEndTheRefreshOnAnO
+   SND_CHECK(router.OutputState(&s) && s.profile == 0x2222u);
+   conn.Close();
+ }
++
++// 19d (c): the Refresh line (final review, tooling-2). The command (OverrideOutput, 40 bytes on the wire) is queued
++// but neither its barrier ReadCell (64) nor its QueryOutput (16) fits after it. The router's last query before the
++// command was answered with a state that looks applied (LIVE_OVERRIDE, the same device, not transitioning); that
++// answer predates the command and must not end the refresh: Refresh forgets the old query (lastQuery_ = 0 when the
++// new one is not sent), so the refresh is still running after two Ticks.
++// The precondition depends on the client's I/O thread (it moves queued bytes into the link while the queue is
++// filled), so it is checked, not assumed: the queue is filled until about 40 bytes stay free (from the bytes sent
++// so far), and a try counts only when SetOutputDevice queued exactly one frame (framesOut + 1: the OverrideOutput,
++// with the barrier and the query refused). Each try uses a fresh link, connection and router; one of at most 10
++// tries must meet the precondition.
++namespace {
++// Queues ReadCells (64 bytes) and QueryOutputs (16) on the client until about `leave` bytes of its bulk queue
++// stay free, by the bytes queued and the bytes the I/O thread sent since the call; settles when nothing more is
++// sent (the link is full). false: a push was refused before that.
++bool FillLeaving(Connection& conn, std::uint64_t leave) {
++  ll::Client* c = conn.client();
++  const std::uint64_t capacity = ll::ClientDesc{}.sendBufferBytes;
++  const std::uint64_t sent0 = c->Stats().bytesOut;
++  std::uint64_t queued = 0;
++  ll::SetValue cell{};
++  cell.chunk = bf::chunk::OPRF;
++  cell.column = bf::col::OPRF_id;
++  cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
++  std::uint64_t lastSent = ~std::uint64_t{0};
++  for (int settled = 0, rounds = 0; settled < 3 && rounds < 200000; ++rounds) {
++    const std::uint64_t sent = c->Stats().bytesOut - sent0;
++    const std::uint64_t freeBytes = capacity + sent > queued ? capacity + sent - queued : 0u;
++    if (freeBytes >= leave + 64u) {
++      if (c->ReadCell(cell, false) == 0u) return false;
++      queued += 64u;
++      settled = 0;
++    } else if (freeBytes >= leave + 16u) {
++      if (c->QueryOutput(false) == 0u) return false;
++      queued += 16u;
++      settled = 0;
++    } else {
++      std::this_thread::sleep_for(std::chrono::milliseconds(20));
++      settled = sent == lastSent ? settled + 1 : 0;
++      lastSent = sent;
++    }
++  }
++  return true;
++}
++}  // namespace
++
++SND_TEST(OutputProfileEditor, ACommandWhoseBarrierAndQueryCannotBeSentDoesNotEndTheRefreshOnAnOlderAnswer) {
++  bool met = false;
++  int tries = 0;
++  for (; tries < 10 && !met; ++tries) {
++    ll::MemoryLink link;
++    SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 14));
++    const ConnectionDesc d = RawDesc(link);
++    Connection conn;
++    SND_REQUIRE_EQ(conn.Open(d), SND_OK);
++    v11::RawGame g;
++    SND_REQUIRE(Handshake12(g, link, conn));
++    AuditionRouter router;
++    router.Bind(&conn, nullptr);
++    router.SetTarget(AuditionTarget::Game);
++    router.Tick();
++    const v11::RawGame::Frame* q0 = g.WaitFor(ll::MessageType::QueryOutput);
++    SND_REQUIRE(q0 != nullptr);
++    const snd_output_profile_state looksApplied = StateFor(kPhones, SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, 0x1111u);
++    SND_REQUIRE(g.Send(ll::MessageType::OutputState, &looksApplied, sizeof(looksApplied), q0->header.seq));
++    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++    while (conn.client()->Sequences().outputStates == 0u && std::chrono::steady_clock::now() < end) {
++      std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++    SND_REQUIRE(conn.client()->Sequences().outputStates != 0u);
++    conn.Poll();
++    router.Tick();  // takes the answer (the router's last query is answered)
++    Drain(g, conn);
++    if (!FillLeaving(conn, 40u)) {
++      conn.Close();
++      continue;
++    }
++    const std::uint64_t framesBefore = conn.client()->Stats().framesOut;
++    const bool ok = router.SetOutputDevice(kPhones, 0u).ok;
++    const std::uint64_t queuedFrames = conn.client()->Stats().framesOut - framesBefore;
++    if (!ok || queuedFrames != 1u) {  // the precondition was not met: another try
++      conn.Close();
++      continue;
++    }
++    met = true;
++    SND_REQUIRE(router.refreshing());
++    for (int i = 0; i < 2; ++i) {
++      conn.Poll();
++      router.Tick();
++    }
++    SND_CHECK_MSG(router.refreshing(), "the refresh ended on the answer to a query sent before the command (try %d)",
++                  tries + 1);
++    conn.Close();
++  }
++  SND_CHECK_MSG(met, "the precondition (only the OverrideOutput queued) was not met in %d tries", tries);
++  SND_REQUIRE(met);
++}
+diff --git a/tool/test/output_profile_values_test.cpp b/tool/test/output_profile_values_test.cpp
+index f221f12..4b59186 100644
+--- a/tool/test/output_profile_values_test.cpp
++++ b/tool/test/output_profile_values_test.cpp
+@@ -284,6 +284,57 @@ SND_TEST(OutputProfileEditor, MembersTheBuildRefusesAreRewrittenNotTakenAsTheSam
+       SND_CHECK_MSG(b.ok, "%s %s: %s", member, literal, Dump(b.issues).c_str());
+     }
+   }
++  // Final review, tooling-1: a number the build refuses for its range (decided on the double, before the
++  // narrowing) whose float is in range (or is the value set) is not the same value either: one undo step, the
++  // canonical text, and a document that builds.
++  struct RangeCase {
++    const char* member;
++    const char* literal;
++    float value;
++    const char* written;
++  };
++  for (const RangeCase& c : {RangeCase{"stageAmount", "1.0000000000000002", 1.0f, "1"},
++                             RangeCase{"latencyOffsetMs", "1000.0000000000001", 1000.0f, "1000"},
++                             RangeCase{"latencyOffsetMs", "1000.00003", 1000.0f, "1000"},
++                             RangeCase{"latencyOffsetMs", "-1000.0000000000001", -1000.0f, "-1000"},
++                             RangeCase{"transitionMs", "10000.000000000002", 10000.0f, "10000"},
++                             RangeCase{"stageAmount", "-1e-300", -0.0f, "-0"}}) {
++    std::map<std::string, std::string> files = ProfileFiles();
++    files["outputProfiles/HdmiHigh.json"] =
++        File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"") + c.member + "\": " + c.literal);
++    ProjectDocument doc;
++    LoadProfiles(doc, files);
++    SND_CHECK_MSG(!BuildDocument(doc).ok, "%s %s builds", c.member, c.literal);
++    OutputProfileEditor ed(doc);
++    const std::size_t steps = doc.UndoCount();
++    const std::string m = c.member;
++    const bool ok = m == "latencyOffsetMs" ? ed.SetLatency(G(56), SND_LATENCY_POLICY_INHERIT, c.value)
++                    : m == "stageAmount"   ? ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, c.value)
++                                           : ed.SetTransitionMs(G(56), c.value);
++    SND_REQUIRE(ok);
++    SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "%s %s -> %g: %zu steps", c.member, c.literal, static_cast<double>(c.value),
++                  doc.UndoCount() - steps);
++    const json::Value* v = doc.Find(G(56))->doc.Find(c.member);
++    SND_CHECK_MSG(v != nullptr && v->text == c.written, "%s %s written as '%s'", c.member, c.literal,
++                  v != nullptr ? v->text.c_str() : "(absent)");
++    const DocBuild b = BuildDocument(doc);
++    SND_CHECK_MSG(b.ok, "%s %s: %s", c.member, c.literal, Dump(b.issues).c_str());
++  }
++  {  // Control: 0.99999999999999999 is the double 1 (in range), whose float is 1: Set(1) changes nothing.
++    std::map<std::string, std::string> files = ProfileFiles();
++    files["outputProfiles/HdmiHigh.json"] =
++        File("HdmiHigh", G(56), "\"deviceKinds\": [\"hdmi\"], \"stageAmount\": 0.99999999999999999");
++    ProjectDocument doc;
++    LoadProfiles(doc, files);
++    SND_CHECK(BuildDocument(doc).ok);
++    OutputProfileEditor ed(doc);
++    const std::size_t steps = doc.UndoCount();
++    const std::uint64_t rev = doc.revision();
++    SND_REQUIRE(ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, 1.0f));
++    SND_CHECK_EQ(doc.UndoCount(), steps);
++    SND_CHECK_EQ(doc.revision(), rev);
++    SND_CHECK_EQ(doc.Find(G(56))->doc.Find("stageAmount")->text, std::string("0.99999999999999999"));
++  }
+ }
+ 
+ // editor-8: the bounds are inclusive and the next float past them is refused; setting the default on an absent
+-- 
+2.43.0
+
