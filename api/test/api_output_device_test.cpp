@@ -1276,3 +1276,74 @@ SND_TEST(ApiOutputDevice, LatencySignDoesNotDependOnDaz) {
     snd::platform::RestoreFpControl(saved);
   }
 }
+
+// Final review, api-2: whether a reported latency changed is decided on the bits (equal bits, or both
+// zero), not by a floating-point compare, which a thread with DAZ on makes equal for 0 and a positive
+// subnormal. With DAZ off and on around snd_report_output_device and snd_update:
+//  - 0, then a positive subnormal (the smallest and the largest): one change (change_count + 1), one
+//    callback, the published latency and snd_get_output_profile_state's device_latency_seconds hold
+//    the reported bits (the second covers the core's latency, set only when the latency changed);
+//  - the same together with a kind change;
+//  - +0 then -0: no change (+0 and -0 are one value).
+SND_TEST(ApiOutputDevice, SubnormalLatencyIsAChangeWhateverDaz) {
+  auto bitsOf = [](double d) {
+    std::uint64_t b = 0;
+    std::memcpy(&b, &d, sizeof(b));
+    return b;
+  };
+  auto fromBits = [](std::uint64_t b) {
+    double d = 0;
+    std::memcpy(&d, &b, sizeof(d));
+    return d;
+  };
+  auto profileLatencyBits = [&](snd_system* sys) {
+    snd_output_profile_state s{};
+    s.struct_size = static_cast<std::uint32_t>(sizeof(s));
+    SND_CHECK_EQ(snd_get_output_profile_state(sys, &s), SND_OK);
+    return bitsOf(s.device_latency_seconds);
+  };
+  for (const bool daz : {false, true}) {
+    for (const bool kindChange : {false, true}) {
+      Rig r;
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      Recorder rec;
+      Install(r.sys, &rec);
+      std::size_t calls = 0;
+      std::uint32_t count = 0u;
+      const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
+      if (daz && snd::platform::GetCpuFeatures().denormalControl) SND_CHECK(snd::platform::FlushDenormalsEnabled());
+      const auto report = [&](std::uint32_t kind, double latency) {
+        const snd_output_device_report rep = Report(kind, 0x3u, "D", latency);
+        SND_CHECK_EQ(snd_report_output_device(r.sys, &rep), SND_OK);
+        snd_update(r.sys);
+      };
+      for (const std::uint64_t sub : {0x0000000000000001ull, 0x000FFFFFFFFFFFFFull}) {
+        report(SND_DEVICE_KIND_HEADPHONES, 0.0);
+        SND_REQUIRE_EQ(rec.calls.size(), ++calls);
+        count = Info(r.sys).change_count;
+        SND_CHECK_EQ(bitsOf(Info(r.sys).output_latency_seconds), 0u);
+        report(kindChange ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_HEADPHONES, fromBits(sub));
+        SND_CHECK_MSG(rec.calls.size() == calls + 1u, "DAZ %d, kind change %d, bits %016llx: %zu callbacks (expected 1)", daz ? 1 : 0,
+                      kindChange ? 1 : 0, static_cast<unsigned long long>(sub), rec.calls.size() - calls);
+        if (rec.calls.size() != calls + 1u) break;
+        ++calls;
+        const snd_output_device_info info = Info(r.sys);
+        SND_CHECK_EQ(info.change_count, count + 1u);
+        SND_CHECK_EQ(bitsOf(rec.calls.back().output_latency_seconds), sub);
+        SND_CHECK_EQ(bitsOf(info.output_latency_seconds), sub);
+        SND_CHECK_MSG(profileLatencyBits(r.sys) == sub, "DAZ %d, kind change %d: device_latency_seconds bits %016llx, expected %016llx",
+                      daz ? 1 : 0, kindChange ? 1 : 0, static_cast<unsigned long long>(profileLatencyBits(r.sys)),
+                      static_cast<unsigned long long>(sub));
+      }
+      // +0 -> -0: the same latency.
+      report(SND_DEVICE_KIND_HEADPHONES, 0.0);
+      calls = rec.calls.size();
+      count = Info(r.sys).change_count;
+      report(SND_DEVICE_KIND_HEADPHONES, -0.0);
+      SND_CHECK_EQ(rec.calls.size(), calls);
+      SND_CHECK_EQ(Info(r.sys).change_count, count);
+      SND_CHECK_EQ(bitsOf(Info(r.sys).output_latency_seconds), 0u);
+      snd::platform::RestoreFpControl(saved);
+    }
+  }
+}

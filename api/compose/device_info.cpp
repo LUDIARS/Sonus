@@ -25,6 +25,13 @@ bool NotNegative(double v) noexcept { return std::bit_cast<std::uint64_t>(v) <= 
 
 bool LatencyUsable(double v) noexcept { return std::isfinite(v) && NotNegative(v) && v < 60.0; }
 
+// The same latency: equal bits, or both zero (+0 and -0 are one value, so a +0 -> -0 report is no
+// change). Integer-only: on a thread with DAZ on a positive subnormal does not compare equal to 0.
+bool SameLatency(double a, double b) noexcept {
+  const std::uint64_t x = std::bit_cast<std::uint64_t>(a), y = std::bit_cast<std::uint64_t>(b);
+  return x == y || ((x | y) << 1) == 0u;
+}
+
 std::uint32_t SourceOf(const snd_system& sys) noexcept {
   if (sys.ownDevice == nullptr) return SND_DEVICE_INFO_SOURCE_NONE;
   const platform::OutputBackend b = sys.ownDevice->Backend();
@@ -173,7 +180,7 @@ bool SameDeviceState(const snd_output_device_info& a, const snd_output_device_in
   return a.struct_size == b.struct_size && a.kind == b.kind && a.transport == b.transport &&
          a.speaker_layout == b.speaker_layout && a.speaker_mask == b.speaker_mask &&
          a.speaker_count == b.speaker_count && a.channels == b.channels && a.render_channels == b.render_channels &&
-         a.sample_rate == b.sample_rate && a.flags == b.flags && a.output_latency_seconds == b.output_latency_seconds &&
+         a.sample_rate == b.sample_rate && a.flags == b.flags && SameLatency(a.output_latency_seconds, b.output_latency_seconds) &&
          a.source == b.source && std::memcmp(a.name, b.name, SND_DEVICE_NAME_BYTES) == 0;
 }
 
@@ -208,7 +215,7 @@ void RefreshDeviceInfo(snd_system& sys, bool initial) noexcept {
 
   snd_output_device_info next = BuildDeviceInfo(in);
   if (!initial && SameDeviceState(next, sys.deviceInfo)) return;
-  if (initial || next.output_latency_seconds != sys.deviceInfo.output_latency_seconds) {
+  if (initial || !SameLatency(next.output_latency_seconds, sys.deviceInfo.output_latency_seconds)) {
     sys.core->SetOutputLatency(next.output_latency_seconds);  // 8.1: notification timing follows the device
   }
   next.change_count = initial ? 0u : sys.deviceInfo.change_count + 1u;

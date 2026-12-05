@@ -203,9 +203,9 @@ struct Client::Impl final : FrameReader::Handler {
     if (seqOut == 0u) seqOut = 1u;  // 0 means "no seq" in the API
     return seqOut++;
   }
-  // How many seqs ago `seq` was issued (1 = the last one). A seq this client never issued (at or after
-  // seqOut) wraps to a large age: it counts as the oldest. Mutex held.
-  std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return seqOut - seq; }
+  // How many seqs ago `seq` was issued (0 = the last one). A seq this client never issued (at or after
+  // seqOut, the next one included) wraps to a large age: it counts as the oldest. Mutex held.
+  std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return (seqOut - 1u) - seq; }
   std::uint32_t QueueLocked(bool control, MessageType type, bool wantAck, const void* a, std::uint32_t na,
                             const void* b = nullptr, std::uint32_t nb = 0) noexcept {
     if (conn == nullptr) return 0;

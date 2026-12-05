@@ -79,11 +79,15 @@ float AsFloat(double d) { return ::snd::buildtool::ToFloat(d); }
 
 bool SameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
 
-// A float member as the build reads it (ReadNumber: AsDouble, finite, then ToFloat); NaN when the build refuses
-// it (not a number, not finite), so that it never counts as the same value and a setter rewrites it (editor-6).
-float BuildFloat(const Value& v) {
+// A float member as the build reads it (ReadNumber: AsDouble, finite, in the member's range on the double, then
+// ToFloat); NaN when the build refuses it (not a number, not finite, outside the range, e.g. 1.0000000000000002
+// for stageAmount, whose float is 1), so that it never counts as the same value and a setter rewrites it
+// (editor-6). The range is the build's own (float_conversion.hpp), not a copy.
+float BuildFloat(const Value& v, ::snd::buildtool::NumberRange range) {
   double d = 0.0;
-  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d)) return std::nanf("");
+  if (!v.IsNumber() || !v.AsDouble(&d) || !std::isfinite(d) || ::snd::buildtool::OutsideRange(d, range)) {
+    return std::nanf("");
+  }
   return AsFloat(d);
 }
 
@@ -254,9 +258,10 @@ bool OutputProfileEditor::SetSpatial(const std::string& profile, std::uint32_t m
 namespace {
 // Writes a float member with a default (`def`; absent / null = def): nothing when the float the build would
 // read is the same bits.
-bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def) {
+bool SetFloat(ProjectDocument& doc, const DocObject& p, const char* member, float value, float def,
+              ::snd::buildtool::NumberRange range) {
   const Value* v = Present(p.doc, member);
-  const float cur = v == nullptr ? def : BuildFloat(*v);
+  const float cur = v == nullptr ? def : BuildFloat(*v, range);
   if (SameFloat(cur, value)) return true;  // also a null member when value is the default
   return doc.SetDefaulted(p.guid, member, Number(NumberFor(value)), Number(NumberFor(def)));
 }
@@ -269,7 +274,7 @@ bool OutputProfileEditor::SetLatency(const std::string& profile, std::uint32_t p
   doc_.BeginGroup();
   bool ok = SetName(g, "latency", policy, Count(names::kLatencyPolicies));
   const DocObject* again = Profile(g);
-  ok = ok && again != nullptr && SetFloat(doc_, *again, "latencyOffsetMs", offsetMs, 0.0f);
+  ok = ok && again != nullptr && SetFloat(doc_, *again, "latencyOffsetMs", offsetMs, 0.0f, ::snd::buildtool::kLatencyOffsetMsRange);
   if (ok) {
     doc_.EndGroup();
   } else {
@@ -285,7 +290,7 @@ bool OutputProfileEditor::SetStage(const std::string& profile, std::uint32_t pre
   doc_.BeginGroup();
   bool ok = SetName(g, "stage", preset, Count(names::kOutputStages));
   const DocObject* again = Profile(g);
-  ok = ok && again != nullptr && SetFloat(doc_, *again, "stageAmount", amount, 1.0f);
+  ok = ok && again != nullptr && SetFloat(doc_, *again, "stageAmount", amount, 1.0f, ::snd::buildtool::kStageAmountRange);
   if (ok) {
     doc_.EndGroup();
   } else {
@@ -301,7 +306,7 @@ bool OutputProfileEditor::SetTransitionMs(const std::string& profile, std::optio
   if (!ms.has_value()) return Present(p->doc, "transitionMs") == nullptr || doc_.Erase(p->guid, "transitionMs");
   if (!TransitionOk(*ms)) return false;
   const Value* v = Present(p->doc, "transitionMs");
-  if (v != nullptr && SameFloat(BuildFloat(*v), *ms)) return true;
+  if (v != nullptr && SameFloat(BuildFloat(*v, ::snd::buildtool::kTransitionMsRange), *ms)) return true;
   return doc_.Set(p->guid, "transitionMs", Number(NumberFor(*ms)));
 }
 
@@ -363,10 +368,10 @@ bool OutputProfileEditor::Get(const std::string& profile, OutputProfileValues* o
   v.spatial = EnumOf(p->doc, "spatial", names::kSpatialModes, SND_SPATIAL_MODE_INHERIT);
   v.latency = EnumOf(p->doc, "latency", names::kLatencyPolicies, SND_LATENCY_POLICY_INHERIT);
   v.stage = EnumOf(p->doc, "stage", names::kOutputStages, SND_OUTPUT_STAGE_INHERIT);
-  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o);
-  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a);
+  if (const Value* o = Present(p->doc, "latencyOffsetMs")) v.latencyOffsetMs = BuildFloat(*o, ::snd::buildtool::kLatencyOffsetMsRange);
+  if (const Value* a = Present(p->doc, "stageAmount")) v.stageAmount = BuildFloat(*a, ::snd::buildtool::kStageAmountRange);
   if (const Value* t = Present(p->doc, "transitionMs"); t != nullptr && t->IsNumber()) {
-    v.transitionMs = BuildFloat(*t);
+    v.transitionMs = BuildFloat(*t, ::snd::buildtool::kTransitionMsRange);
   }
   v.priority = U32At(p->doc, "priority", 0);
   *out = std::move(v);

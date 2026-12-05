@@ -137,6 +137,8 @@ void ReadTopology(IMMDevice* dev, bool needBus, WindowsEndpointRaw* raw) noexcep
   if (FAILED(part->Activate(CLSCTX_INPROC_SERVER, kIidIKsJackDescription, jacks.PutVoid())) || !jacks) return;
   UINT count = 0;
   if (FAILED(jacks->GetJackCount(&count)) || count == 0u) return;
+  // UNVERIFIED(not run on Windows): that jack 0 of the connected part describes this endpoint (a
+  // part with several jacks is read through its first one only).
   KSJACK_DESCRIPTION desc;
   std::memset(&desc, 0, sizeof(desc));
   if (FAILED(jacks->GetJackDescription(0, &desc))) return;

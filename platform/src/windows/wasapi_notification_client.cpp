@@ -61,6 +61,10 @@ HRESULT STDMETHODCALLTYPE NotificationClient::OnPropertyValueChanged(LPCWSTR dev
   // a property the device info is built from (a kind can change without a
   // format change: "Configure speakers", a re-tasked jack) is only remembered
   // here; the device thread re-reads the store (MaybeRefreshEndpoint).
+  // UNVERIFIED(not run on Windows): that "Configure speakers", a jack re-task and a rename arrive here
+  // as OnPropertyValueChanged with one of the four keys PropertyKeyConcernsEndpointInfo accepts, and
+  // with a deviceId equal, unit for unit, to IMMDevice::GetId of the open endpoint (the hashes are
+  // compared).
   if (!PropertyKeyConcernsEndpointInfo(FromGuid(key.fmtid), static_cast<std::uint32_t>(key.pid))) return S_OK;
   const std::uint64_t open = endpointIdHash_.load(std::memory_order_acquire);
   if (!PropertyChangeIsForEndpoint(HashEndpointId(deviceId), open)) return S_OK;

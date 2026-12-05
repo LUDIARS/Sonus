@@ -20,11 +20,16 @@ constexpr std::uint32_t kOutputDeviceOverride = static_cast<std::uint32_t>(cmd::
 bool SameDevice(const profile::DeviceInput& a, const profile::DeviceInput& b) noexcept {
   return a.kind == b.kind && a.transport == b.transport && a.layout == b.layout && a.channels == b.channels;
 }
+// Same value: equal bits, or both zero (+0 and -0 are one value). Integer-only, so a thread with DAZ on
+// decides the same as any other thread and subnormals still compare exactly.
+bool SameValue(float a, float b) noexcept {
+  const std::uint32_t x = std::bit_cast<std::uint32_t>(a), y = std::bit_cast<std::uint32_t>(b);
+  return x == y || ((x | y) & 0x7FFFFFFFu) == 0u;
+}
 bool SameFields(const profile::Fields& a, const profile::Fields& b) noexcept {
   return a.snapshot == b.snapshot && a.spatial == b.spatial && a.latency == b.latency && a.stage == b.stage &&
-         std::bit_cast<std::uint32_t>(a.latencyOffsetSeconds) == std::bit_cast<std::uint32_t>(b.latencyOffsetSeconds) &&
-         std::bit_cast<std::uint32_t>(a.stageAmount) == std::bit_cast<std::uint32_t>(b.stageAmount) &&
-         std::bit_cast<std::uint32_t>(a.transitionSeconds) == std::bit_cast<std::uint32_t>(b.transitionSeconds);
+         SameValue(a.latencyOffsetSeconds, b.latencyOffsetSeconds) && SameValue(a.stageAmount, b.stageAmount) &&
+         SameValue(a.transitionSeconds, b.transitionSeconds);
 }
 // The applied profile: what reaches the sound (bank or not, bank id, resolved fields, effective
 // spatial mode). A change of it is a switch: ramps, TRANSITIONING, change_count + 1, one event.
@@ -125,17 +130,19 @@ std::uint32_t TransitionFrames(Impl& im, const profile::Fields& f, std::uint32_t
   return static_cast<std::uint32_t>(std::llround(t * rate));
 }
 
-// The profile's snapshot layer: the old slot ramps to 0, the new one to 1, both from their current value.
+// The profile's snapshot layer: the new slot ramps to 1 and every other slot to 0, each from its
+// current value over this switch's frames. Every ramp that has not settled is re-timed, also one an
+// earlier, longer switch started (a fade must not outlast the TRANSITIONING of the last switch). A
+// slot already at its target with its ramp ending there is left as it is, so re-selecting the same,
+// settled snapshot changes no bit.
 void RampSnapshot(Impl& im, std::uint32_t slot, std::uint32_t frames) noexcept {
   OutputProfilePriv& p = im.prof;
-  if (slot == p.snapSlot) return;
-  if (p.snapSlot != kNoSnap) {
-    TimedRamp& w = p.snapWeight[p.snapSlot];
-    w = TimedRamp{RampValue(w, im.clock), 0.0f, im.clock, frames, 0u};
-  }
-  if (slot != kNoSnap) {
-    TimedRamp& w = p.snapWeight[slot];
-    w = TimedRamp{RampValue(w, im.clock), 1.0f, im.clock, frames, 0u};
+  for (std::uint32_t s = 0; s < im.cfg.snapCap; ++s) {
+    const float target = s == slot ? 1.0f : 0.0f;
+    TimedRamp& w = p.snapWeight[s];
+    const float cur = RampValue(w, im.clock);
+    if (cur == target && w.to == target) continue;
+    w = TimedRamp{cur, target, im.clock, frames, 0u};
   }
   p.snapSlot = slot;
 }

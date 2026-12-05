@@ -112,8 +112,9 @@ struct Replayed {
 // Replay with the host's config `cfg` (as the tool's ReplayConfigFor builds it); applyHelper: the
 // recorded config through ApplyRecordedOutputConfig first.
 // rows: the replay host loads the bank with the OPRF rows (a recording made with them).
+// snapRows: the bank also has the snapshot and its rows (ProfileBank's snapRows).
 void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp, bool applyStart = true,
-            bool rows = false) {
+            bool rows = false, bool snapRows = false) {
   {  // the four values the helper writes come from the recording (an Info() before Create needs a parse)
     ll::RecordReader rr(rec.bytes.data(), rec.bytes.size());
     ll::RecordItem it;
@@ -139,7 +140,8 @@ void Replay(const Recorded& rec, snd_config cfg, bool applyHelper, Replayed* rp,
   {
     Fixture f(Hooks::Replay, cfg, r);
     SND_REQUIRE_EQ(f.created, SND_OK);
-    f.Load(ProfileBank(rows));
+    f.Load(snapRows ? ProfileBank(rows, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0u, true)
+                    : ProfileBank(rows));
     const std::uint64_t lead = r->Info().leadBlocks;
     SND_REQUIRE(f.sys->LastBlock().block + 1u + lead <= r->Info().firstBlock);
     while (f.sys->LastBlock().block + 1u + lead < r->Info().firstBlock) f.Step();
@@ -787,6 +789,7 @@ namespace {
 // sound before it, with or without waiting for the end of a profile switch before StartRecording.
 struct MidRunPlan {
   bool rows = false;         // the bank has the OPRF rows (the replay must load the same bank)
+  bool snapRows = false;     // the bank has the snapshot and its rows (ProfileBank's snapRows)
   bool tone = false;         // "Tone" plays before the recording (stopped before it starts)
   bool waitSettled = true;   // StartRecording only once no profile switch runs
   int blocks = 48;           // rendered blocks after the scene; a closing command keeps them all recorded
@@ -797,7 +800,9 @@ void RecordMidRunWith(const MidRunPlan& plan, MidRun* m) {
   SND_REQUIRE_EQ(f.created, SND_OK);
   Track& t = m->rec.track;
   m->rec.blockSamples = f.sys->BlockFrames() * f.sys->OutputChannels();
-  LoadT(f, t, ProfileBank(plan.rows));
+  LoadT(f, t,
+        plan.snapRows ? ProfileBank(plan.rows, SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_COMPACT_SPEAKER, 0u, true)
+                      : ProfileBank(plan.rows));
   SND_REQUIRE_EQ(f.StartServer(), SND_OK);
   ll::Client* c = nullptr;
   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
@@ -997,6 +1002,60 @@ SND_TEST(LivelinkV12Record, RecordingStartedInsideATransitionCountsAsLostState) 
       SND_CHECK_EQ(StateDifferences(m.rec, rp, true, true), 0u);
     }
   }
+}
+
+// Final review, livelink-1: a profile-snapshot fade an earlier, longer switch started is re-timed by the
+// next switch, so it never outlasts TRANSITIONING. SnapRow (snapshot Quiet, 20 ms), then LongRow (no
+// snapshot, 1000 ms) for 2 blocks, then ShortRow (no snapshot, shortest fade); the recording starts a
+// few blocks after TRANSITIONING clears. Nothing is lost (no switch runs), and the replay is bit for bit
+// the recorded run in every recorded block, audio and state (change_count and transition_seconds
+// aside, §9.5). Without the re-timing, Quiet kept fading out over LongRow's 1000 ms while the
+// recording ran, and the replay, which starts settled, differed.
+SND_TEST(LivelinkV12Record, OlderSnapshotFadeEndsBeforeAMidRunRecording) {
+  MidRun m;
+  MidRunPlan plan;
+  plan.snapRows = true;
+  plan.tone = true;  // the Sfx bus carries sound while the profiles switch
+  plan.before = [&](Fixture& f, ll::Client&, const std::function<std::int32_t(std::uint32_t)>&) {
+    const auto device = [&](std::uint32_t kind) {
+      SND_REQUIRE_EQ(f.sys->SetOutputDevice(Dev(kind, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)), SND_OK);
+    };
+    device(SND_DEVICE_KIND_SPEAKERS);
+    SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+      const snd_output_profile_state s = StateOf(*f.sys);
+      return s.profile == kSnapRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+    }));
+    device(SND_DEVICE_KIND_LINE_OUT);
+    SND_REQUIRE(UntilT(f, m.rec.track, [&] { return StateOf(*f.sys).profile == kLongRow; }));
+    StepT(f, m.rec.track);
+    device(SND_DEVICE_KIND_EXTERNAL_DAC);
+    SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+      const snd_output_profile_state s = StateOf(*f.sys);
+      return s.profile == kShortRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+    }));
+    for (int i = 0; i < 3; ++i) StepT(f, m.rec.track);
+  };
+  RecordMidRunWith(plan, &m);
+  SND_CHECK_EQ(BeginOf(m.rec.bytes).lostState, 0u);
+  Replayed rp;
+  Replay(m.rec, BaseConfig(), true, &rp, true, false, true);
+  SND_REQUIRE_EQ(rp.created, SND_OK);
+  SND_CHECK_EQ(rp.info.lostState, 0u);
+  SND_CHECK(rp.reproduces);
+  SND_REQUIRE(rp.states.size() >= 49u);  // the scene's 48 blocks and the closing one
+  for (const snd_output_profile_state& s : rp.states) SND_CHECK_EQ(s.profile, kShortRow);
+  SND_CHECK_MSG(StateDifferences(m.rec, rp, true, true) == 0u, "%zu blocks of state differ",
+                StateDifferences(m.rec, rp, true, true));
+  // Every recorded block, one by one.
+  const std::size_t from = static_cast<std::size_t>(rp.info.firstBlock) * m.rec.blockSamples;
+  std::size_t blocks = 0;
+  for (std::size_t b = 0; b < rp.states.size(); ++b) {
+    const std::size_t at = b * m.rec.blockSamples;
+    SND_REQUIRE(m.rec.out.size() >= from + at + m.rec.blockSamples && rp.out.size() >= at + m.rec.blockSamples);
+    blocks += std::memcmp(&m.rec.out[from + at], &rp.out[at], m.rec.blockSamples * sizeof(float)) != 0 ? 1u : 0u;
+  }
+  SND_CHECK_MSG(blocks == 0u, "%zu of %zu recorded blocks differ (%zu samples)", blocks, rp.states.size(),
+                AudioDifferences(m.rec, rp));
 }
 
 // Findings replay-4 and replay-3 (M9, M13): a mid-run recording whose only non-default input is the

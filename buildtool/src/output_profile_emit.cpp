@@ -86,19 +86,6 @@ std::string Num(double x) {
 // the narrowing below may use a floating-point operation whose result FTZ/DAZ change (STATUS.md 5, 09:
 // results do not depend on the calling thread's FTZ/DAZ).
 
-// True when the finite x lies outside [lo, hi] (lo and hi are 0 or of magnitude >= FLT_MIN), as
-// without DAZ. A double subnormal compares equal to 0 under DAZ; it lies strictly between -DBL_MIN and
-// +DBL_MIN, so it is on the same side of every such bound as a float subnormal of its sign, and the
-// checker's helper places it (bank_check.hpp OutsideRangeNoDaz). -0 is 0.
-bool OutsideRange(double x, double lo, double hi) noexcept {
-  const std::uint64_t b = std::bit_cast<std::uint64_t>(x);
-  if ((b & 0x7FF0000000000000ull) == 0u && (b & 0x000FFFFFFFFFFFFFull) != 0u) {
-    const float sameSide = std::bit_cast<float>((b >> 63) != 0u ? 0x80000001u : 0x00000001u);
-    return bank_format::check::detail::OutsideRangeNoDaz(sameSide, static_cast<float>(lo), static_cast<float>(hi));
-  }
-  return !(x >= lo && x <= hi);
-}
-
 // Number in [lo, hi] (checked as a double, before narrowing to float).
 bool ReadNumber(const Project& p, const Object& o, const char* key, double lo, double hi, double def, Diagnostics& d,
                 float* out) {
@@ -110,7 +97,7 @@ bool ReadNumber(const Project& p, const Object& o, const char* key, double lo, d
     p.ErrorAt(o, *v, std::string("\"") + key + "\" must be a finite number", d);
     return false;
   }
-  if (OutsideRange(x, lo, hi)) {
+  if (::snd::buildtool::OutsideRange(x, lo, hi)) {
     p.ErrorAt(o, *v, std::string("\"") + key + "\" must be in [" + Num(lo) + ", " + Num(hi) + "] (got " + v->text + ")",
               d);
     return false;
@@ -138,9 +125,12 @@ bool ReadOutputProfile(const Project& p, const Object& o, Diagnostics& d, Output
   ok = ReadName(p, o, "spatial", names::kSpatialModes, d, &r.spatialMode) && ok;
   ok = ReadName(p, o, "latency", names::kLatencyPolicies, d, &r.latencyPolicy) && ok;
   ok = ReadName(p, o, "stage", names::kOutputStages, d, &r.stagePreset) && ok;
-  ok = ReadNumber(p, o, "latencyOffsetMs", -1000.0, 1000.0, 0.0, d, &r.latencyOffsetMs) && ok;
-  ok = ReadNumber(p, o, "stageAmount", 0.0, 1.0, 1.0, d, &r.stageAmount) && ok;
-  ok = ReadNumber(p, o, "transitionMs", 0.0, 10000.0, -1.0, d, &r.transitionMs) && ok;
+  using ::snd::buildtool::kLatencyOffsetMsRange;
+  using ::snd::buildtool::kStageAmountRange;
+  using ::snd::buildtool::kTransitionMsRange;
+  ok = ReadNumber(p, o, "latencyOffsetMs", kLatencyOffsetMsRange.lo, kLatencyOffsetMsRange.hi, 0.0, d, &r.latencyOffsetMs) && ok;
+  ok = ReadNumber(p, o, "stageAmount", kStageAmountRange.lo, kStageAmountRange.hi, 1.0, d, &r.stageAmount) && ok;
+  ok = ReadNumber(p, o, "transitionMs", kTransitionMsRange.lo, kTransitionMsRange.hi, -1.0, d, &r.transitionMs) && ok;
   if (const Value* pv = o.doc.Find("priority"); pv != nullptr && !pv->IsNull()) {
     std::uint64_t pr = 0;
     if (!pv->AsU64(&pr) || pr > 0xFFFFFFFFull) {

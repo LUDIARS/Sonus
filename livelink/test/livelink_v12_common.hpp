@@ -8,6 +8,11 @@
 // and, when asked, OPRF rows:
 //   "HpRow"  kindMask HEADPHONES, spatial PAN, stage COMPACT_SPEAKER 0.5, transition 20 ms
 //   "TvRow"  kindMask HDMI, spatial PAN, stage TELEVISION 1.0, transition not authored
+// and, when asked (snapRows), a snapshot "Quiet" (Sfx -12 dB) and three rows on kinds whose built-in is
+// neutral (every other field INHERIT):
+//   "SnapRow"  kindMask SPEAKERS, snapshot Quiet, transition 20 ms
+//   "LongRow"  kindMask LINE_OUT, no snapshot, transition 1000 ms
+//   "ShortRow" kindMask EXTERNAL_DAC, no snapshot, transition 0 ms (the shortest fade)
 #ifndef SND_LIVELINK_TEST_V12_COMMON_HPP
 #define SND_LIVELINK_TEST_V12_COMMON_HPP
 
@@ -29,6 +34,10 @@ namespace co = bf::col;
 inline constexpr snd::Id kHpRow = HashId("HpRow");
 inline constexpr snd::Id kTvRow = HashId("TvRow");
 inline constexpr snd::Id kNoise3d = HashId("Noise3d");
+inline constexpr snd::Id kQuietSnap = HashId("Quiet");
+inline constexpr snd::Id kSnapRow = HashId("SnapRow");
+inline constexpr snd::Id kLongRow = HashId("LongRow");
+inline constexpr snd::Id kShortRow = HashId("ShortRow");
 inline constexpr std::uint32_t kNoiseFrames = 4800;
 
 inline std::uint32_t Bit(std::uint32_t v) { return 1u << v; }
@@ -50,7 +59,7 @@ inline std::vector<float> NoiseSamples() {
 inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial = SND_SPATIAL_MODE_PAN,
                                              std::uint32_t hpLatency = SND_LATENCY_POLICY_INHERIT,
                                              std::uint32_t hpStage = SND_OUTPUT_STAGE_COMPACT_SPEAKER,
-                                             std::uint32_t knobScope = 0u) {
+                                             std::uint32_t knobScope = 0u, bool snapRows = false) {
   bt::BankWriter w;
   bt::TableBuilder ev(bf::chunk::EVNT), tr(bf::chunk::TRAK), cl(bf::chunk::CLIP), bu(bf::chunk::BUSS),
       as(bf::chunk::ASST), pa(bf::chunk::PARM), op(bf::chunk::OPRF);
@@ -106,13 +115,13 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial 
   pa.F32(co::PARM_maxValue, r, 1.0f);
   if (knobScope != 0u) pa.U32(co::PARM_scopeMask, r, knobScope);
   auto row = [&](snd::Id id, std::uint32_t kindMask, std::uint32_t spatial, std::uint32_t latency, std::uint32_t stage,
-                 float amount, float transitionMs) {
+                 float amount, float transitionMs, snd::Id snapshot = 0u) {
     const std::uint32_t o = op.AddRow();
     op.U32(co::OPRF_id, o, id);
     op.U32(co::OPRF_kindMask, o, kindMask);
     op.U32(co::OPRF_transportMask, o, 0u);
     op.U32(co::OPRF_layoutMask, o, 0u);
-    op.U32(co::OPRF_snapshot, o, 0u);
+    op.U32(co::OPRF_snapshot, o, snapshot);
     op.U32(co::OPRF_spatialMode, o, spatial);
     op.U32(co::OPRF_latencyPolicy, o, latency);
     op.F32(co::OPRF_latencyOffsetMs, o, 0.0f);
@@ -127,6 +136,14 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial 
     row(kTvRow, Bit(SND_DEVICE_KIND_HDMI), SND_SPATIAL_MODE_PAN, SND_LATENCY_POLICY_INHERIT, SND_OUTPUT_STAGE_TELEVISION,
         1.0f, -1.0f);
   }
+  if (snapRows) {
+    row(kSnapRow, Bit(SND_DEVICE_KIND_SPEAKERS), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
+        SND_OUTPUT_STAGE_INHERIT, 1.0f, 20.0f, kQuietSnap);
+    row(kLongRow, Bit(SND_DEVICE_KIND_LINE_OUT), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
+        SND_OUTPUT_STAGE_INHERIT, 1.0f, 1000.0f);
+    row(kShortRow, Bit(SND_DEVICE_KIND_EXTERNAL_DAC), SND_SPATIAL_MODE_INHERIT, SND_LATENCY_POLICY_INHERIT,
+        SND_OUTPUT_STAGE_INHERIT, 1.0f, 0.0f);
+  }
   w.AddTable(ev);
   w.AddTable(tr);
   w.AddTable(cl);
@@ -134,7 +151,20 @@ inline std::vector<std::uint8_t> ProfileBank(bool rows, std::uint32_t hpSpatial 
   w.AddTable(as);
   w.AddBlob(bf::chunk::WAVE, wave);
   w.AddTable(pa);
-  if (rows) w.AddTable(op);
+  if (rows || snapRows) w.AddTable(op);
+  if (snapRows) {
+    bt::TableBuilder sn(bf::chunk::SNAP), sv(bf::chunk::SNPV);
+    const std::uint32_t q = sn.AddRow(), v = sv.AddRow();
+    sn.U32(co::SNAP_id, q, kQuietSnap);
+    sn.U32(co::SNAP_valueFirst, q, 0u);
+    sn.U32(co::SNAP_valueCount, q, 1u);
+    sv.U32(co::SNPV_targetKind, v, 0u);  // bus volume of row 0 (Sfx)
+    sv.U32(co::SNPV_targetRow, v, 0u);
+    sv.U32(co::SNPV_paramIndex, v, 0u);
+    sv.F32(co::SNPV_value, v, -12.0f);
+    w.AddTable(sn);
+    w.AddTable(sv);
+  }
   bt::BankHeaderInfo hi;
   hi.bankId = kBankId;
   hi.projectBuildHash = kProjectHash;

@@ -290,6 +290,9 @@ bool CoreAudioOutputDevice::Open(const DeviceDesc& desc, DeviceCallback cb, void
   // the read is queued (dispatch_async_f) and handled after control_ is released. Following the
   // default, RefreshRoute's Retarget moves the device listeners onto the real device before
   // MacQueryEndpoint reads it.
+  // UNVERIFIED(not built, not run on a Mac): that the HAL delivers a property change made during
+  // the read to a listener added before the read. The same fact holds up the rebuild path in
+  // ProcessEvents (watch_.Retarget before BuildUnit, when the chosen device's UID is back).
   watch_.Start(followDefault_ ? 0 : device_, &CoreAudioOutputDevice::OnOsEvent, this);
 #endif
   if (!BuildUnit()) {
@@ -313,11 +316,17 @@ bool CoreAudioOutputDevice::Start() {
   wantRunning_ = true;
 #if TARGET_OS_IPHONE
   if (interrupted_) {
-    // The app asks to resume after an interruption that did not say ShouldResume.
+    // The app asks to resume after an interruption that did not say ShouldResume. While the device
+    // is lost the unit is not started (the lost-state path starts it when the device is back); the
+    // suspension ends only when no start is needed or the start succeeded (endpoint_logic.hpp).
+    // UNVERIFIED(not built: no Apple SDK here): this call site is only reviewed; IosResumePlan is
+    // tested on Linux.
     if (manageSession_ && !session_.Reactivate()) return false;
-    interrupted_ = false;
     unit_.Stop();  // the system stopped it; reset our flag
-    if (!StartUnit()) return false;
+    const IosResumePlan plan = IosStartWhileInterruptedAction(lost_.lost);
+    const bool started = plan.startUnit && StartUnit();
+    if (!IosResumeCommits(plan, started)) return false;
+    interrupted_ = false;
     PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
     return true;
   }
@@ -421,12 +430,19 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
     // An ended without a preceding began (not interrupted) does nothing.
     if (!began && interrupted_ && session_.LastInterruptionShouldResume()) {
       // Ended with ShouldResume: reactivate and continue. Without it the
-      // device stays SUSPENDED until the app calls Start() again.
+      // device stays SUSPENDED until the app calls Start() again. While the device is lost the unit
+      // is not started (the lost-state path starts it when the device is back); a start that fails
+      // posts nothing and the device stays SUSPENDED (endpoint_logic.hpp IosResumePlan).
+      // UNVERIFIED(not built: no Apple SDK here): this call site is only reviewed; IosResumePlan is
+      // tested on Linux.
       if (!manageSession_ || session_.Reactivate()) {
-        interrupted_ = false;
         unit_.Stop();  // reset our started flag; the unit was stopped by the system
-        if (wantRunning_) StartUnit();
-        PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
+        const IosResumePlan plan = IosInterruptionEndAction(lost_.lost, wantRunning_);
+        const bool started = plan.startUnit && StartUnit();
+        if (IosResumeCommits(plan, started)) {
+          interrupted_ = false;
+          PostEvent(DeviceEventKind::Resumed, Channels(), SampleRate(), PeriodFrames());
+        }
       }
     }
   }
@@ -471,8 +487,12 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
                     (bits & kMacDeviceDied) != 0u, (bits & kMacDeviceFormat) != 0u,
                     (bits & kMacDeviceEndpoint) != 0u, followDefault_);
   if (plan.DefaultRuns(LostStateIsGone(lost_))) {
-    // DefaultOutput already moved to the new device; adopt its format. After a failed
-    // re-initialisation the unit is re-initialised also with the same channel count.
+    // Adopt the new default's format; after a failed re-initialisation the unit is re-initialised
+    // also with the same channel count. The new device is read from the DefaultOutput unit.
+    // UNVERIFIED(not run on a Mac): that the DefaultOutput AUHAL's kAudioOutputUnitProperty_CurrentDevice
+    // already names the new default output when this default-change event is handled (O20). If it
+    // does not, the previous device's kind and name stay published here and in RefreshRoute, which
+    // reads the same property when following the default.
     const AudioObjectID dev = unit_.CurrentDevice();
     MacDeviceInfo info;
     std::uint32_t want = 0;
@@ -499,6 +519,8 @@ void CoreAudioOutputDevice::ProcessEvents() noexcept {
     if (MacFindDeviceByUid(deviceUid_, &dev)) {
       // The same device (UID) is back with a new object id: rebuild on it. The listeners move first
       // (fix apple-2): a change during BuildUnit's read is queued and handled afterwards.
+      // UNVERIFIED(not run on a Mac): as in Open, that the HAL delivers a change made during the read
+      // to the listener moved before it.
       StopUnit();
       unit_.Dispose();
       device_ = dev;

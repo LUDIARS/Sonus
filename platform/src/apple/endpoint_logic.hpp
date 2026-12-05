@@ -138,6 +138,25 @@ inline IosRouteAction PlanIosRouteChange(std::uint32_t reason, bool mediaLost, b
   return IosRouteAction::Refresh;
 }
 
+// ---- iOS: resuming after an interruption ----
+//
+// Two places resume a suspended (interrupted) device: an interruption that ended with ShouldResume,
+// and the app's Start() after an interruption that did not say it (final review, platform-4).
+//   startUnit  whether the unit is started: not while the device is lost (the lost-state path starts
+//              it when the device is back: a re-initialisation or the media-services rebuild), and
+//              not when the app does not want it running (an ended interruption only);
+//   commits    whether the suspension ends (interrupted cleared, RESUMED posted): always without a
+//              start; with a start only when it succeeded (a failed start posts nothing and the
+//              device stays suspended; Start() then returns false).
+struct IosResumePlan {
+  bool startUnit;
+};
+constexpr IosResumePlan IosInterruptionEndAction(bool lost, bool wantRunning) noexcept {
+  return IosResumePlan{!lost && wantRunning};
+}
+constexpr IosResumePlan IosStartWhileInterruptedAction(bool lost) noexcept { return IosResumePlan{!lost}; }
+constexpr bool IosResumeCommits(IosResumePlan plan, bool started) noexcept { return !plan.startUnit || started; }
+
 // ---- macOS: the bits of one ProcessEvents pass ----
 //
 // The glue asks each step at the point where it runs, with the lost state of that moment: the

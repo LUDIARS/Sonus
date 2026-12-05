@@ -1502,6 +1502,83 @@ SND_TEST(LivelinkV12Live, EveryOprfColumnReselectsAlone) {
   }
 }
 
+// Final review, core-3: +0 and -0 are one value. A live write that only flips the sign of a zero in the
+// stageAmount, transitionMs or latencyOffsetMs cell of the active row is no switch: change_count is
+// kept, TRANSITIONING stays clear and no OutputProfile event is posted (D-228: change_count counts
+// changes of what is applied). Each cell is first set to +0 by a real switch (counted), then flipped
+// to -0 and back to +0; the write itself lands (ReadCell answers the written bits).
+SND_TEST(LivelinkV12Live, SignOfAZeroCellIsNoSwitch) {
+  Game g(Config(), true);
+  SND_CHECK_EQ(g.Ack(g.client->SetProfilerMask(ll::kProfEventLog, 0, true)), SND_OK);
+  SND_REQUIRE_EQ(g.f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG, SND_SPEAKER_LAYOUT_STEREO, 2)),
+                 SND_OK);
+  SND_REQUIRE(g.Until([](const snd_output_profile_state& s) {
+    return s.profile == kHpRow && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+  }));
+  std::vector<ll::LogSample> log(8192);
+  std::uint32_t markers = 0;
+  auto eventsUpToMarker = [&]() -> std::uint32_t {  // OutputProfile entries before the n-th "Blip" Play
+    SND_CHECK(g.f.sys->Play(HashId("Blip"), snd_emitter_handle{0}, nullptr).value != 0u);
+    ++markers;
+    std::uint32_t profile = 0;
+    const bool seen = g.f.StepUntil([&] {
+      const std::uint32_t n = g.client->CopyEventLog(log.data(), static_cast<std::uint32_t>(log.size()));
+      std::uint32_t plays = 0;
+      profile = 0;
+      for (std::uint32_t i = 0; i < n && i < log.size() && plays < markers; ++i) {
+        const ll::LogEntry& e = log[i].entry;
+        if (e.kind == static_cast<std::uint32_t>(snd::notify::EventType::OutputProfile)) ++profile;
+        if (e.kind == (0x8000u | static_cast<std::uint32_t>(cmd::CommandType::Play)) && e.id == HashId("Blip")) ++plays;
+      }
+      return plays >= markers;
+    });
+    SND_CHECK(seen);
+    return profile;
+  };
+  auto cellBits = [&](std::uint32_t column) -> std::uint64_t {
+    const std::uint32_t seq = g.client->ReadCell(Cell(kHpRow, bf::chunk::OPRF, column));
+    ll::CellValue cv{};
+    SND_CHECK(seq != 0u && g.f.StepUntil([&] { return g.client->TakeCell(seq, &cv); }));
+    return cv.current;
+  };
+  struct Case {
+    const char* what;
+    std::uint32_t column;
+  };
+  const Case cases[] = {{"stageAmount", co::OPRF_stageAmount},
+                        {"transitionMs", co::OPRF_transitionMs},
+                        {"latencyOffsetMs", co::OPRF_latencyOffsetMs}};
+  for (const Case& k : cases) {
+    // +0 (a real switch for stageAmount 0.5 and transitionMs 20; latencyOffsetMs is +0 in the bank).
+    const snd_output_profile_state start = g.State();
+    SND_CHECK_MSG(g.Ack(g.client->SetValue(OprfCell(kHpRow, k.column, static_cast<std::uint32_t>(ll::ValueType::F32), 0u))) ==
+                      SND_OK,
+                  "%s", k.what);
+    if (k.column != co::OPRF_latencyOffsetMs) {
+      SND_CHECK_MSG(g.Until([&](const snd_output_profile_state& s) { return s.change_count == start.change_count + 1u; }),
+                    "%s: setting +0 did not switch", k.what);
+    }
+    SND_REQUIRE(g.Settled());
+    for (const std::uint32_t bits : {0x80000000u, 0x00000000u}) {
+      const std::uint32_t eventsBefore = eventsUpToMarker();
+      const snd_output_profile_state before = g.State();
+      SND_CHECK_MSG(g.Ack(g.client->SetValue(OprfCell(kHpRow, k.column, static_cast<std::uint32_t>(ll::ValueType::F32), bits))) ==
+                        SND_OK,
+                    "%s %08x", k.what, bits);
+      SND_CHECK_MSG(cellBits(k.column) == bits, "%s: the cell does not hold %08x", k.what, bits);
+      for (int b = 0; b < 8; ++b) {
+        g.f.Step();
+        const snd_output_profile_state s = g.State();
+        SND_CHECK_MSG(s.change_count == before.change_count && (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u,
+                      "%s -> %08x, block %d: change_count %u (before %u), flags 0x%x", k.what, bits, b, s.change_count,
+                      before.change_count, s.flags);
+      }
+      SND_CHECK_MSG(eventsUpToMarker() == eventsBefore, "%s -> %08x: an OutputProfile event was posted", k.what, bits);
+      SND_CHECK_EQ(g.State().profile, kHpRow);
+    }
+  }
+}
+
 // The order the Client keeps OutputStates in is the order it issued the query seqs: an OutputState
 // whose seq this client never issued (a peer's mistake, or a fuzzer) counts as the oldest and does not
 // hide the answer to a real query; the answer to a later query replaces the stored one.
@@ -1555,5 +1632,61 @@ SND_TEST(LivelinkV12Compat, OutputStateOfASeqNeverIssuedIsTheOldest) {
   s = stateWith(5u);
   SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
   SND_CHECK_EQ(latest(5), 4u);  // an older query's answer does not
+  ll::Client::Destroy(c);
+}
+
+// Final review, livelink-3: the next seq the client will issue (q1 + 1 right after QueryOutput gave
+// q1) is a seq this client never issued as well, so it counts as the oldest (§9.3): after the real
+// answer to q1, a state carrying q1 + 1 does not replace it, and the query that then gets q1 + 1 is
+// not taken as answered before its own reply comes. No heartbeat Ping takes a seq in between (the
+// heartbeat and the timeout are longer than the test), so the next QueryOutput is q1 + 1.
+SND_TEST(LivelinkV12Compat, OutputStateOfTheNextSeqIsTheOldest) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 20));
+  ll::ClientDesc cd = MemoryClient(link);
+  cd.heartbeatMs = 600000u;
+  cd.timeoutMs = 600000u;
+  ll::Client* c = nullptr;
+  SND_REQUIRE_EQ(ll::Client::Create(cd, &c), SND_OK);
+  SND_REQUIRE_EQ(c->Start(), SND_OK);
+  RawGame game;
+  SND_REQUIRE(game.Accept(link.acceptor()));
+  const RawGame::Frame* hello = game.WaitFor(MT::Hello);
+  SND_REQUIRE(hello != nullptr);
+  ll::HelloReply r{};
+  r.protocolMajor = 1;
+  r.protocolMinor = 2;
+  r.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+  r.runtimeBuildHash = kProjectHash;
+  SND_REQUIRE(game.Send(MT::HelloReply, &r, sizeof(r), hello->header.seq));
+  SND_REQUIRE(c->WaitReady(2000));
+  auto stateWith = [](std::uint32_t profile) {
+    snd_output_profile_state s{};
+    s.struct_size = 96;
+    s.profile = profile;
+    return s;
+  };
+  auto latest = [&](std::uint64_t count) -> std::uint32_t {  // the stored profile once `count` states arrived
+    SND_CHECK(WaitFor([&] { return c->Sequences().outputStates >= count; }));
+    snd_output_profile_state s{};
+    return c->LatestOutputState(&s) ? s.profile : 0u;
+  };
+  const std::uint32_t q1 = c->QueryOutput(false);
+  SND_REQUIRE(q1 != 0u);
+  snd_output_profile_state s = stateWith(1u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
+  SND_CHECK_EQ(latest(1), 1u);
+  s = stateWith(2u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1 + 1u));
+  SND_CHECK_EQ(latest(2), 1u);  // still the real answer
+  const std::uint32_t q2 = c->QueryOutput(false);
+  SND_REQUIRE_EQ(q2, q1 + 1u);
+  snd_output_profile_state got{};
+  SND_CHECK(!c->WaitOutputState(q2, 50, &got));  // q2 is not answered yet
+  s = stateWith(3u);
+  SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q2));
+  SND_CHECK_EQ(latest(3), 3u);
+  SND_CHECK(c->WaitOutputState(q2, 2000, &got));
+  SND_CHECK_EQ(got.profile, 3u);
   ll::Client::Destroy(c);
 }

@@ -551,6 +551,54 @@ SND_TEST(OsGlueApple, MacPassScenarios) {
   }
 }
 
+// iOS, resuming a suspended device (final review, platform-4). The glue (coreaudio_output_device.cpp,
+// ProcessEvents' interruption end and Start()) does: plan; started = plan.startUnit && StartUnit();
+// if IosResumeCommits(plan, started) { interrupted = false; post RESUMED }. Every combination of
+// lost, wantRunning (the ended interruption only) and the start's result, against the rule:
+//   ended with ShouldResume  lost: resume without a start; not lost, the app wants it running: start,
+//                            resume only when the start succeeded; the app does not want it running:
+//                            resume without a start (as at 979a121);
+//   Start() while suspended  lost: resume without a start (Start returns true); not lost: start,
+//                            resume (and return true) only when the start succeeded.
+SND_TEST(OsGlueApple, IosResumeAfterInterruption) {
+  using coreaudio::IosInterruptionEndAction;
+  using coreaudio::IosResumeCommits;
+  using coreaudio::IosResumePlan;
+  using coreaudio::IosStartWhileInterruptedAction;
+  struct Outcome {
+    bool startCalled, resumed;
+  };
+  auto run = [](IosResumePlan plan, bool startOk) {
+    const bool started = plan.startUnit && startOk;
+    return Outcome{plan.startUnit, IosResumeCommits(plan, started)};
+  };
+  for (const bool lost : {false, true}) {
+    for (const bool wantRunning : {false, true}) {
+      for (const bool startOk : {false, true}) {
+        const Outcome o = run(IosInterruptionEndAction(lost, wantRunning), startOk);
+        const bool expectStart = !lost && wantRunning;
+        const bool expectResume = !expectStart || startOk;
+        SND_CHECK_MSG(o.startCalled == expectStart && o.resumed == expectResume,
+                      "end: lost %d want %d startOk %d -> start %d resumed %d", lost, wantRunning, startOk, o.startCalled,
+                      o.resumed);
+      }
+    }
+    for (const bool startOk : {false, true}) {
+      const Outcome o = run(IosStartWhileInterruptedAction(lost), startOk);
+      const bool expectStart = !lost;
+      const bool expectResume = lost || startOk;
+      SND_CHECK_MSG(o.startCalled == expectStart && o.resumed == expectResume,
+                    "Start(): lost %d startOk %d -> start %d resumed %d", lost, startOk, o.startCalled, o.resumed);
+    }
+  }
+  // The four rows the review named, spelled out.
+  SND_CHECK(!IosInterruptionEndAction(true, true).startUnit);           // lost: no StartUnit
+  SND_CHECK(IosResumeCommits(IosInterruptionEndAction(true, true), false));  // ... and RESUMED
+  SND_CHECK(!IosResumeCommits(IosInterruptionEndAction(false, true), false));  // failed start: stays suspended
+  SND_CHECK(!IosStartWhileInterruptedAction(true).startUnit);
+  SND_CHECK(!IosResumeCommits(IosStartWhileInterruptedAction(false), false));
+}
+
 // R-2: Stats().infoRefreshMaxNs counts only re-reads on a running stream (the DeviceStats comment
 // and FINAL.md S2).
 SND_TEST(OsGlueWasapi, RefreshMaxCountsOnlyRunningStream) {

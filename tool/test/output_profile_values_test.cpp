@@ -284,6 +284,57 @@ SND_TEST(OutputProfileEditor, MembersTheBuildRefusesAreRewrittenNotTakenAsTheSam
       SND_CHECK_MSG(b.ok, "%s %s: %s", member, literal, Dump(b.issues).c_str());
     }
   }
+  // Final review, tooling-1: a number the build refuses for its range (decided on the double, before the
+  // narrowing) whose float is in range (or is the value set) is not the same value either: one undo step, the
+  // canonical text, and a document that builds.
+  struct RangeCase {
+    const char* member;
+    const char* literal;
+    float value;
+    const char* written;
+  };
+  for (const RangeCase& c : {RangeCase{"stageAmount", "1.0000000000000002", 1.0f, "1"},
+                             RangeCase{"latencyOffsetMs", "1000.0000000000001", 1000.0f, "1000"},
+                             RangeCase{"latencyOffsetMs", "1000.00003", 1000.0f, "1000"},
+                             RangeCase{"latencyOffsetMs", "-1000.0000000000001", -1000.0f, "-1000"},
+                             RangeCase{"transitionMs", "10000.000000000002", 10000.0f, "10000"},
+                             RangeCase{"stageAmount", "-1e-300", -0.0f, "-0"}}) {
+    std::map<std::string, std::string> files = ProfileFiles();
+    files["outputProfiles/HdmiHigh.json"] =
+        File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"") + c.member + "\": " + c.literal);
+    ProjectDocument doc;
+    LoadProfiles(doc, files);
+    SND_CHECK_MSG(!BuildDocument(doc).ok, "%s %s builds", c.member, c.literal);
+    OutputProfileEditor ed(doc);
+    const std::size_t steps = doc.UndoCount();
+    const std::string m = c.member;
+    const bool ok = m == "latencyOffsetMs" ? ed.SetLatency(G(56), SND_LATENCY_POLICY_INHERIT, c.value)
+                    : m == "stageAmount"   ? ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, c.value)
+                                           : ed.SetTransitionMs(G(56), c.value);
+    SND_REQUIRE(ok);
+    SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "%s %s -> %g: %zu steps", c.member, c.literal, static_cast<double>(c.value),
+                  doc.UndoCount() - steps);
+    const json::Value* v = doc.Find(G(56))->doc.Find(c.member);
+    SND_CHECK_MSG(v != nullptr && v->text == c.written, "%s %s written as '%s'", c.member, c.literal,
+                  v != nullptr ? v->text.c_str() : "(absent)");
+    const DocBuild b = BuildDocument(doc);
+    SND_CHECK_MSG(b.ok, "%s %s: %s", c.member, c.literal, Dump(b.issues).c_str());
+  }
+  {  // Control: 0.99999999999999999 is the double 1 (in range), whose float is 1: Set(1) changes nothing.
+    std::map<std::string, std::string> files = ProfileFiles();
+    files["outputProfiles/HdmiHigh.json"] =
+        File("HdmiHigh", G(56), "\"deviceKinds\": [\"hdmi\"], \"stageAmount\": 0.99999999999999999");
+    ProjectDocument doc;
+    LoadProfiles(doc, files);
+    SND_CHECK(BuildDocument(doc).ok);
+    OutputProfileEditor ed(doc);
+    const std::size_t steps = doc.UndoCount();
+    const std::uint64_t rev = doc.revision();
+    SND_REQUIRE(ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, 1.0f));
+    SND_CHECK_EQ(doc.UndoCount(), steps);
+    SND_CHECK_EQ(doc.revision(), rev);
+    SND_CHECK_EQ(doc.Find(G(56))->doc.Find("stageAmount")->text, std::string("0.99999999999999999"));
+  }
 }
 
 // editor-8: the bounds are inclusive and the next float past them is refused; setting the default on an absent

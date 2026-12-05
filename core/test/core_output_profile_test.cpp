@@ -1691,3 +1691,93 @@ SND_TEST(CoreOutputProfile, SnapOfANeutralStartStateIsConsumed) {
     SND_CHECK(Transitioning(s));
   }
 }
+
+// Final review, livelink-1: a switch re-times every profile-snapshot ramp that has not settled with
+// its own frames, so no fade of an earlier, longer switch outlasts the TRANSITIONING of the last one.
+// Once TRANSITIONING clears, the DC level on Sfx no longer changes (bit for bit), in both chains:
+//   (1) A (snapshot Quiet, 20 ms) -> B (no snapshot, 1000 ms) -> C (no snapshot, authored 0 ms);
+//   (2) X (no snapshot) -> B (Quiet, 1000 ms) -> A (the same Quiet, 20 ms).
+// The rows match kinds whose built-in is neutral (SPEAKERS, LINE_OUT, EXTERNAL_DAC, CAR_AUDIO), so
+// the snapshot layer is the only thing that moves the level. B is left after 2 blocks, so without
+// the re-timing its ramp (188 blocks) would still run for about 185 blocks.
+SND_TEST(CoreOutputProfile, OlderSnapshotFadesEndWithTheLastSwitch) {
+  for (int chain = 0; chain < 2; ++chain) {
+    Rig r(Config());
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
+    pf::Candidate rows[4] = {Row(0x71u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.02f),
+                             Row(0x72u, SND_DEVICE_KIND_LINE_OUT, chain == 0 ? 0u : kQuiet, 1.0f),
+                             Row(0x73u, SND_DEVICE_KIND_EXTERNAL_DAC, 0u, 0.0f),
+                             Row(0x74u, SND_DEVICE_KIND_CAR_AUDIO, 0u, 0.02f)};
+    for (std::uint32_t i = 0; i < 4; ++i) rows[i].row = i;
+    r.sys->SetOutputProfileRowsForTesting(rows, 4u);
+    SND_REQUIRE(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+    r.Steps(8);
+    const float ref = r.At(r.Frames() - 1, 0);  // no device reported: neutral, no snapshot
+    SND_REQUIRE(ref > 0.1f);
+    // The first profile, settled: A in chain 1, X in chain 2.
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(chain == 0 ? SND_DEVICE_KIND_SPEAKERS : SND_DEVICE_KIND_CAR_AUDIO)), SND_OK);
+    r.Step();
+    for (std::uint32_t k = 0; k < 400 && Transitioning(r.State()); ++k) r.Step();
+    SND_REQUIRE(!Transitioning(r.State()));
+    r.Steps(4);
+    // B for 2 blocks, then the short last switch (C in chain 1, A in chain 2).
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_LINE_OUT)), SND_OK);
+    r.Steps(2);
+    SND_REQUIRE_EQ(r.State().profile, 0x72u);
+    const std::uint32_t count = r.State().change_count;
+    SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(chain == 0 ? SND_DEVICE_KIND_EXTERNAL_DAC : SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+    r.Step();
+    SND_REQUIRE_EQ(r.State().change_count, count + 1u);
+    std::uint32_t waited = 0;
+    while (Transitioning(r.State()) && waited < 400) {
+      r.Step();
+      ++waited;
+    }
+    SND_REQUIRE(!Transitioning(r.State()));
+    // The level of the next block's start is the target evaluated at the end of this block: one more
+    // block, then every sample of the following 250 blocks equals it.
+    r.Step();
+    const std::size_t from = r.Frames();
+    r.Steps(250);
+    std::size_t changed = 0;
+    for (std::size_t f = from; f < r.Frames(); ++f) {
+      changed += std::bit_cast<std::uint32_t>(r.At(f, 0)) != std::bit_cast<std::uint32_t>(r.At(from - 1, 0)) ? 1u : 0u;
+    }
+    SND_CHECK_MSG(changed == 0u, "chain %d: %zu samples of 250 blocks changed after TRANSITIONING cleared (%u blocks after the last switch)",
+                  chain + 1, changed, waited + 1u);
+    // And the level is the one the last profile asks for: no snapshot (0 dB) in chain 1, Quiet in chain 2.
+    SND_CHECK_NEAR(r.At(from, 0) / ref, Gain(chain == 0 ? 0.0 : 1.0), 2e-5);
+    r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+    r.Step();
+  }
+}
+
+// Re-selecting the same, settled snapshot (a switch whose only change is the transition time) changes
+// no sample: the slot is at its target and its ramp ends there, so the switch leaves it alone.
+SND_TEST(CoreOutputProfile, SettledSnapshotIsLeftAloneBySwitches) {
+  Rig r(Config());
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("dc", DcBank().Build(HashId("dc")))), SND_BANK_STATE_LOADED);
+  pf::Candidate rows[2] = {Row(0x81u, SND_DEVICE_KIND_SPEAKERS, kQuiet, 0.02f), Row(0x82u, SND_DEVICE_KIND_LINE_OUT, kQuiet, 1.0f)};
+  rows[1].row = 1;
+  r.sys->SetOutputProfileRowsForTesting(rows, 2u);
+  SND_REQUIRE(r.sys->Play(HashId("dc"), snd_emitter_handle{0}, nullptr).value != 0);
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  r.Step();
+  for (std::uint32_t k = 0; k < 400 && Transitioning(r.State()); ++k) r.Step();
+  r.Steps(2);
+  const std::size_t from = r.Frames();
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_LINE_OUT)), SND_OK);
+  r.Step();
+  SND_CHECK_EQ(r.State().profile, 0x82u);
+  SND_CHECK(Transitioning(r.State()));  // a switch all the same (another row)
+  r.Steps(20);
+  std::size_t changed = 0;
+  for (std::size_t f = from; f < r.Frames(); ++f) {
+    changed += std::bit_cast<std::uint32_t>(r.At(f, 0)) != std::bit_cast<std::uint32_t>(r.At(from - 1, 0)) ? 1u : 0u;
+  }
+  SND_CHECK_MSG(changed == 0u, "%zu samples changed", changed);
+  r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+  r.Step();
+}

@@ -1099,3 +1099,100 @@ SND_TEST(OutputProfileEditor, AQueryLostAfterTheBarrierDoesNotEndTheRefreshOnAnO
   SND_CHECK(router.OutputState(&s) && s.profile == 0x2222u);
   conn.Close();
 }
+
+// 19d (c): the Refresh line (final review, tooling-2). The command (OverrideOutput, 40 bytes on the wire) is queued
+// but neither its barrier ReadCell (64) nor its QueryOutput (16) fits after it. The router's last query before the
+// command was answered with a state that looks applied (LIVE_OVERRIDE, the same device, not transitioning); that
+// answer predates the command and must not end the refresh: Refresh forgets the old query (lastQuery_ = 0 when the
+// new one is not sent), so the refresh is still running after two Ticks.
+// The precondition depends on the client's I/O thread (it moves queued bytes into the link while the queue is
+// filled), so it is checked, not assumed: the queue is filled until about 40 bytes stay free (from the bytes sent
+// so far), and a try counts only when SetOutputDevice queued exactly one frame (framesOut + 1: the OverrideOutput,
+// with the barrier and the query refused). Each try uses a fresh link, connection and router; one of at most 10
+// tries must meet the precondition.
+namespace {
+// Queues ReadCells (64 bytes) and QueryOutputs (16) on the client until about `leave` bytes of its bulk queue
+// stay free, by the bytes queued and the bytes the I/O thread sent since the call; settles when nothing more is
+// sent (the link is full). false: a push was refused before that.
+bool FillLeaving(Connection& conn, std::uint64_t leave) {
+  ll::Client* c = conn.client();
+  const std::uint64_t capacity = ll::ClientDesc{}.sendBufferBytes;
+  const std::uint64_t sent0 = c->Stats().bytesOut;
+  std::uint64_t queued = 0;
+  ll::SetValue cell{};
+  cell.chunk = bf::chunk::OPRF;
+  cell.column = bf::col::OPRF_id;
+  cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+  std::uint64_t lastSent = ~std::uint64_t{0};
+  for (int settled = 0, rounds = 0; settled < 3 && rounds < 200000; ++rounds) {
+    const std::uint64_t sent = c->Stats().bytesOut - sent0;
+    const std::uint64_t freeBytes = capacity + sent > queued ? capacity + sent - queued : 0u;
+    if (freeBytes >= leave + 64u) {
+      if (c->ReadCell(cell, false) == 0u) return false;
+      queued += 64u;
+      settled = 0;
+    } else if (freeBytes >= leave + 16u) {
+      if (c->QueryOutput(false) == 0u) return false;
+      queued += 16u;
+      settled = 0;
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      settled = sent == lastSent ? settled + 1 : 0;
+      lastSent = sent;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+SND_TEST(OutputProfileEditor, ACommandWhoseBarrierAndQueryCannotBeSentDoesNotEndTheRefreshOnAnOlderAnswer) {
+  bool met = false;
+  int tries = 0;
+  for (; tries < 10 && !met; ++tries) {
+    ll::MemoryLink link;
+    SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 14));
+    const ConnectionDesc d = RawDesc(link);
+    Connection conn;
+    SND_REQUIRE_EQ(conn.Open(d), SND_OK);
+    v11::RawGame g;
+    SND_REQUIRE(Handshake12(g, link, conn));
+    AuditionRouter router;
+    router.Bind(&conn, nullptr);
+    router.SetTarget(AuditionTarget::Game);
+    router.Tick();
+    const v11::RawGame::Frame* q0 = g.WaitFor(ll::MessageType::QueryOutput);
+    SND_REQUIRE(q0 != nullptr);
+    const snd_output_profile_state looksApplied = StateFor(kPhones, SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, 0x1111u);
+    SND_REQUIRE(g.Send(ll::MessageType::OutputState, &looksApplied, sizeof(looksApplied), q0->header.seq));
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (conn.client()->Sequences().outputStates == 0u && std::chrono::steady_clock::now() < end) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    SND_REQUIRE(conn.client()->Sequences().outputStates != 0u);
+    conn.Poll();
+    router.Tick();  // takes the answer (the router's last query is answered)
+    Drain(g, conn);
+    if (!FillLeaving(conn, 40u)) {
+      conn.Close();
+      continue;
+    }
+    const std::uint64_t framesBefore = conn.client()->Stats().framesOut;
+    const bool ok = router.SetOutputDevice(kPhones, 0u).ok;
+    const std::uint64_t queuedFrames = conn.client()->Stats().framesOut - framesBefore;
+    if (!ok || queuedFrames != 1u) {  // the precondition was not met: another try
+      conn.Close();
+      continue;
+    }
+    met = true;
+    SND_REQUIRE(router.refreshing());
+    for (int i = 0; i < 2; ++i) {
+      conn.Poll();
+      router.Tick();
+    }
+    SND_CHECK_MSG(router.refreshing(), "the refresh ended on the answer to a query sent before the command (try %d)",
+                  tries + 1);
+    conn.Close();
+  }
+  SND_CHECK_MSG(met, "the precondition (only the OverrideOutput queued) was not met in %d tries", tries);
+  SND_REQUIRE(met);
+}
