@@ -2,7 +2,8 @@ You are the **independent tester of work package WP-12** (the design document, t
 
 ## State of the branch (2026-12-05)
 - WP-01 to WP-10 are 完了. WP-11's code, tests and review fixes are in; it is not 完了 only because Praesidium returns `error` on this host for the Tela UI units (`tool/ui`), an open owner decision (STATUS.md sections 2, 3 and "オーナーに決めてもらうこと"). The acceptance report must say so; it must not say Praesidium passed.
-- The implementer of WP-12 pushed `tests/integration/device_profile_acceptance_test.cpp`, `spec/architecture/design.md`, `README.md`, `spec/interface/acceptance/device-adaptive-audio.md`, the measured values in D-230 / D-236 of `spec/interface/CONTRACTS.md`, and `praesidium.json`. Its report is the last section of `spec/handoff/device-adaptive-audio/reports/WP-12.md`.
+- The implementer of WP-12 works on `tests/integration/device_profile_acceptance_test.cpp`, `spec/architecture/design.md`, `README.md`, `spec/interface/acceptance/device-adaptive-audio.md`, the measured values in D-230 / D-236 of `spec/interface/CONTRACTS.md`, and `praesidium.json`. Its report will be the last section of `spec/handoff/device-adaptive-audio/reports/WP-12.md`.
+- When you start (2026-12-05 05:1x UTC), only the acceptance test is pushed (99e1bf1); the documents and the acceptance report are not. Begin with your own acceptance tests (below; do not read the implementer's test before yours are pushed). I will send you a message when the documents are pushed; then do the reading of the documents, the README dry run and the deviations list. If you finish your tests before that, push them, report, and wait.
 
 ## Read first, in this order
 1. `spec/handoff/device-adaptive-audio/STATUS.md` — section 1 (with "2026-12-03 からの決まり"), section 2, section 5 (every finding, correction and decision, and the list of tests that fail once in a while under load), section 6, section 7.
