@@ -1023,6 +1023,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 4dfbc95 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（無効 4） |
 | 4dfbc95 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 4dfbc95 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| ce8a669（12 の独立テストの b5c353c と報告が入った先頭） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358` |
+| ce8a669 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440` |
+| ce8a669 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| ce8a669 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
