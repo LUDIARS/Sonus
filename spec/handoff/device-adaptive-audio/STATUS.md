@@ -123,12 +123,18 @@ main が進んだこと（12-04、統括の判断）: main は 979a121 から 60
   - 終わった項目だけを決まりどおりに push する（gcc Debug とツール込みの全テスト、clang 18 と Release のビルド、Praesidium）。
   - 途中の項目は `wip/FINAL-fixer-item<N>.patch` に残す。
   - 途中の報告を `reports/FINAL-fixer.md` に書いて push する。
+- 子セッションは、統括の中断をオーナーの「止めて待て」と受け取り、保存の依頼を待たせていた。12-05 13:00 UTC に統括が訂正を送り（中断したのは統括で、そのあとのオーナーの指示は「残作業まとめてコミットpush」）、保存が 6353a1a で push された（`reports/FINAL-fixer.md` と `wip/` の patch 2 つ）。**コードは push していない**。
+  - `physics_indep_final` が、ツール込みの構成で単独でも落ちた（5 回に 1 回、30 回に 1 回。`indep_final_test.cpp:635` の `ResourceExhaustionPaths` と `:474` の `CoreA005_ResumeSurvivesSuspendedFlood`）。gcc Debug では単独 5 回とも通った。physics は 979a121 から変わっていない。979a121 でも落ちるかは確かめていない。単独で落ちたらコードを push しない、という統括の指示に従った。
+  - `wip/FINAL-fixer-code.patch` = 1762f09。指示書の 1〜8 のコードとテスト。直しを戻すと落ちる行は報告にある。gcc Debug と clang 18 は 358 件とも通った（clang の警告 0）。Release、2 つのサニタイザ、MinGW、Praesidium、繰り返しは回していない。iOS のグルー（7）はコンパイルしていない。`UNVERIFIED(` は 33 から 40。既存のテストと凍結ヘッダの行は変えていない（子セッションの報告。統括はまだ差分を読んでいない）。
+  - `wip/FINAL-fixer-docs.patch` = 文書の直し（9〜18）。10（既存のゲームのメモリ）を測っていないので置き場所の印が残っている。19 は手を付けていない。
 - 統括の定期確認（send_later）は止めてある。再開するときに入れ直す。
 
 残っている作業（この順に進める）:
 
 1. 最後の直しを終える（`prompts/b-fixer-FINAL.md` の 1〜19）。
    - `reports/FINAL-fixer.md` の途中の報告で、終わった項目と残りの項目を確かめる。
+   - まず `physics_indep_final` を 979a121 のツール込みの構成で単独で回し、前からある落ち方か確かめる。前からあるなら 5 節の負荷で落ちるテストの一覧に足す（検査は緩めない）。直しのせいなら直す。
+   - 次に `wip/FINAL-fixer-code.patch` を当て、残りの構成（Release、2 つのサニタイザ、MinGW、Praesidium）と繰り返しを回して push する。文書の patch は、10 の測定で置き場所の印を埋め、D-230 と 19 を書いてから push する。
    - `wip/` に patch があれば、当てて、ビルド・全テスト・Praesidium を通してから push する。使い終えた patch は同じ push で消す。
    - `physics_indep_final` が落ちた原因を確かめる。単独で 5 回回し、負荷で落ちるなら 5 節の一覧に足す。
    - 子セッションがもう使えなければ、同じ指示文と途中の報告から新しい子セッションを起動する。
@@ -947,7 +953,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 完了（`prompts/b-tester-WP-11.md`。報告 cf7eb76、直しのあとの報告 ba9e606。12-05 00:2x UTC に 19c のヘッダーからルーターのテストを頼んだ。3 回目はテスト db33b97、取り込み 93f3ffc、報告 90a4ece・fb26300（04:06 UTC）。統括が 93f3ffc で確かめて受け入れた）。待機 |
 | 12 | 実装 | `session_01K4Pd9PE4RSRiaAJTgyYZT7` | 12-05 04:11 | 報告済み（`prompts/b-implementer-WP-12.md`。テスト 99e1bf1、文書 5b3ee33、受け入れの報告 6eff46f・5315442・69964bd。06:02 UTC に報告）。起動のあと、指定どおりのモデルで動いていることを確かめた。反証のあとの直しに合わせた表・ハッシュの更新のために待機。12-05 07:4x UTC に、独立テストと反証の指摘の直しを頼んだ（`prompts/b-implementer-WP-12-fixes.md`）。直しは 2cf6b7c・cfcccab・b4a4472・494cd88・3eeab6a（09:07 UTC に報告）。待機 |
 | 12 | 独立テスト | `session_01K4Pd9TQxPEcHZ692rGR26U` | 12-05 05:11 | 報告済み（テスト 38d20a6・632a3af・b5c353c、報告 4d13444。07:17 UTC に報告。5 節「12 の独立テストで分かったこと」）。待機（`prompts/b-tester-WP-12.md`。起動の文では、負荷で落ちる既知のテストに `physics_indep_bank` と `core_fx_test` を足し、報告の見出しの日付と報告のファイル（`reports/WP-12.md`）を書いた。`b-common.md` の一覧にも足した）。起動のあと、指定どおりのモデルで動いていることを確かめた。12-05 09:1x UTC に、直しのあとの追いを頼んだ（`prompts/b-tester-WP-12-followup.md`）。追いはテスト 2799a88・報告 5233aa2（10:21 UTC に報告）。待機 |
-| 最後 | 直し（最後の差分全体への反証のあと） | `session_01K4Pd9SLvWdsKNVBBnv67GZ` | 12-05 11:22 | 止めた（12-05 11:52 UTC、オーナーの指示。止めた時点で push は無し。ローカルのコミット 1762f09 で gcc Debug の 358 件が通り、ツール込みで `physics_indep_final` が 1 回落ちて調べていた。止めたあと、終わった項目の push、途中の項目の `wip/FINAL-fixer-item<N>.patch`、途中の報告 `reports/FINAL-fixer.md` を頼んだ）（`prompts/b-fixer-FINAL.md`。コード 8 項目、文書 11 項目。起動のときのブランチの先頭は 919a2c0） |
+| 最後 | 直し（最後の差分全体への反証のあと） | `session_01K4Pd9SLvWdsKNVBBnv67GZ` | 12-05 11:22 | 止めた（12-05 11:52 UTC、オーナーの指示。止めた時点で push は無し。ローカルのコミット 1762f09 で gcc Debug の 358 件が通り、ツール込みで `physics_indep_final` が 1 回落ちて調べていた。止めたあと、終わった項目の push、途中の項目の `wip/FINAL-fixer-item<N>.patch`、途中の報告 `reports/FINAL-fixer.md` を頼んだ。保存は 6353a1a（13:00 UTC、報告と `wip/` の patch 2 つ。コードは push していない。`physics_indep_final` が単独でも落ちたため）。待機）（`prompts/b-fixer-FINAL.md`。コード 8 項目、文書 11 項目。起動のときのブランチの先頭は 919a2c0） |
 | 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 報告済み（`prompts/b-fixer-WP-11.md`。直し 3eb860b・50ba23e・0a29535、報告 `reports/WP-11-fixer.md`（サニタイザの結果は a3b00ef）） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
 | 03 | 独立テスト | `session_01K4Pd9SNARogkHYtUZfedRZ` | 12-04 03:03 | 完了（04:58 UTC に報告。テスト 0fc656f、報告 47212d4）（`prompts/b-tester-WP-03.md`。起動の前に、実装側の報告の判断 8 件とヘッダの場所を書き足した: d8035a9）。指定どおりのモデルで動いていることを確かめた |
