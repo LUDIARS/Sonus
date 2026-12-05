@@ -6,6 +6,7 @@
 #   Windows  WASAPI      always (ole32, avrt)
 #   macOS    Core Audio  always (AudioToolbox, CoreAudio, CoreFoundation)
 #   iOS      Core Audio  always (+ AVFoundation; src/apple/*.mm is Objective-C++ with ARC)
+#   Web      Web Audio   Emscripten (AudioWorklet; src/web, D-220)
 # The silent timer device is always built.
 set(SND_OUTPUT_ALSA "AUTO" CACHE STRING "ALSA output backend on Linux: AUTO, ON or OFF")
 set_property(CACHE SND_OUTPUT_ALSA PROPERTY STRINGS AUTO ON OFF)
@@ -51,6 +52,10 @@ elseif(APPLE)
   else()
     list(APPEND _snd_platform_sources src/apple/macos_device_watch.cpp src/apple/macos_devices.cpp)
   endif()
+elseif(EMSCRIPTEN)
+  # Web Audio (D-220): an AudioWorkletNode. The host links with -pthread; the
+  # worklet flags reach it through the INTERFACE link options below.
+  list(APPEND _snd_platform_sources src/workgroup_generic.cpp src/web/web_audio_output_device.cpp)
 else()
   list(APPEND _snd_platform_sources src/workgroup_generic.cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SND_OUTPUT_ALSA STREQUAL "OFF")
@@ -76,7 +81,14 @@ endif()
 # Visible to platform/test/CMakeLists.txt (added from snd_add_module below).
 set(SND_PLATFORM_ALSA_ENABLED ${SND_PLATFORM_ALSA_ENABLED} CACHE INTERNAL "ALSA backend compiled into sonus_platform")
 
+if(NOT EMSCRIPTEN)
+  list(APPEND _snd_platform_sources src/web_audio_absent.cpp)  # ResumeWebAudio is a no-op
+endif()
+
 snd_add_module(platform SOURCES ${_snd_platform_sources})
+if(EMSCRIPTEN)
+  target_link_options(sonus_platform INTERFACE "SHELL:-sAUDIO_WORKLET=1" "SHELL:-sWASM_WORKERS=1")
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(sonus_platform PUBLIC Threads::Threads)
 if(_snd_platform_libs)

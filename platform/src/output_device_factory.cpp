@@ -30,6 +30,12 @@ bool OutputBackendAvailable(OutputBackend backend) noexcept {
 #else
       return false;
 #endif
+    case OutputBackend::WebAudio:
+#if defined(SND_PLATFORM_HAVE_WEBAUDIO)
+      return true;
+#else
+      return false;
+#endif
   }
   return false;
 }
@@ -42,6 +48,8 @@ OutputBackend ResolveOutputBackend(OutputBackend backend) noexcept {
   return OutputBackend::CoreAudio;
 #elif defined(SND_PLATFORM_HAVE_ALSA)
   return OutputBackend::Alsa;
+#elif defined(SND_PLATFORM_HAVE_WEBAUDIO)
+  return OutputBackend::WebAudio;
 #else
   return OutputBackend::SilentTimer;
 #endif
@@ -75,6 +83,12 @@ PlatformOutputDevice* CreateOutputDevice(OutputBackend backend, IAllocator& allo
     case OutputBackend::CoreAudio:
 #if defined(SND_PLATFORM_HAVE_COREAUDIO)
       return detail::CreateCoreAudioOutputDevice(allocator, o);
+#else
+      return nullptr;
+#endif
+    case OutputBackend::WebAudio:
+#if defined(SND_PLATFORM_HAVE_WEBAUDIO)
+      return detail::CreateWebAudioOutputDevice(allocator, o);
 #else
       return nullptr;
 #endif
@@ -126,6 +140,18 @@ std::uint32_t EnumerateOutputDevices(OutputBackend backend, OutputDeviceInfo* ou
     case OutputBackend::CoreAudio:
 #if defined(SND_PLATFORM_HAVE_COREAUDIO)
       return detail::EnumerateCoreAudioDevices(out, capacity);
+#else
+      return 0u;
+#endif
+    case OutputBackend::WebAudio:
+#if defined(SND_PLATFORM_HAVE_WEBAUDIO)
+      if (capacity > 0u) {  // the browser routes the output; the page sees one device
+        out[0] = OutputDeviceInfo{};
+        detail::CopyTruncatedUtf8(out[0].id, sizeof(out[0].id), "webaudio");
+        detail::CopyTruncatedUtf8(out[0].name, sizeof(out[0].name), "Web Audio (browser output)");
+        out[0].isDefault = true;
+      }
+      return 1u;
 #else
       return 0u;
 #endif

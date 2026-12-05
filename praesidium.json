@@ -767,7 +767,83 @@
    ]
   },
   {
+   "file": "platform/src/output_device_factory.cpp",
+   "standard": "c++20",
+   "includes": [
+    "platform/include",
+    "platform/src",
+    "contract/internal/include",
+    "contract/public/include",
+    "base/include"
+   ],
+   "defines": [
+    "NOMINMAX",
+    "SND_LIVELINK=1",
+    "SND_RT_CHECKS=1",
+    "WIN32_LEAN_AND_MEAN",
+    "_CRT_SECURE_NO_WARNINGS"
+   ]
+  },
+  {
+   "file": "platform/src/platform_output_device.cpp",
+   "standard": "c++20",
+   "includes": [
+    "platform/include",
+    "platform/src",
+    "contract/internal/include",
+    "contract/public/include",
+    "base/include"
+   ],
+   "defines": [
+    "NOMINMAX",
+    "SND_LIVELINK=1",
+    "SND_RT_CHECKS=1",
+    "WIN32_LEAN_AND_MEAN",
+    "_CRT_SECURE_NO_WARNINGS"
+   ]
+  },
+  {
    "file": "platform/src/semaphore.cpp",
+   "standard": "c++20",
+   "includes": [
+    "platform/include",
+    "platform/src",
+    "contract/internal/include",
+    "contract/public/include",
+    "base/include"
+   ],
+   "defines": [
+    "NOMINMAX",
+    "SND_LIVELINK=1",
+    "SND_RT_CHECKS=1",
+    "WIN32_LEAN_AND_MEAN",
+    "_CRT_SECURE_NO_WARNINGS"
+   ]
+  },
+  {
+   "file": "platform/src/web/web_audio_output_device.cpp",
+   "standard": "c++20",
+   "includes": [
+    "platform/include",
+    "platform/src",
+    "contract/internal/include",
+    "contract/public/include",
+    "base/include"
+   ],
+   "defines": [
+    "NOMINMAX",
+    "SND_LIVELINK=1",
+    "SND_RT_CHECKS=1",
+    "WIN32_LEAN_AND_MEAN",
+    "_CRT_SECURE_NO_WARNINGS",
+    "__EMSCRIPTEN__"
+   ],
+   "packages": [
+    "tk-emscripten-headers"
+   ]
+  },
+  {
+   "file": "platform/src/web_audio_absent.cpp",
    "standard": "c++20",
    "includes": [
     "platform/include",
@@ -823,6 +899,25 @@
   },
   {
    "file": "platform/test/simd_test.cpp",
+   "standard": "c++20",
+   "includes": [
+    "tests/framework/include",
+    "contract/internal/include",
+    "contract/public/include",
+    "platform/include",
+    "base/include"
+   ],
+   "defines": [
+    "NOMINMAX",
+    "SND_LIVELINK=1",
+    "SND_RT_CHECKS=1",
+    "SND_SIMD_TEST_HAVE_AVX2=1",
+    "WIN32_LEAN_AND_MEAN",
+    "_CRT_SECURE_NO_WARNINGS"
+   ]
+  },
+  {
+   "file": "platform/test/web_audio_backend_test.cpp",
    "standard": "c++20",
    "includes": [
     "tests/framework/include",

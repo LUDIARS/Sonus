@@ -77,6 +77,8 @@ SND_RT_ABORT=1 ./build/core/test/core_test                 # 最初の RT 違反
 | `SND_DEVICE_TEST_INDEX=<k>` | 列挙の k 番目（`device_index` = k）と、その id（`deviceName`）でも鳴らす |
 | `SND_DEVICE_TEST_EXCLUSIVE=1` | Windows: WASAPI の排他モードでも鳴らす |
 
+**Web（Emscripten）**: AudioWorklet で鳴らす（`CONTRACTS.md` D-220）。全オブジェクトを `-pthread` で作り、ページを COOP `same-origin` + COEP `require-corp` で配る。ブラウザは利用者の操作まで音を止めるので、ゲームは入力処理の中から `snd::platform::ResumeWebAudio()`（`snd/platform/web_audio.hpp`）を呼ぶ。
+
 **Linux（ALSA）**: `libasound2-dev`（Debian / Ubuntu）か `alsa-lib-devel`（Fedora）を入れると ALSA が有効になる。
 ALSA のテスト `platform_alsa_test` はサウンドカード無しで動く（テスト内で定義した `null` / `file` PCM を使う）。
 

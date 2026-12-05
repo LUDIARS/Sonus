@@ -1,5 +1,5 @@
 // Backend constructors and enumerators, one set per OS (chosen by CMake:
-// SND_PLATFORM_HAVE_ALSA, _WIN32, __APPLE__). Internal to the platform module.
+// SND_PLATFORM_HAVE_ALSA, _WIN32, __APPLE__, __EMSCRIPTEN__). Internal to the platform module.
 #ifndef SND_PLATFORM_SRC_BACKENDS_HPP
 #define SND_PLATFORM_SRC_BACKENDS_HPP
 
@@ -15,6 +15,9 @@
 #if defined(__APPLE__)
 #define SND_PLATFORM_HAVE_COREAUDIO 1
 #endif
+#if defined(__EMSCRIPTEN__)
+#define SND_PLATFORM_HAVE_WEBAUDIO 1
+#endif
 
 namespace snd::platform::detail {
 
@@ -25,6 +28,9 @@ std::uint32_t EnumerateAlsaDevices(OutputDeviceInfo* out, std::uint32_t capacity
 #if defined(SND_PLATFORM_HAVE_WASAPI)
 PlatformOutputDevice* CreateWasapiOutputDevice(IAllocator& allocator, const OutputDeviceOptions& options) noexcept;
 std::uint32_t EnumerateWasapiDevices(OutputDeviceInfo* out, std::uint32_t capacity) noexcept;
+#endif
+#if defined(SND_PLATFORM_HAVE_WEBAUDIO)
+PlatformOutputDevice* CreateWebAudioOutputDevice(IAllocator& allocator, const OutputDeviceOptions& options) noexcept;
 #endif
 #if defined(SND_PLATFORM_HAVE_COREAUDIO)
 PlatformOutputDevice* CreateCoreAudioOutputDevice(IAllocator& allocator, const OutputDeviceOptions& options) noexcept;
