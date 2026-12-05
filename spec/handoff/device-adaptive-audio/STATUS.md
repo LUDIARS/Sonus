@@ -998,6 +998,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 93f3ffc | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 93f3ffc の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考（Tela の単位を外した写し）: passed。指摘 0、単位 202。解析できなかった単位は OS の 7 本。passed とはみなさない |
 | db33b97・b3fc912（11 の独立テストの 3 回目。b3fc912 は db33b97 に 19d を取り込んだもの） | gcc Debug（352）、ツール込み・clang 18・アドレス検査・スレッド検査・Release（どれもツール込みで 434）、全テスト | 独立テストの子セッション | db33b97: Release で `physics_playback_test` が 1 件落ちた（出力は残っていない。単独では 5 回中 5 回通った）ほかは全部通った。b3fc912: 6 構成とも `100% tests passed`。Praesidium は error（Tela の単位）、参考の写しは passed（単位 202）。報告は fb26300 の `reports/WP-11.md` |
+| a4b956e（12 の受け入れのテスト 99e1bf1 が入った先頭） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 353`（受け入れのテストの分で 1 件増えた） |
+| a4b956e | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 435` |
+| a4b956e | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| a4b956e | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
