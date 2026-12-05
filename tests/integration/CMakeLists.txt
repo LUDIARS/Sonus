@@ -161,3 +161,17 @@ snd_add_test(integration_device_profile_acceptance_test
 target_include_directories(integration_device_profile_acceptance_test PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
                            ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/api/test)
 set_tests_properties(integration_device_profile_acceptance_test PROPERTIES TIMEOUT 600)
+
+# Independent acceptance tests of WP-12 (one binary per subject), the link line of the acceptance test.
+set(_snd_indep_acceptance_tests indep_device_profile_acceptance_chain_test indep_device_profile_acceptance_spatial_test
+    indep_device_profile_acceptance_latency_test indep_device_profile_acceptance_compat_test
+    indep_device_profile_acceptance_stress_test)
+foreach(_t ${_snd_indep_acceptance_tests})
+  snd_add_test(integration_${_t}
+    SOURCES ${_t}.cpp
+    LINK sonus sonus_core sonus_music sonus_source sonus_livelink sonus_platform sonus_io sonus_jobs
+         sonus_buildtool sonus_codec sonus_mocks)
+  target_include_directories(integration_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
+                             ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/api/test)
+  set_tests_properties(integration_${_t} PROPERTIES TIMEOUT 600)
+endforeach()
