@@ -166,13 +166,19 @@ inline MemorySource Project() {
       obj("outputProfile", 11, "BtLate",
           "\"bank\": \"Profiles\", \"deviceKinds\": [\"bluetoothHeadphones\"], \"transports\": [\"bluetooth\"], "
           "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 40");
+  // A bank with a profile and no snapshot ("TvOnly"): its unload frees no snapshot slot.
+  s.files["banks/TvOnly.json"] = obj("bank", 12, "TvOnly", "");
+  s.files["outputProfiles/TvRow.json"] =
+      obj("outputProfile", 13, "TvRow",
+          "\"bank\": \"TvOnly\", \"deviceKinds\": [\"hdmi\"], \"stage\": \"off\", \"latency\": \"offsetOnly\", "
+          "\"latencyOffsetMs\": 25");
   return s;
 }
 
 struct Banks {
   bool ok = false;
   std::string diag;
-  std::vector<std::uint8_t> main, profiles;
+  std::vector<std::uint8_t> main, profiles, tvOnly;
 };
 
 inline const Banks& BuiltBanks() {
@@ -191,8 +197,9 @@ inline const Banks& BuiltBanks() {
     for (const bt::OutputFile& f : out) {
       if (f.path == "Main.sndb") b.main = f.bytes;
       if (f.path == "Profiles.sndb") b.profiles = f.bytes;
+      if (f.path == "TvOnly.sndb") b.tvOnly = f.bytes;
     }
-    b.ok = b.ok && !b.main.empty() && !b.profiles.empty();
+    b.ok = b.ok && !b.main.empty() && !b.profiles.empty() && !b.tvOnly.empty();
     return b;
   }();
   return banks;
@@ -228,6 +235,7 @@ class Rig : public apitest::Rig {
 
   bool LoadMain() { return LoadBank("Main.sndb", BuiltBanks().main, &mainBank); }
   bool LoadProfiles() { return LoadBank("Profiles.sndb", BuiltBanks().profiles, &profileBank); }
+  bool LoadTvOnly() { return LoadBank("TvOnly.sndb", BuiltBanks().tvOnly, &tvBank); }
 
   snd_output_profile_state State() const {
     snd_output_profile_state s;
@@ -298,7 +306,7 @@ class Rig : public apitest::Rig {
   }
 
   DeviceLog log;
-  snd_bank_handle mainBank{}, profileBank{};
+  snd_bank_handle mainBank{}, profileBank{}, tvBank{};
 };
 
 // ---- analysis of the capture (interleaved, device.Channels() channels) ----
@@ -570,4 +578,31 @@ SND_TEST(IndepAcceptance, BankUnloadFallsBackToTheBuiltIn) {
   for (std::uint64_t f = f0; f + kBlock <= f1; f += kBlock) {
     SND_CHECK_MSG(accept::BlockRms(r, f) > 0.1 * st.refRms, "dropout at frame %llu", static_cast<unsigned long long>(f));
   }
+}
+
+// WP-07 brief section 3 (bank_registry.cpp hooks: "at unregistration dirty = 1"), D-227: the selection reads every
+// registered bank, so unloading a bank whose profile is active falls back at once, also when that bank holds no
+// snapshot (no snapshot slot is freed to trigger anything else). TvRow: HDMI, offsetOnly 25 ms, stage off.
+SND_TEST(IndepAcceptance, ProfileOnlyBankUnloadFallsBack) {
+  ACC_REQUIRE_BUILD();
+  accept::Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE(r.LoadTvOnly());
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HDMI, 0x3u, SND_DEVICE_TRANSPORT_HDMI, 0.03), SND_OK);
+  SND_REQUIRE(r.StepUntil([&] { return r.State().profile == Id("TvRow") && r.Settled(); }, "TvRow"));
+  {
+    const snd_output_profile_state s = r.State();
+    SND_CHECK_EQ(s.source, SND_OUTPUT_PROFILE_SOURCE_BANK);
+    SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_OFF);
+    SND_CHECK_EQ(s.latency_policy, SND_LATENCY_POLICY_OFFSET_ONLY);
+    SND_CHECK_NEAR(s.timing_latency_seconds, 0.025, 1e-7);  // offset only: the device's 30 ms is not counted
+  }
+  SND_REQUIRE_EQ(snd_unload_bank(r.sys, r.tvBank, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);
+  SND_REQUIRE(r.StepUntil([&] { return r.State().source == SND_OUTPUT_PROFILE_SOURCE_BUILTIN; }, "fallback", 200u));
+  const snd_output_profile_state s = r.State();
+  SND_CHECK_EQ(s.profile, 0u);
+  SND_CHECK_EQ(s.stage, SND_OUTPUT_STAGE_TELEVISION);  // built-in: HDMI with a stereo layout
+  SND_CHECK_EQ(s.latency_policy, SND_LATENCY_POLICY_DEVICE);
+  SND_CHECK_EQ(s.timing_latency_seconds, 0.03);
+  SND_CHECK_EQ(r.refillTimeouts, 0u);
 }

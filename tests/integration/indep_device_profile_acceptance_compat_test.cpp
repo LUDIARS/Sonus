@@ -159,13 +159,19 @@ inline MemorySource Project() {
       obj("outputProfile", 11, "BtLate",
           "\"bank\": \"Profiles\", \"deviceKinds\": [\"bluetoothHeadphones\"], \"transports\": [\"bluetooth\"], "
           "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 40");
+  // A bank with a profile and no snapshot ("TvOnly"): its unload frees no snapshot slot.
+  s.files["banks/TvOnly.json"] = obj("bank", 12, "TvOnly", "");
+  s.files["outputProfiles/TvRow.json"] =
+      obj("outputProfile", 13, "TvRow",
+          "\"bank\": \"TvOnly\", \"deviceKinds\": [\"hdmi\"], \"stage\": \"off\", \"latency\": \"offsetOnly\", "
+          "\"latencyOffsetMs\": 25");
   return s;
 }
 
 struct Banks {
   bool ok = false;
   std::string diag;
-  std::vector<std::uint8_t> main, profiles;
+  std::vector<std::uint8_t> main, profiles, tvOnly;
 };
 
 inline const Banks& BuiltBanks() {
@@ -184,8 +190,9 @@ inline const Banks& BuiltBanks() {
     for (const bt::OutputFile& f : out) {
       if (f.path == "Main.sndb") b.main = f.bytes;
       if (f.path == "Profiles.sndb") b.profiles = f.bytes;
+      if (f.path == "TvOnly.sndb") b.tvOnly = f.bytes;
     }
-    b.ok = b.ok && !b.main.empty() && !b.profiles.empty();
+    b.ok = b.ok && !b.main.empty() && !b.profiles.empty() && !b.tvOnly.empty();
     return b;
   }();
   return banks;
@@ -221,6 +228,7 @@ class Rig : public apitest::Rig {
 
   bool LoadMain() { return LoadBank("Main.sndb", BuiltBanks().main, &mainBank); }
   bool LoadProfiles() { return LoadBank("Profiles.sndb", BuiltBanks().profiles, &profileBank); }
+  bool LoadTvOnly() { return LoadBank("TvOnly.sndb", BuiltBanks().tvOnly, &tvBank); }
 
   snd_output_profile_state State() const {
     snd_output_profile_state s;
@@ -291,7 +299,7 @@ class Rig : public apitest::Rig {
   }
 
   DeviceLog log;
-  snd_bank_handle mainBank{}, profileBank{};
+  snd_bank_handle mainBank{}, profileBank{}, tvBank{};
 };
 
 // ---- analysis of the capture (interleaved, device.Channels() channels) ----
