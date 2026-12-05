@@ -824,7 +824,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 10 | 独立テスト（直しのあと） | `session_01K4Pd9QAzQFi6j7qLbyKxpi` | 12-04 09:14 | 完了（12:39 UTC に報告。テスト 8c164eb、取り込み 923921f、報告 4db9be6、取り込み cc46d25）（`prompts/b-tester-WP-10-followup.md`）。待機 |
 | 11 | 実装 | `session_01K4Pd9SKWBhLfKATHuZoQuX` | 12-04 12:41 | 作業中（`prompts/b-implementer-WP-11.md`。2 回目の直しの報告 73109cd、15〜19 と 19b の報告 4b8ebbd。19c は 45c56fa、報告 3ad0c06。12-05 00:22 UTC に 19d を頼んだ（実装側が受け取ったのは 01:35 UTC。19c の検査の間は届いていなかった）。19d は 21d09d6（02:20 UTC に push）、報告 f1ae72b（03:48 UTC）。待機） |
 | 11 | 独立テスト | `session_01K4Pd9RF51FCQA55MehZEkj` | 12-04 14:16 | 完了（`prompts/b-tester-WP-11.md`。報告 cf7eb76、直しのあとの報告 ba9e606。12-05 00:2x UTC に 19c のヘッダーからルーターのテストを頼んだ。3 回目はテスト db33b97、取り込み 93f3ffc、報告 90a4ece・fb26300（04:06 UTC）。統括が 93f3ffc で確かめて受け入れた）。待機 |
-| 12 | 実装 | `session_01K4Pd9PE4RSRiaAJTgyYZT7` | 12-05 04:11 | 報告済み（`prompts/b-implementer-WP-12.md`。テスト 99e1bf1、文書 5b3ee33、受け入れの報告 6eff46f・5315442・69964bd。06:02 UTC に報告）。起動のあと、指定どおりのモデルで動いていることを確かめた。反証のあとの直しに合わせた表・ハッシュの更新のために待機。12-05 07:5x UTC に、独立テストと反証の指摘の直しを頼んだ（`prompts/b-implementer-WP-12-fixes.md`） |
+| 12 | 実装 | `session_01K4Pd9PE4RSRiaAJTgyYZT7` | 12-05 04:11 | 報告済み（`prompts/b-implementer-WP-12.md`。テスト 99e1bf1、文書 5b3ee33、受け入れの報告 6eff46f・5315442・69964bd。06:02 UTC に報告）。起動のあと、指定どおりのモデルで動いていることを確かめた。反証のあとの直しに合わせた表・ハッシュの更新のために待機。12-05 07:4x UTC に、独立テストと反証の指摘の直しを頼んだ（`prompts/b-implementer-WP-12-fixes.md`） |
 | 12 | 独立テスト | `session_01K4Pd9TQxPEcHZ692rGR26U` | 12-05 05:11 | 報告済み（テスト 38d20a6・632a3af・b5c353c、報告 4d13444。07:17 UTC に報告。5 節「12 の独立テストで分かったこと」）。待機（`prompts/b-tester-WP-12.md`。起動の文では、負荷で落ちる既知のテストに `physics_indep_bank` と `core_fx_test` を足し、報告の見出しの日付と報告のファイル（`reports/WP-12.md`）を書いた。`b-common.md` の一覧にも足した）。起動のあと、指定どおりのモデルで動いていることを確かめた |
 | 11 | 反証の指摘の直し（livelink・core・再生） | `session_01K4Pd9PUrBFFPL97XXB1dQX` | 12-04 16:03 | 報告済み（`prompts/b-fixer-WP-11.md`。直し 3eb860b・50ba23e・0a29535、報告 `reports/WP-11-fixer.md`（サニタイザの結果は a3b00ef）） |
 | 03 | 実装 | `session_01K4Pd9Setk7WxF8kcU5Jv4M` | 12-04 00:39 | 完了（02:55 UTC に報告。実装 ab1a7b1・b6804cb・540e993・c64daae、報告 cc4b634）。12-04 05:45 UTC ごろ、独立テストの指摘 R-1・R-2 の直しを頼んだ。直し 24418cd、報告 a0e9bf3 で完了。反証の指摘の直しは別の子セッション（下の行）なので、待機 |
@@ -1064,6 +1064,7 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | ce8a669 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440` |
 | ce8a669 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | ce8a669 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
+| ce8a669 の参考の写し（3 節の作り方。12-05 に足した手順どおり、写しの状態を作業ツリーでコミットした。push しない） | Praesidium（基準 979a121） | 統括 | 参考: passed、単位 208、指摘 0、1073 秒（外した単位 6 つ: `output_profiles_view.cpp`、`buses_view.cpp`、`ui_buses_screen_test.cpp`、`app.cpp`、`profiler_view.cpp`、`tool/app/main.cpp`。解析しない 7 つは Windows と Apple のソース）。69964bd の写しでは 1 単位が負荷で打ち切られたので、機械が空いているときに回し直した。数は 69964bd の 203 に 12 の独立テストの 5 本を足したもの。passed とはみなさない |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
