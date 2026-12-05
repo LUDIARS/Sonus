@@ -172,7 +172,10 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 
 | 条件 | 結果 |
 | --- | --- |
-| 2cf6b7c での繰り返し | 回している途中（結果はこの次のコミットで書く。それまでは未確認） |
+| gcc Debug で単独 100 回 | 失敗 0 |
+| CI の条件（`setpriv --bounding-set -sys_nice --inh-caps -sys_nice taskset -c 0`）で 100 回 | 失敗 0 |
+| gcc Debug で 4 つ同時 × 30 回（120 回） | 失敗 0 |
+| スレッド検査で `ctest -R device_profile_acceptance --repeat until-fail:20` | 20 回とも通った（同じ名前に当たる独立テスト側の 5 本も） |
 
 ほかの確かめ（指示書 5 節、先頭で）:
 
