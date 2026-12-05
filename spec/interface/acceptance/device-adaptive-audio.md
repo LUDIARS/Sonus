@@ -130,10 +130,10 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | gcc 13 Debug | `cmake -S . -B build -G Ninja` → `ctest --test-dir build -j4` | `100% tests passed, 0 tests failed out of 353` | 登録 355、実行 353。スキップ 1、無効 1（下） |
 | clang 18 Debug | `-B build-clang -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | `99% tests passed, 1 tests failed out of 353`（`physics_playback_test`。下） | 同上 |
 | アドレス + 未定義動作 | `-B build-asan -DSND_SANITIZE=address,undefined` | `100% tests passed, 0 tests failed out of 353` | 同上 |
-| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | 実行中（結果はこの報告の次の版で書く。それまでは未確認） | 同上 |
+| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | `100% tests passed, 0 tests failed out of 353`（1250.58 秒） | 同上 |
 | gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 353` | 同上 |
 | ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 435` | 登録 440、実行 435。スキップ 1、無効 4（下） |
-| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 実行中（同上） | テストは作らない（`SND_BUILD_TESTS=OFF`） |
+| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（`[164/164] Linking CXX static library api/libsonus.a`）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。WASAPI のファイルもコンパイルされた。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
 失敗したもの（負荷で落ちることがあるテストの一覧にあるもの。単独で 5 回回した）:
@@ -153,7 +153,7 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | 単独で 100 回 | 失敗 0 |
 | CI の条件（`setpriv --bounding-set -sys_nice --inh-caps -sys_nice taskset -c 0`）で 100 回 | 失敗 0 |
 | 4 つ同時 × 30 回（120 回） | 失敗 0 |
-| スレッド検査で単独 100 回、4 つ同時 × 30 回 | まだ回していない（同上） |
+| スレッド検査で単独 100 回、4 つ同時 × 30 回（120 回） | 失敗 0、失敗 0（1 回約 3.8 秒） |
 
 ほかの確かめ（指示書 5 節）:
 
@@ -219,7 +219,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 既定の機器の切り替え | 新しい種類を公開してから CHANGED | 未確認 |
 | 読み直しの途中で性質の読み取りが失敗する（R-3） | 残った事実が許す一番ゆるい値（UNKNOWN、バスが USB / Bluetooth なら EXTERNAL_DAC / BLUETOOTH で接続は残る）。CHANGED。次の通知か開き直しまで。どのくらい起きるか | 未確認 |
 | HDMI / DisplayPort の JackSubType の GUID（`UNVERIFIED(KSNODETYPE_HDMI_INTERFACE GUID)`、`UNVERIFIED(KSNODETYPE_DISPLAYPORT_INTERFACE GUID)`、`device_kind.cpp:196`・`:199`） | 実機の値と一致 | 未確認 |
-| 列挙子の名前 BTHENUM / BTHHFENUM / BTHLEDEVICE / BTHLE / USB / HDAUDIO（`UNVERIFIED(Windows enumerator names)`、`device_kind.cpp:322`。独立テスト `indep_device_kind_test.cpp:597`・`:598` も同じ） | 実機の値と一致 | 未確認 |
+| 列挙子の名前 BTHENUM / BTHHFENUM / BTHLEDEVICE / BTHLE / USB / HDAUDIO（`UNVERIFIED(Windows enumerator names)`、`device_kind.cpp:322`。独立テスト `indep_device_kind_test.cpp:597`・`:598` も同じ。GUID は独立テストの `:479` にも印がある） | 実機の値と一致 | 未確認 |
 | 端点のストアに `PKEY_Device_EnumeratorName` があるか（`UNVERIFIED(endpoint store exposes PKEY_Device_EnumeratorName)`、`wasapi_endpoint_info.cpp:98`） | ある。無いときはトポロジの機器 id に頼る | 未確認 |
 | `GetDeviceIdConnectedTo` が同じ機器のパスを返すか（`UNVERIFIED(GetDeviceIdConnectedTo …)`、`wasapi_endpoint_info.cpp:117`） | 返す | 未確認 |
 | 描画スレッドでのプロパティの読み取りの時間（`UNVERIFIED(duration of the registry-backed property-store read …)`、`wasapi_output_device.cpp:447`） | 周期より十分短い | 未確認 |
