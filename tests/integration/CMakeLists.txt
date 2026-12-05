@@ -150,3 +150,14 @@ snd_add_test(integration_indep_output_profile_pipeline_test
   SOURCES indep_output_profile_pipeline_test.cpp
   LINK sonus sonus_buildtool sonus_mocks)
 set_tests_properties(integration_indep_output_profile_pipeline_test PROPERTIES TIMEOUT 600)
+
+# 1.3 acceptance (WP-12): the central chain with a bank-authored profile through the C API (project built in
+# memory -> bank -> snd_create on the mock device -> report -> callback / query -> profile -> captured audio).
+# The link line of the api tests (it has the C API and the bank builder together).
+snd_add_test(integration_device_profile_acceptance_test
+  SOURCES device_profile_acceptance_test.cpp
+  LINK sonus sonus_core sonus_music sonus_source sonus_livelink sonus_platform sonus_io sonus_jobs
+       sonus_buildtool sonus_codec sonus_mocks)
+target_include_directories(integration_device_profile_acceptance_test PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
+                           ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/api/test)
+set_tests_properties(integration_device_profile_acceptance_test PROPERTIES TIMEOUT 600)
