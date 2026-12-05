@@ -907,3 +907,195 @@ SND_TEST(OutputProfileEditor, ARefreshEndsWhenTheLinkGoesOffline) {
   router.Tick();
   SND_CHECK(!router.refreshing());
 }
+
+// --- 19d: a QueryOutput that cannot be sent (the client's send queue is full) ---------------------------------
+// A hand-driven 1.2 game over a small MemoryLink: it reads only when told to, so the tool's send queue fills.
+namespace {
+bool Handshake12(v11::RawGame& g, ll::MemoryLink& link, Connection& conn) {
+  if (!g.Accept(link.acceptor())) return false;
+  const v11::RawGame::Frame* hello = g.WaitFor(ll::MessageType::Hello);
+  if (hello == nullptr) return false;
+  const ll::Hello h = ll::ReadFixed<ll::Hello>(hello->payload.data(), static_cast<std::uint32_t>(hello->payload.size()));
+  ll::HelloReply rep{};
+  rep.protocolMajor = 1;
+  rep.protocolMinor = 2;
+  rep.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+  rep.runtimeBuildHash = h.projectBuildHash;
+  rep.sampleRate = 48000;
+  rep.blockSize = 256;
+  if (!g.Send(ll::MessageType::HelloReply, &rep, sizeof(rep))) return false;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (conn.state() != LinkState::Online && std::chrono::steady_clock::now() < end) {
+    conn.Poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return conn.state() == LinkState::Online && conn.peerMinor() == 2u;
+}
+ConnectionDesc RawDesc(ll::MemoryLink& link) {
+  ConnectionDesc d;
+  d.connector = &link.connector();
+  d.profilerMask = 0;
+  d.autoReconnect = false;
+  d.timeoutMs = 60000;  // the hand-driven game answers no Ping
+  return d;
+}
+// Sends ReadCells until the client refuses one: its send queue is full (the game does not read).
+std::uint32_t FillSendQueue(Connection& conn) {
+  ll::SetValue cell{};
+  cell.chunk = bf::chunk::OPRF;
+  cell.column = bf::col::OPRF_id;
+  cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+  std::uint32_t n = 0;
+  while (n < 1000000u && conn.client()->ReadCell(cell, false) != 0u) ++n;
+  return n;
+}
+// Reads everything the tool sent so far (the queue drains) and forgets it.
+void Drain(v11::RawGame& g, Connection& conn) {
+  for (int quiet = 0; quiet < 20;) {
+    const std::size_t before = g.frames.size();
+    conn.Poll();
+    g.Pump(5);
+    quiet = g.frames.size() == before ? quiet + 1 : 0;
+    g.frames.clear();
+  }
+}
+snd_output_profile_state StateFor(const prof::DeviceInput& d, std::uint32_t flags, snd::Id profile) {
+  snd_output_profile_state s{};
+  s.struct_size = sizeof(s);
+  s.source = SND_OUTPUT_PROFILE_SOURCE_BANK;
+  s.profile = profile;
+  s.device_kind = d.kind;
+  s.device_transport = d.transport;
+  s.device_layout = d.layout;
+  s.device_channels = d.channels;
+  s.flags = flags;
+  return s;
+}
+}  // namespace
+
+// 19d (a): the first query of a new session (a new client) cannot be sent. The router must not keep waiting for the
+// old client's query: once the queue drains, the periodic queries reach the game.
+SND_TEST(OutputProfileEditor, AFailedFirstQueryOfANewSessionDoesNotStopThePeriodicQueries) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 14));
+  const ConnectionDesc d = RawDesc(link);
+  Connection conn;
+  AuditionRouter router;
+  router.Bind(&conn, nullptr);
+  router.SetTarget(AuditionTarget::Game);
+  SND_REQUIRE_EQ(conn.Open(d), SND_OK);
+  {
+    v11::RawGame first;
+    SND_REQUIRE(Handshake12(first, link, conn));
+    router.Tick();  // the first session's query: a seq of the first client
+    SND_REQUIRE(first.WaitFor(ll::MessageType::QueryOutput) != nullptr);
+    conn.Close();
+  }
+  SND_REQUIRE_EQ(conn.Open(d), SND_OK);  // a new client
+  v11::RawGame second;
+  SND_REQUIRE(Handshake12(second, link, conn));
+  SND_REQUIRE(FillSendQueue(conn) > 0u);
+  router.Tick();  // the new session's first query cannot be sent
+  Drain(second, conn);
+  bool asked = false;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!asked && std::chrono::steady_clock::now() < end) {
+    conn.Poll();
+    router.Tick();
+    second.Pump(5);
+    for (const v11::RawGame::Frame& f : second.frames) {
+      asked = asked || f.header.type == static_cast<std::uint16_t>(ll::MessageType::QueryOutput);
+    }
+    second.frames.clear();
+  }
+  SND_CHECK_MSG(asked, "no state query reached the game after the queue drained");
+  conn.Close();
+}
+
+// 19d (b): the query after the two ordering ReadCells cannot be sent. The answer to the query sent with the command
+// (it may predate the command: here it looks like the command applied) must not end the refresh; the refresh ends on
+// the answer to a query sent later.
+SND_TEST(OutputProfileEditor, AQueryLostAfterTheBarrierDoesNotEndTheRefreshOnAnOlderAnswer) {
+  ll::MemoryLink link;
+  SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), 1u << 14));
+  const ConnectionDesc d = RawDesc(link);
+  Connection conn;
+  SND_REQUIRE_EQ(conn.Open(d), SND_OK);
+  v11::RawGame g;
+  SND_REQUIRE(Handshake12(g, link, conn));
+  AuditionRouter router;
+  router.Bind(&conn, nullptr);
+  router.SetTarget(AuditionTarget::Game);
+  router.Tick();
+  SND_REQUIRE(g.WaitFor(ll::MessageType::QueryOutput) != nullptr);
+  const snd::Id forced = 0xDEADBEEFu;
+  SND_REQUIRE(router.SetOutputDevice(kPhones, forced).ok);
+  const v11::RawGame::Frame* b1 = g.WaitFor(ll::MessageType::ReadCell);
+  SND_REQUIRE(b1 != nullptr);
+  const std::uint32_t b1Seq = b1->header.seq;
+  const v11::RawGame::Frame* q1 = g.WaitFor(ll::MessageType::QueryOutput);
+  SND_REQUIRE(q1 != nullptr);
+  const std::uint32_t q1Seq = q1->header.seq;
+  // The answer to the command's own query looks applied (LIVE_OVERRIDE, the device, MANUAL_NOT_FOUND).
+  const snd_output_profile_state looksDone =
+      StateFor(kPhones, SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE | SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, 0x1111u);
+  SND_REQUIRE(g.Send(ll::MessageType::OutputState, &looksDone, sizeof(looksDone), q1Seq));
+  const ll::CellValue c1{b1Seq, SND_ERR_NOT_FOUND, 0u, 0u, 0u, 0u};
+  SND_REQUIRE(g.Send(ll::MessageType::CellValue, &c1, sizeof(c1), b1Seq));
+  std::uint32_t b2Seq = 0;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (b2Seq == 0u && std::chrono::steady_clock::now() < end) {
+    conn.Poll();
+    router.Tick();
+    g.Pump(2);
+    for (const v11::RawGame::Frame& f : g.frames) {
+      if (f.header.type == static_cast<std::uint16_t>(ll::MessageType::ReadCell)) b2Seq = f.header.seq;
+    }
+    g.frames.clear();
+  }
+  SND_REQUIRE(b2Seq != 0u);
+  const ll::CellValue c2{b2Seq, SND_ERR_NOT_FOUND, 0u, 0u, 0u, 0u};
+  SND_REQUIRE(g.Send(ll::MessageType::CellValue, &c2, sizeof(c2), b2Seq));
+  // An OutputState after it (same old query): once it is counted, the CellValue before it has arrived too.
+  const std::uint64_t states = conn.client()->Sequences().outputStates;
+  SND_REQUIRE(g.Send(ll::MessageType::OutputState, &looksDone, sizeof(looksDone), q1Seq));
+  const auto end2 = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (conn.client()->Sequences().outputStates == states && std::chrono::steady_clock::now() < end2) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  SND_REQUIRE(conn.client()->Sequences().outputStates != states);
+  SND_REQUIRE(FillSendQueue(conn) > 0u);
+  for (int i = 0; i < 5; ++i) {
+    conn.Poll();
+    router.Tick();  // the first: the second ReadCell's answer, then a query that cannot be sent
+  }
+  SND_CHECK(router.refreshing());
+  // The queue drains; the router asks again; the answer to that query ends the refresh.
+  Drain(g, conn);
+  std::uint32_t q2Seq = 0;
+  const auto end3 = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (q2Seq == 0u && std::chrono::steady_clock::now() < end3) {
+    conn.Poll();
+    router.Tick();
+    g.Pump(2);
+    for (const v11::RawGame::Frame& f : g.frames) {
+      if (f.header.type == static_cast<std::uint16_t>(ll::MessageType::QueryOutput)) q2Seq = f.header.seq;
+    }
+    g.frames.clear();
+  }
+  SND_REQUIRE(q2Seq != 0u);
+  const snd_output_profile_state applied =
+      StateFor(kPhones, SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE | SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, 0x2222u);
+  SND_REQUIRE(g.Send(ll::MessageType::OutputState, &applied, sizeof(applied), q2Seq));
+  const auto end4 = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (router.refreshing() && std::chrono::steady_clock::now() < end4) {
+    conn.Poll();
+    router.Tick();
+    g.Pump(2);
+    g.frames.clear();
+  }
+  SND_CHECK(!router.refreshing());
+  snd_output_profile_state s{};
+  SND_CHECK(router.OutputState(&s) && s.profile == 0x2222u);
+  conn.Close();
+}
