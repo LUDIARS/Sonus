@@ -5,7 +5,7 @@
 - 報告したコミット: 99e1bf1（コード）（この報告を書いたコミットのコードと同じ。下の「実行したコマンドと結果」の各行にもコミットを書く）
 - 日付: 2026-12-05
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
-  サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。
+  サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
 - 確かめた人: この報告を書いたセッション（12 の実装）が、下のコマンドを自分で回した。ほかのセッションの報告にだけある結果は「確認済み」に入れていない。
 - **判定: 受け入れ条件は一部だけ満たしている。** Linux で動かせる部分は確認済み。Windows のコードはコンパイルのみ、Apple のコードは
   ビルドしていない、実機は 1 台も確かめていない。Praesidium は、この環境では `error` を返す（Tela の画面の単位を解析できない。4 節）。
@@ -36,28 +36,37 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | Android | 未確認（バックエンドは無い） | 作っていない。ホストが `snd_report_output_device` で `AudioDeviceInfo.getType()` と `CHANNEL_OUT_*` を渡したときの写像だけが確認済み（`platform_device_kind_test`、`api_output_device_test`）。整数の値は SDK と照合していない |
 | | 実機での見分け | 未確認 | 1 台も確かめていない。5 節の表 |
 | ゲームは公開 API で今の機器を問い合わせられ、機器が変わるとコールバックで知らされる | 照会・通知・ホストの報告・まとめ方・順序 | 確認済み（モックの機器と偽の `PlatformOutputDevice`） | `api_output_device_test`、`api_indep_output_device_test`、`api_device_hook_test`、`integration_device_profile_acceptance_test`（`Acceptance.QueryMatchesCallback`、`Acceptance.DeviceChangeNotifiesAndSwitchesBankProfile`）。実機の抜き差しは未確認 |
-| 機器を差し替えると、対応するプロファイルに音切れなく切り替わる。自動を止める・手で選ぶ、ができる | バンクのプロファイルへの切り替え（音切れなし、dB で直線） | 確認済み（モックの機器） | `Acceptance.DeviceChangeNotifiesAndSwitchesBankProfile`: 0 → −12 dB が 202.67 ms（行の 200 ms、1 ブロック 5.33 ms の幅で）、−12 → 0 dB が 250.67 ms（既定の 250 ms）。直線からのずれは最大 0.067 / 0.018 dB。サンプルの段差の最大は音そのものの最大の 1.0005 倍、無音のブロック 0（7 節）。`api_output_profile_test`（`SwitchesAreClickFree` ほか）、`core_output_profile_test`、`core_output_stage_test` |
+| 機器を差し替えると、対応するプロファイルに音切れなく切り替わる。自動を止める・手で選ぶ、ができる | バンクのプロファイルへの切り替え（音切れなし、dB で直線） | 確認済み（モックの機器） | `Acceptance.DeviceChangeNotifiesAndSwitchesBankProfile`: 0 → −12 dB が 202.67 ms（行の 200 ms、1 ブロック 5.33 ms の幅で）、−12 → 0 dB が 250.67 ms（既定の 250 ms）。傾き −0.3200 / 0.2560 dB/ブロック、内側のブロックの直線からのずれは最大 0.0069〜0.0072 / 0.0055〜0.0057 dB（20 回）。サンプルの段差の最大は音そのものの最大の 1.0005 倍、無音のブロック 0（7 節）。`api_output_profile_test`（`SwitchesAreClickFree` ほか）、`core_output_profile_test`、`core_output_stage_test` |
 | | 組み込みのプロファイルへの切り替え（偽の `PlatformOutputDevice` から） | 確認済み | `api_output_profile_test`（`PlatformDeviceDrivesTheProfile`、`DeviceChangeSwitchesTheProfile`） |
 | | 自動を止める・手で選ぶ | 確認済み | `Acceptance.AutoCanBeStopped`、`Acceptance.ManualChoice`、`api_output_profile_test`（`ModeOffIsNeutralAndAutoComesBack`、`ManualSelectionFreezeAndNotFound`）、`api_indep_output_profile_bank_test` |
-| | バンクを外したとき | 確認済み（状態）。音は段差あり（記録） | `Acceptance.BankUnloadFallsBack`: 組み込みのヘッドホンに戻り、バイノーラルのまま。スナップショットの寄与は待たずに消える（ブロックどうしの差は最大 7.69 dB、サンプルの段差の最大は音そのものの最大と同じ 0.020370。無音のブロック 0） |
-| | サラウンド | **条件つき**。手順は確認済み（モック） | 既定の 2 チャンネルの描画では後方へ配置しない（`SURROUND_FALLBACK`）。照会して `output_channels` 6 / 8 で作り直したときだけ後方へ配置する: `Acceptance.SurroundNeedsAWideRender`、`api_output_profile_test`（`SurroundRecipe`）。実際の 5.1 / 7.1 の機器は未確認 |
+| | バンクを外したとき | 確認済み（状態）。音の段差は記録だけ | `Acceptance.BankUnloadFallsBack`: 組み込みのヘッドホンに戻り、バイノーラルのまま（状態を検査）。スナップショットの寄与は切り替えの時間を待たずに消える（ブロックどうしの差の最大 7.69〜8.03 dB、20 回。イベントがブロックのどこで始まるかで変わる。サンプルの段差の最大は音そのものの最大と同じ 0.020370、無音のブロック 0。段差と無音は検査していない、記録だけ） |
+| | サラウンド: 手順とフラグ | 確認済み（モック） | 既定の 2 チャンネルの描画では後方へ配置しない（`SURROUND_FALLBACK`）。照会して `output_channels` 6 / 8 で作り直すと `SURROUND_ACTIVE` で後方から鳴る: `Acceptance.SurroundNeedsAWideRender`、`api_output_profile_test`（`SurroundRecipe`） |
+| | サラウンド: Linux（ALSA） | 確かめていない（決めたとおりの限界） | ALSA のバックエンドは配置を読まない（マスク 0、配置は不明）ので、どちらのフラグも立たず、手順は作り直さない。後方への配置は描画のチャンネル数だけで決まる（`core/src/sys_render.cpp` から読んだこと、動かしていない）。オーナーの決定 O16（6.2） |
+| | サラウンド: 実際の 5.1 / 7.1 の機器 | 未確認 | 5 節 |
 | | 実機の抜き差し | 未確認 | 5 節 |
-| ヘッドホンのときバイノーラルで鳴り、予算内に収まる | 種類がヘッドホン・ヘッドセット・Bluetooth ヘッドホンと分かったとき | 確認済み（モック） | `Acceptance.BinauralOnHeadphones`（右の音で右耳が 0.667 ms 先）、`api_output_profile_test`、`core_binaural_test`、`dsp_test` / `dsp_test_scalar` の `Binaural.*` |
+| ヘッドホンのときバイノーラルで鳴り、予算内に収まる | 種類がヘッドホン・ヘッドセット・Bluetooth ヘッドホンと分かったとき | 確認済み（モック） | `Acceptance.BinauralOnHeadphones`（ヘッドホン。右の音で右耳が 0.667 ms 先）、`api_indep_output_profile_test`（`BinauralFallbackConditions`、ヘッドセットの場合）、`core_output_profile_select_test`（`BuiltinTableAllKindsAndLayouts`: HEADPHONES・HEADSET・BLUETOOTH_HEADPHONES がバイノーラル）、`api_output_profile_test`（`SwitchesWithoutAnyCallback`: Bluetooth ヘッドホン）、`integration_indep_output_profile_pipeline_test`（接続の条件の付いた行）、`core_binaural_test`、`dsp_test` / `dsp_test_scalar` の `Binaural.*` |
 | | 予算 | 確認済み（この機械の Release ビルドで） | `core_binaural_load_test`（定常・入れ替わり・仮想スピーカー。平均・p99・最大は 7 節）。ほかの CPU と MSVC の Release は未確認 |
-| | 形が分からない機器 | **自動では鳴らない**（決めたとおり） | iOS の A2DP / LE、Android の A2DP、macOS の Bluetooth（どれも `BLUETOOTH`）、macOS / iOS / Linux の USB の機器（`EXTERNAL_DAC`）。手動の選択かバンクの行で指定する（`Acceptance.ManualChoice`）。オーナーの決定 O5 |
+| | 形が分からない機器: 組み込みの選択 | 確認済み | BLUETOOTH・EXTERNAL_DAC・BLUETOOTH_HEADSET は AUTO で PAN、出力段なし（自動ではバイノーラルにしない。オーナーの決定 O5）: `core_output_profile_select_test`（`BuiltinTableAllKindsAndLayouts`、`AutoWithoutRowsIsBuiltin`）。OS の値からこの種類になること: `platform_device_kind_test`（iOS の A2DP / LE、Android の A2DP、macOS の Bluetooth → BLUETOOTH、macOS / iOS / Linux の USB → EXTERNAL_DAC） |
+| | 形が分からない機器: 手で選ぶ | 確認済み | `Acceptance.ManualChoice`（手動の選択でバンクのプロファイルにできる） |
+| | 形が分からない機器: 実機 | 未確認 | 5 節 |
 | | 聞こえ方 | 未確認 | 人が聞いて決めること |
-| 契約・バンク形式の版が上がり、変更履歴と提案 md がある。`contract_test` と全テストが通る | 版と書類 | 確認済み（読んで確かめた） | 契約 1.3、バンク形式 2.2、ライブリンク 1.2（`CONTRACTS.md` の冒頭、7 節の 3 行、`## 契約 1.3` の節）、提案 `spec/interface/proposals/2026-12-01-device-adaptive-audio.md` |
+| 契約・バンク形式の版が上がり、変更履歴と提案 md がある。`contract_test` と全テストが通る | 版 | 確認済み | `contract_test`（`Contract13.VersionIsOnePointThree`、`BankFormat.Format22OutputProfiles`）、`livelink_v12_output_test`（`LivelinkV12.Constants`）、`contract_indep13_test`、`bank_indep_oprf_test`、`livelink_indep_v12_protocol_test` |
+| | 変更履歴・`CONTRACTS.md` の冒頭の行・提案の md | 読んで確かめた（テストではない） | `CONTRACTS.md` の冒頭（1.3 / 2.2 / 1.2）、7 節の 3 行、`## 契約 1.3` の節、提案 `spec/interface/proposals/2026-12-01-device-adaptive-audio.md` |
 | | `contract_test` と全テスト | 確認済み（gcc Debug・clang 18・アドレス / 未定義動作・スレッド検査・Release・ツール込み） | 3 節の表。MSVC / clang-cl は未確認 |
 | テスト: 写像の単体、モックの機器で「変化 → 通知 → 切り替え」、バイノーラルの左右差と遅延 | | 確認済み | 写像: `platform_device_kind_test` ほか。一連: `integration_device_profile_acceptance_test`、`api_output_profile_test`。左右差と遅延: `dsp_test` の `Binaural.*`、`Acceptance.BinauralOnHeadphones`、遅延の方針は `Acceptance.BluetoothLatencyPolicy`（拍の `audible_delay_seconds` が状態の遅延の変化 0.21 秒だけ動く） |
 | 実機でしか確かめられないもの（各 OS の実機器）は、確かめた機種と結果を報告に書く | | 未確認 | 確かめた機種は無い。確かめる項目の表は 5 節と README の「出力機器の種類の確認（実機）」 |
 | （この作業で足した条件）gcc・clang・サニタイザ 2 種・Release・ツール込みの全テストと Praesidium が通る | テスト | 確認済み（3 節） | |
 | | Praesidium | **未確認（オーナーの決定待ち）** | この環境では `error`（4 節）。Tela の単位を除いた参考の実行は passed だが、passed には数えない |
 
-記録と再生（受け入れ条件の外。指示書の `Acceptance.Replay`）: 受け入れのテストからは記録の口に届かない（記録はライブリンクのサーバーと
-クライアントを通す）ので、受け入れのテストには入れていない。代わりに、次のテストが記録から再生までを確かめている（どれもこの環境で通った。3 節）:
-`livelink_v12_record_test`（`ReplayDoesNotDependOnTheHostDefaults`、`MidRunRestoresTheProfileInputs`、`StartStateDeviceOverrideIsReplayed`、
-`EachOfTheFourConfigValuesIsCompared` ほか）、`livelink_indep_v12_record_test`、`livelink_indep_v12_start_test`、`integration_indep_livelink_profile_record_test`、
-ツール込みの構成の `tool_replay_test`（`ReplayConfigCarriesTheRecordedOutputProfileConfig`、`MidRunReplaySettlesTheProfileAfterLoadingTheBanks`）。
+記録と再生（受け入れ条件の外。指示書の `Acceptance.Replay`）: 確認済み。`Acceptance.Replay` が、最初の場面（ヘッドホンの報告 → バンクの
+プロファイル、スピーカーの報告 → 組み込み）を `snd_create` のシステムのライブリンクで記録し（ループバックのクライアント、記録が始まったのを
+確かめてから鳴らす）、`ApplyRecordedOutputConfig` で作った設定の core で再生する。記録したブロックと同じブロック番号の再生のブロックが、
+2 つの切り替えを通してビットまで同じ（240〜242 ブロック、20 回）で、`ReproducesRecordedRun()` が真。記録した側は既定でない
+`output_profile_transition_ms`（120 ms）で作ってあるので、既定の設定で再生すると音が違って落ちる（7.5 の変異 4〜6）。木の中で `snd_create` の
+システムを記録するテストはこれだけ。ほかに記録と再生を確かめているもの（どれもこの環境で通った。3 節）: `livelink_v12_record_test`
+（`ReplayDoesNotDependOnTheHostDefaults`、`MidRunRestoresTheProfileInputs`、`StartStateDeviceOverrideIsReplayed`、`EachOfTheFourConfigValuesIsCompared` ほか）、
+`livelink_indep_v12_record_test`、`livelink_indep_v12_start_test`、ツール込みの構成の `tool_replay_test`（`ReplayConfigCarriesTheRecordedOutputProfileConfig`、
+`MidRunReplaySettlesTheProfileAfterLoadingTheBanks`）。
 
 ## 2. 依頼や指示書と違うところ
 
@@ -88,7 +97,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | Android の `TYPE_BLE_HEADSET`（26） | — | Bluetooth ヘッドホン（LE）としてバイノーラル | 公式の説明が「再生はヘッドホンと同じ」（`STATUS.md` 5 節） | 対応表の 1 行 |
 | Lorica | 依頼の 5 節は Lorica で検査 | 足していない | 依存表が凍結（O12） | 依存表と D-56 を変える |
 | 仮想スピーカーの音量 | — | 各スピーカーを等倍で畳む。ステレオへのダウンミックスより大きい（実測、広帯域: フロント +3.4 dB、センター +1.4、5.1 のサラウンド +8.2、7.1 のバック +6.5、7.1 のサイド +12.7。06 の反証の側の測定。この報告では測り直していない） | 聞いて決める調整（D-237） | 畳む係数を変える |
-| 出力段の超過 | — | 低音を控えるフィルタの過渡で、入力を最大約 4.3 %（0.37 dB、2 次のハイパスのステップ応答。実測 3.7 %）超えることがある。リミッタもクリップも入れていない | 先読みのないコンプレッサでは持ち上げない（メイクアップ 0 dB、D-230） | リミッタを足す |
+| 出力段の超過 | — | 低音を控えるフィルタの過渡で、入力を最大約 4.3 %（0.37 dB、2 次のハイパスのステップ応答の理論値）超えることがある。実測の最悪は 3.7 %（07 の独立テストの測定、`indep_core_output_stage_test`、`core/src/output_stage.hpp` のコメント）。この報告の 7.2 の +2.83 % は別の入力での値。リミッタもクリップも入れていない | 先読みのないコンプレッサでは持ち上げない（メイクアップ 0 dB、D-230） | リミッタを足す |
 | A-1（08） | — | 読み込まれていない id を手で選ぶと「その種類の組み込み + `MANUAL_NOT_FOUND`」。ヘッダの文をこれに合わせた | — | 動きを変える |
 | `change_count`（07 の F-1） | 公開ヘッダ「選択の変化の回数」 | 「切り替え」（適用するプロファイルが変わる）だけを数える。言い直し（出どころ・機器・選択のフラグ・モードだけの変化）は数えない（D-228） | 1 つの決まりになり、`transition_seconds` とも合う（`STATUS.md` 5 節、12-03 の判断） | 数え方を変える |
 | 履歴 | 依頼は「パッケージごとのコミット」（F20） | 取り込み（merge）のコミットが混ざっている。複数のセッションが同じブランチへ push したため | 書き換えはオーナーが決める | 履歴を 1 列に書き換える |
@@ -117,8 +126,17 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | ツール（11） | 指示書 4 節「接続時と命令のあと」に照会 | 1.2 のゲームにつながっている間は 500 ms ごとに照会する。画面では、描画のチャンネル数とバイノーラルの経路を作者が選ぶ（core の決まりを写さない）。イベントのログの行には空間のモード・出力段・出どころを出せない（プロトコルに無い） | 反証の指摘 | — |
 | ツール（11）: 命令が効いたことの確かめ（W6、項目 19） | 指示書 4 節: 機器のプレビューの命令のあとに状態を問い合わせる | 命令のあとに、どのゲームにも無いセル（OPRF の id の列、実行時の id 0）の `ReadCell` を障壁として 2 回送る。オーディオのスレッドは `ReadCell` を命令の順に読むので、その答えが来れば前の命令は適用済み、2 回目で次のブロックも描画済み。障壁の答えのあとに出した問い合わせの答えだけを「今の状態」として受け取る | 機器の種類だけでは、前の命令の答え（たとえば `MANUAL_NOT_FOUND`）と新しい命令の答えを見分けられなかった。契約・プロトコル・状態の構造体を変えずに順序を確かめるため | 状態の構造体に「求めた id」の欄を足す（契約の変更） |
 | ツール（11）: 問い合わせの終わり方（19b、19c、19d） | 指示書: 上限つきで問い合わせを終える | 命令のあとの問い合わせは時間で終える（`kRefreshTimeoutMs` = 20000 ms = core が切り詰める最長の切り替え 10 秒 + 往復の 10 秒。テストのために変えられる）。リンクがオンラインでなくなったとき、新しいセッションを見たときも終える（見ていない再接続のときは古い障壁を捨てる）。新しい命令で置き換えた障壁の答えは、届いたときに受け取る（`kStaleBarriers`、16 件まで）。問い合わせを送れなかったとき（`QueryOutput` が 0 を返した）は、古い答えで終えず、定期の問い合わせも止めない | 回数で数えると実際の時間がホストのフレームの速さで変わり、長い切り替えの途中で終わった。再接続で seq が振り直されると、残した古い seq がほかの部品の答えを取ってしまう。送れなかった問い合わせのあとに古い答えで終えると、適用前の状態を見せる | 上限の時間を変える。終わり方を `refreshing()` の約束として変える（画面は `refreshing()` を使っていない） |
-| Praesidium の基準 | 指示書は `--base origin/main` | `--base 979a121` | main が 2026-12-04 に 608b615 へ進み、`origin/main` では関係の無い変更で `error` になる。main は取り込んでいない | — |
+| Praesidium の基準 | 指示書は `--base origin/main` | `--base 979a121` | main が 2026-12-04 に 608b615 へ進み、`origin/main` では関係の無い変更で `error` になる。main は取り込んでいない | 「main（608b615）の取り込み」の行 |
 | Praesidium と Tela | 指示書は passed を提出の条件にしている | この環境では `error`（4 節）。単位を外したり偽のパッケージを置いたりはしていない | Tela のヘッダがこの環境に無い | Tela のヘッダを持ち込む（Structor）か、Tela の単位の扱いを決める |
+| main（608b615）の取り込み | — | 取り込んでいない（既定） | main を取り込むと `.github/workflows/ci.yml` が消え、`praesidium.json` が衝突する | 取り込むかどうか、取り込むなら CI の代わりに Revisor のレビューで確かめるか |
+| WASAPI のプロパティの読み直しの場所（FINAL 1.8、S2、D-226 の訂正） | 描画スレッドで、バッファを満たした直後だけ | ストリームが動いていないときは、機器のスレッドで、通知を受けた時点か 250 ms の残りを待った時点で読み直す（250 ms に 1 回まで。`infoRefreshMaxNs` に数えるのは動いているストリームでの読み直しだけ）。D-226 を直した | 満たすバッファが無いときにも変化を拾うため（03 の反証の logic-4） | — |
+| 09 の前からあること（979a121 から。直していない） | — | ほかの種類で必須の数に `null` を書くと 0 として通る（ducking の `amountDb`、voiceLimitGroup の `maxVoices`）。`effects: null` はエラー、`sends: null` は通る。`sends: "文字列"` と `values: null` は黙って無視される。`bank-format.md` 8.4 は列の配列が重なっているバンクを断ることを書いていない。チャンクと表のヘッダの予約の領域は検査していない | この作業の外（979a121 のビルドツールと文書） | 直すかどうか |
+| 書かれた `stageAmount` の −0（09） | — | 検査を通り、−0 のまま公開される（数としては 0 と同じ） | 文書が決めていない | +0 にそろえる |
+| 11 の W5（979a121 からの動きを変えた） | — | `ConfigText` が `FLT_MAX` を `3.40282347e+38` と書き、`ParseConfigLine` がその行を断っていた（前からあるメンバーでも）。06ba409 で読めるようにした | 書いた設定の文を読み戻せるようにする | — |
+| 10 の記録と再生の細部 | — | 再生のときの設定の比べ方（`SameOutputConfig`）は `transitionMs` をビット列で比べる（−0 と 0 は違う、`kReplayOutputConfig` が立つ）。実装が指示書と違えた 3 点: 知らない形の変数を飛ばす、再生の `transition_seconds`、作成時からの記録にバンクがあるときの `ReproducesRecordedRun` | どれも文書（`livelink-protocol.md`）に照らして実装の側が正しいと独立テスト側が判断した | — |
+| R-4（03、979a121 から） | — | `OpenStream()`（`platform/src/windows/wasapi_output_device.cpp:300`）は `CheckedMul` のあふれで `ReleaseStream()` せずに戻る。公開の前なので S2 は守られている | 03 の範囲の外として直していない | 直す |
+| 04 の指示書の訂正 | 指示書の数 | 頭の反対側へ飛んだときの移行は約 64 ms ではなく約 33 ms（48 kHz で 1574 フレーム）。`Binaural.IldIsFrequencyDependent` の期待は遅れる側の耳の補間器の応答も掛けたもの。無音にしてから状態が 0 になるまでは `ringFrames + 64` に 2 つの極の減衰分を足した値（48 kHz で 398 フレーム以内、実測 220）。低いサンプルレートでは極を 0.45·fs で抑える。入力の非正規化数はリングでは丸めない | 指示書の数が指示書自身の決めたものと合わなかった（`STATUS.md` 5 節） | — |
+| `Acceptance.Replay`（12） | 指示書: 記録の口に統合テストから届くなら書く | 最初の版では「届かない」として書かなかった（誤り）。反証で届くと分かったので書いた（1 節） | — | — |
 | 受け入れのテストの数え方 | 指示書は「200 ms ± 1 ブロック」 | 0 dB と −12 dB の間にあるブロックを数え、直線は両端のブロックを除いて当てはめた | 切り替えはブロックの途中で始まり、途中で終わる | — |
 
 ## 3. 実行したコマンドと結果
@@ -162,7 +180,7 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 - `git diff --stat 979a121`: 306 ファイル（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、`praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
 - 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
 - `praesidium.json`: 単位 192、重複なし、無いファイルを指す単位なし。
-- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 169 本と、この報告と受け入れのテスト）。`.anatomia/layers.json` に `buildtool/test/data/sample/outputProfiles/*` がある。
+- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（{{ADDED}}）。`.anatomia/layers.json` に `buildtool/test/data/sample/outputProfiles/*` がある。
 - `grep -rn "NOT_IMPLEMENTED" api/compose/c_api_*.cpp` は空。
 - `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の 3 行、「§7 へ移す」の印は残っていない。
 - README の実機用のプログラム（`sonus_device_info.cpp`）は、この環境で `-Wall -Wextra -Wconversion -Wsign-conversion` で警告なくコンパイルでき、ALSA の既定を null の PCM にして動いた（`at start: kind 0 transport 0 layout 0 mask 0x0 speakers 0 channels 2 render 2 rate 48000 flags 0x0 latency 0.0160 s source 1 changes 0 name "default"`）。実機では動かしていない。
@@ -213,10 +231,12 @@ README の「出力機器の種類の確認（実機）」の表。
 | Bluetooth スピーカー | BLUETOOTH_SPEAKER か BLUETOOTH | 未確認 |
 | 5.1 に設定した端点 | 配置 SURROUND_5（PhysicalSpeakers のマスク） | 未確認 |
 | 再生中に「スピーカーの構成」を変える | CHANGED が 1 つ、情報が新しくなる | 未確認 |
-| 開いて止めている間に同じ変更 | 250 ms ほどで変化が出る（通知の端点 id のハッシュが `IMMDevice::GetId` と同じか） | 未確認 |
-| サウンドの設定で端点の名前を変える（止めている間、動いている間） | CHANGED が 1 つ、新しい名前。届く PROPERTYKEY は何か | 未確認 |
+| 1 つの端点に端子が複数ある機器（前面と背面のヘッドホン端子など） | 端子 0 の種類と接続（端子の数と、どれが端子 0 かを書き留める）。対応する `UNVERIFIED(` の印は、最後の差分全体への反証のあとの直しで足す | 未確認 |
+| 再生中に端子の用途を変える（ドライバの設定でライン出力 ↔ ヘッドホン） | CHANGED で新しい種類、または LOST のあと開き直し（どちらの通知が来たかを書き留める）。対応する `UNVERIFIED(` の印は、同じく最後の直しで足す | 未確認 |
+| 開いて止めている間に同じ変更 | 250 ms ほどで変化が出る（通知の端点 id のハッシュが `IMMDevice::GetId` と同じか）。「止めている」はプログラムが `snd_suspend` を呼んだ状態（README のプログラムは呼ばないので、足す）。CHANGED の行が答えになる | 未確認 |
+| サウンドの設定で端点の名前を変える（止めている間、動いている間） | CHANGED が 1 つ、新しい名前（README のプログラムで分かる）。届く PROPERTYKEY は何か（開発者向けの行: `wasapi_notification_client.cpp` の `OnPropertyValueChanged` に表示かブレークポイントを置く） | 未確認 |
 | 読み直しの起き方 | 動いているストリームではバッファを満たしたあとだけ。ストリームが無いときは通知の時点か 250 ms の残りのあと | 未確認 |
-| プロパティの読み直しの時間（`Stats().infoRefreshMaxNs`）を周期と比べる。性質がばたつく間の途切れ（1 秒に 4 回まで） | 周期より十分短い | 未確認 |
+| プロパティの読み直しの時間（`Stats().infoRefreshMaxNs`）を周期と比べる。性質がばたつく間の途切れ（1 秒に 4 回まで）。開発者向けの行: `infoRefreshMaxNs` は内部の `PlatformOutputDevice::Stats()` にあり、`snd_stats` には無い（platform のテストのプログラムか、デバッガで読む） | 周期より十分短い | 未確認 |
 | 開き直しの失敗 | LOST、前の種類のまま | 未確認 |
 | 既定の機器の切り替え | 新しい種類を公開してから CHANGED | 未確認 |
 | 読み直しの途中で性質の読み取りが失敗する（R-3） | 残った事実が許す一番ゆるい値（UNKNOWN、バスが USB / Bluetooth なら EXTERNAL_DAC / BLUETOOTH で接続は残る）。CHANGED。次の通知か開き直しまで。どのくらい起きるか | 未確認 |
@@ -269,6 +289,7 @@ README の「出力機器の種類の確認（実機）」の表。
 
 | 機器・場面 | 期待する種類 | 結果 |
 | --- | --- | --- |
+| どの機器でも: 配置 | UNKNOWN（マスク 0。ALSA のバックエンドはチャンネルマップを読まない。O16） | 未確認 |
 | HDA のアナログ出力（`hw:`） | UNKNOWN（ヘッドホン端子の状態は読まない、O15） | 未確認 |
 | `hdmi:` と HDA の HDMI の `hw:` | HDMI（PCM の id が "HDMI n" か。`UNVERIFIED(driver PCM id)`、`device_kind.cpp:567`） | 未確認 |
 | USB DAC の `hw:` | EXTERNAL_DAC、接続 USB | 未確認 |
@@ -278,7 +299,7 @@ README の「出力機器の種類の確認（実機）」の表。
 
 | 項目 | 期待 | 結果 |
 | --- | --- | --- |
-| 5.1 / 7.1 の実機で既定の作成 | `SURROUND_FALLBACK`、後方へ配置しない | 未確認 |
+| 5.1 / 7.1 の実機（Windows / macOS / iOS）で既定の作成 | `SURROUND_FALLBACK`、後方へ配置しない | 未確認 |
 | 同じ機器で `output_channels` 6 / 8 で作り直す | `SURROUND_ACTIVE`、後ろから鳴る | 未確認 |
 | 5.1 の端点に 2 チャンネルのストリームを出したときの OS の変換 | — | 未確認 |
 | Android の `AudioDeviceInfo.TYPE_*` の整数と、32〜35 の名前・`TYPE_BLE_HEARING_AID = 33`（`UNVERIFIED(Android AudioDeviceInfo.TYPE_* integers)`・`UNVERIFIED(Android TYPE_* 32..35 names …)`、`device_kind.cpp:43`・`:47`） | SDK と一致 | 未確認 |
@@ -302,12 +323,23 @@ README の「出力機器の種類の確認（実機）」の表。
 - Linux のアナログ出力は UNKNOWN（O15。ヘッドホン端子の状態は読まない）。
 - Bluetooth の形は、iOS の A2DP / LE、Android の A2DP、macOS の Bluetooth では分からない。USB / Thunderbolt の機器は macOS / iOS / Linux では何がつながっていても EXTERNAL_DAC。そのため、これらでは自動ではバイノーラルにならない（手動の選択かバンクの行なら効く）。
 - サラウンドへの配置は 4 / 6 / 8 チャンネルの描画が要る（O14）。ゲームの途中でサラウンドの機器が現れたときも同じ。
+- Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。`SURROUND_FALLBACK` / `SURROUND_ACTIVE` は立たず、README の手順は
+  作り直さない。OS のバックエンドが動いている間はゲームが配置を報告することもできない（O3）。後方への配置は描画のチャンネル数だけで決まる
+  （コードから読んだこと）ので、ゲームが自分で `output_channels` を 6 / 8 にする。チャンネルマップを読むかは O16。
 - 途中から始めた記録は、プロファイルの入力は戻すが、core のほかの状態と同じく、記録の前に鳴っていたものは戻さない（C-04）。
 - Windows / macOS / iOS の実機での動きのすべて（WASAPI のプロパティの読み直しが描画スレッドで掛かる時間を含む）。
-- MSVC / clang-cl のビルド。Tela の画面。聞こえ方。Bluetooth の遅延の正しさ。サラウンドの端点で 2 チャンネルのストリームを OS がどう変換するか。
+- MSVC / clang-cl のビルド。32 ビットのビルドと実行。Tela の画面。聞こえ方。Bluetooth の遅延の正しさ。サラウンドの端点で 2 チャンネルのストリームを OS がどう変換するか。
 - Linux の機械での Praesidium による Windows / Apple の単位の解析。
 
-### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15。どれも既定のまま）
+知っておくこと（誤りではなく、決めた作りから出ること。数は `STATUS.md` 5 節の反証の結果から）:
+
+- 遅れる側の耳だけが小数の遅延を持つので、3 次の Lagrange 補間で 16 kHz が方位によって落ちる（最大 4.6 / 3.2 / 0.2 dB、44.1 / 48 / 96 kHz）。
+  横をゆっくり動く音源では 16 kHz のレベルが 3 dB ほど揺れる（04 の反証の結果。D-236）。
+- パンとバイノーラルを切り替える間、遠い側の耳で中域の持続音が一時的にへこむ（1 kHz・45 度で約 18 dB、500〜1500 Hz あたり。クリックは出ない。06 の反証の結果。D-237）。
+- 遅れたチャンクの保留が解けるときの小さな段差は main のパンでも起きるが、バイノーラルでは 1.4 倍ほど大きい（06 の反証の結果。D-237）。
+- 仮想スピーカーの経路では `snd_binaural_info` の `voice_limit`・`voices_binaural`・`voices_full` は 0（ボイス単位のバイノーラルは動かない。D-237）。
+
+### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15 と、12 で足した O16。どれも既定のまま）
 
 | # | 決めること | 既定（今のコード） |
 | --- | --- | --- |
@@ -326,9 +358,10 @@ README の「出力機器の種類の確認（実機）」の表。
 | O13 | Praesidium のための既存のコードの分割 | 持ち主のパッケージが、動きを変えない分割と最小の直しを別のコミットで（8 節）。大きいものは無かった |
 | O14 | 既定の 2 チャンネルの描画でのサラウンド | 自動ではしない。照会して作り直す手順（README） |
 | O15 | Linux のヘッドホン端子の状態を読むか | 読まない |
+| O16 | Linux で ALSA のチャンネルマップ（`snd_pcm_get_chmap`）を読むか（12 の反証で出た） | 読まない（この作業では作っていない） |
 
 ほかに 2.2 の表（版、Bluetooth、`TYPE_BLE_HEADSET`、Lorica、仮想スピーカーの音量、出力段の超過、A-1、`change_count`、履歴、CI の直し、
-このディレクトリ、提出の形）と、Praesidium と Tela の扱い（4 節）。
+このディレクトリ、提出の形）、main（608b615）を取り込むか（2.3）と、Praesidium と Tela の扱い（4 節）。
 
 ### 6.3 既存のゲームで変わること（`FINAL.md` 1.6）
 
@@ -344,7 +377,7 @@ README の「出力機器の種類の確認（実機）」の表。
 条件: gcc 13.3 の Release（`-O3`、`NDEBUG`、サニタイザなし）、Intel Xeon 2.1 GHz の 4 コアのコンテナ（root、オーディオのスレッドは実時間の
 優先度）、SIMD は SSE2（`dsp_test` の記録 `SIMD path in dsp tests: sse2`）、48 kHz・256 フレームのブロック（5.33 ms）。コード 99e1bf1。
 コマンド: `ctest --test-dir build-rel -R 'core_binaural_load_test|core_load_test|core_output_stage_load_test|core_output_stage_test|dsp_test$' -V`
-（ほかに何も動かしていないとき）。数字は各テストの `note` の行の写し。CPU の % はブロックの時間に対する割合。ほかの CPU、MSVC の Release、
+（ほかに何も動かしていないとき、各テストを 1 回）。数字は各テストの `note` の行の写し。時間は 1 回の測定で、回し直すと平均で 2〜3 割ぶれる（12 の反証の側が出力段だけ・2 チャンネルを 50 回回すと平均 24.8〜31.6 µs。下の 19.92 µs はその範囲の外）。CPU の % はブロックの時間に対する割合。ほかの CPU、MSVC の Release、
 実機のオーディオのスレッドでは未確認。
 
 ### 7.1 バイノーラル（`core_binaural_load_test`、128 ボイス）
@@ -363,6 +396,7 @@ README の「出力機器の種類の確認（実機）」の表。
 - バイノーラル 1 ボイスあたり: 17.02 µs（16 個）/ 17.06 µs（128 個）。合計（CPU µs）: パン 457.4、16 個 729.7、32 個 891.8、64 個 1418.4、128 個 2640.8。
 - カーネルの呼び出しの最大 `kernelPeak` 24、上限 `kernelCap` 24（容量 16 + max(1, 16/2)）。入れ替わりの場面で見た `voicesBinaural` の最大 24。
 - 状態のバイト数（`BinauralStateBytes`、1 ボイス）: 44.1 kHz と 48 kHz で 640（リング 64 フレーム）、96 kHz で 1152、192 kHz で 2176。
+- カーネルの計算の時間（`dsp_test` の `Binaural.Cost`、1 ボイス・1 ブロック、48 kHz・256 フレーム、SSE2、Release）: BASIC のモノラル入力 7.48 µs（最悪 26.89 µs、ブロックの 0.140 %）、BASIC のステレオ入力 7.73 µs（最悪 27.27、0.145 %）、PINNA のモノラル入力 17.37 µs（最悪 41.35、0.326 %）、PINNA のステレオ入力 18.79 µs（最悪 54.65、0.352 %）。
 - 予算の判定（`FINAL.md` 4 節: 各場面で平均が 30 % 未満）: 定常 13.68 %、入れ替わり 12.55 %、仮想スピーカー 9.68 % で満たす（この機械で）。
 
 ### 7.2 出力段（`core_output_stage_test`、`core_output_stage_load_test`）
@@ -385,35 +419,44 @@ README の「出力機器の種類の確認（実機）」の表。
 `snd_output_device_info` 184、`snd_output_device_report` 168、`snd_output_profile_state` 96、`snd_binaural_info` 40 バイト。変えていないもの:
 `snd_device_event` 16、`snd_device_desc` 16、`snd_callbacks` = ポインタ 7 個、`snd_output_device` = ポインタ 10 個。`snd_config` は 1.3 の最後の項目
 `output_downmix` の終わりが `sizeof(snd_config)` と同じ（`contract/test/contract13_test.cpp:162`〜`:260`）。
+`sizeof(snd_config)` は 424（`contract_indep13_test` の `indep_contract13_test.cpp:235` が固定）。受け取る前の配置は、1.3 の直前の配置が `sizeof` 408（最後の項目の終わり 404）、1.2 のホスト用の配置が 384（終わり 380）。どれもこの環境で `api/compose/config_check.hpp` の `kConfigSizePre13`・`kConfigSize12Host` を表示して確かめた（408、384）。
 
-### 7.5 受け入れのテストで測った値（`integration_device_profile_acceptance_test`、gcc Debug、99e1bf1）
+### 7.5 受け入れのテストで測った値（`integration_device_profile_acceptance_test`、gcc Debug、{{CODE}}）
+
+範囲は、同じバイナリを 20 回回したときの最小〜最大（いま push してあるテストが表示する値）。1 つの値だけのものは 20 回とも同じだった。
+取り外しのブロックの差とサラウンドのエネルギーは、イベントがブロックのどこで始まるかで回ごとに少し変わる。
 
 | 値 | 測った値 | 期待（導き方） |
 | --- | --- | --- |
-| 0 → −12 dB の切り替え | 38 ブロック（202.67 ms）、傾き −0.3197 dB/ブロック、直線からのずれ最大 0.0673 dB、落ち着いたあと −12.0000 dB | 200 ms ± 1 ブロック、−12 / 37.5 = −0.32 dB/ブロック（dB で直線。利得で直線なら 1.36 dB ずれる、下の変異） |
-| −12 → 0 dB の切り替え | 47 ブロック（250.67 ms）、傾き 0.2560 dB/ブロック、ずれ最大 0.0178 dB、落ち着いたあと 0.0000 dB | 既定の 250 ms ± 1 ブロック、12 / 46.875 = 0.256 dB/ブロック |
+| 0 → −12 dB の切り替え | 38 ブロック（202.67 ms）、傾き −0.3200 dB/ブロック、内側のブロックの直線からのずれ最大 0.0069〜0.0072 dB、落ち着いたあと −12.0000 dB | 200 ms ± 1 ブロック、−12 / 37.5 = −0.32 dB/ブロック（dB で直線。利得で直線なら 1.36 dB ずれる、下の変異 1） |
+| −12 → 0 dB の切り替え | 47 ブロック（250.67 ms）、傾き 0.2560 dB/ブロック、ずれ最大 0.0055〜0.0057 dB、落ち着いたあと 0.0000 dB | 既定の 250 ms ± 1 ブロック、12 / 46.875 = 0.256 dB/ブロック |
 | サンプルの段差の最大（2 回の切り替えを通して） | 0.020370（音そのものの最大 0.020360 の 1.0005 倍）、無音のブロック 0 | 音そのものの最大 × 1.5 以下 |
 | バイノーラルの時間差（右 90° の音） | 左耳が 32 フレーム（0.667 ms）遅れる | 0.3 ms より大きい |
 | 拍の `audible_delay_seconds` の変化 | 0.209999999 秒（状態の遅延 0.010000000 → 0.219999999） | 状態の `timing_latency_seconds` の変化と 1e-9 以内で同じ（0.18 + 40 ms を float で運んだ値 − 前の 0.010） |
-| プロファイルのバンクを外したとき | −11.9997 dB → 0.0003 dB。ブロックどうしの差の最大 7.6876 dB、サンプルの段差の最大 0.020370（音そのものと同じ）、無音のブロック 0 | 状態だけを検査（指示書どおり）。スナップショットの寄与は待たずに消える |
-| サラウンド（6 チャンネル、真後ろの音、40 ブロックのエネルギー） | FL 0.0000、FR 0.0000、BL 93.19、BR 93.19 | 後ろの 2 本が前の 2 本より大きい |
+| プロファイルのバンクを外したとき | −11.9997 dB → 0.0003 dB。ブロックどうしの差の最大 7.69〜8.03 dB、サンプルの段差の最大 0.020370（音そのものと同じ）、無音のブロック 0 | 状態だけを検査（指示書どおり）。段差と無音は記録だけ |
+| サラウンド（6 チャンネル、真後ろの音、40 ブロックのエネルギー） | FL 0.0000、FR 0.0000、BL 93.05〜93.19、BR 93.05〜93.19 | 後ろの 2 本が前の 2 本より大きい |
+| 記録と再生（`Acceptance.Replay`） | 記録 352 バイト、Arena 3、コマンド 6、先頭のブロック 2、比べたブロック 240〜242、違うブロック 0、`conditions` 0x4（途中から） | 違うブロック 0、`ReproducesRecordedRun()` が真 |
 
 段差の検査について: バスの音量は 1 ブロックの中で直線に動くので、利得が 1 ブロックで −12 dB 跳んでもサンプルの段差は音そのものの最大を超えない
-（下の変異 3）。速すぎる切り替えを捕まえるのは、時間と傾きの検査のほう。
+（下の変異 3）。速すぎる切り替えを捕まえるのは、時間と傾きの検査のほう。バスのフェーダーのブロックの中の傾きそのものは、このテストでは
+守っていない（外しても 10 件とも通る。12 の反証の test-2）。守っているのは `core_output_profile_test` と `indep_g3_mix_test`。
 
-テストが落ちうることの確かめ（コードやテストを一時的に壊して gcc Debug で回し、すぐ戻した。どれも push していない）:
+テストが落ちうることの確かめ（コードやテストを一時的に壊して gcc Debug で回し、すぐ戻した。どれも push していない）。行番号は今のファイルのもの
+（変異 1〜3 は 99e1bf1 で回し、そのときの行は :476〜:482、:786・:787・:805。変異 4〜6 は A.2 の直しの前に回し、そのときの行は 5 つ小さい）:
 
 | 変異 | 結果 |
 | --- | --- |
-| 1. スナップショットの重みを dB でなく利得に掛ける（`core/src/sys_dsp.cpp` の `offset` を `20 log10(1 − w + w·10^(v/20))` に） | `DeviceChangeNotifiesAndSwitchesBankProfile` が落ちる: `:478`・`:479` 傾き −0.3015 / 0.2385、`:481`・`:482` 直線からのずれ 1.3634 / 1.3682 dB |
-| 2. `OldConfigIsUntouched` の設定の大きさを 1.3 の `sizeof(snd_config)` にする | `:786` モードが AUTO、`:787` 容量 16、`:805` 音が違う |
-| 3. プロファイルのスナップショットの重みを、ランプが始まったら 1 にする（`sys_dsp.cpp` の `pw`） | `:476`・`:477` 切り替えが 5.33 ms、`:478`・`:479` 傾き 0。サンプルの段差の検査は通る（上の説明） |
-
+| 1. スナップショットの重みを dB でなく利得に掛ける（`core/src/sys_dsp.cpp` の `offset` を `20 log10(1 − w + w·10^(v/20))` に） | `DeviceChangeNotifiesAndSwitchesBankProfile` が落ちる: `:494`・`:495` 傾き −0.3015 / 0.2385、`:497`・`:498` 直線からのずれ 1.3634 / 1.3682 dB |
+| 2. `OldConfigIsUntouched` の設定の大きさを 1.3 の `sizeof(snd_config)` にする | `:804` モードが AUTO、`:805` 容量 16、`:823` 音が違う |
+| 3. プロファイルのスナップショットの重みを、ランプが始まったら 1 にする（`sys_dsp.cpp` の `pw`） | `:492`・`:493` 切り替えが 5.33 ms、`:494`・`:495` 傾き 0。サンプルの段差の検査は通る（上の説明） |
+| 4. 再生が記録した出力の設定を無視する（`livelink/src/replayer.cpp` の `ApplyRecordedOutputConfig` が何もしない） | `Replay` が落ちる: `:1094` 遷移時間 250（記録は 120）、`:1144` 47 ブロックが違う（最初は記録のブロック 693、最大 0.178）、`:1147` `ReproducesRecordedRun()` が偽（`conditions` 0x804 = `kReplayOutputConfig`） |
+| 5. 再生が記録した機器の報告（`ApplySnapshot` の variant 2）を適用しない（`replayer.cpp` でその記録のコマンドを捨てる） | `:1144` 82 ブロックが違う（最初は 635、最大 0.265）、`:1150` 再生の最後の機器の種類が 0（3 のはず） |
+| 6. 記録の `Output` が作成時の遷移時間でなく既定の 250 ms を運ぶ（`core/src/output_profile.cpp` の `LiveOutputInputs`） | `:1094` 遷移時間 250、`:1144` 47 ブロックが違う（最初は 696、最大 0.178） |
 
 ## 8. Praesidium のために既存のコードに入れた変更
 
 既存のファイルを初めて登録したときに解析が通らなかったもの、解析のために動かしたもの。どれも動きは変えていない（そのパッケージの報告と、全テスト・基準の音声で確かめてある）。
-登録だけのコミット（単位を足しただけ）は数えていない（01: 下調べ、02: 68fa0c2、04: bbadffc、05: f2d3acb、07: d2ef47f、09: 8f2cc64、10: 1c79e6b、62c9173）。
+登録だけのコミット（単位を足しただけ）は数えていない（01: 下調べと 191e89d、02: 68fa0c2、04: bbadffc、05: f2d3acb、06: ee7c17f、07: d2ef47f、09: 8f2cc64、10: 1c79e6b、62c9173、11: a29e669）。
 
 | パッケージ | ファイル | したこと | コミット |
 | --- | --- | --- | --- |

@@ -18,7 +18,7 @@
 - **出力機器の種類の検知**: 機器の種類（ヘッドホン、内蔵スピーカー、HDMI、Bluetooth など）、接続、スピーカー配置、名前、遅延を
   `snd_get_output_device_info` で照会でき、変化は `snd_set_device_callback` で届く。OS が言わないものは「不明」のまま返す。
 - **出力プロファイルの自動の切り替え**: 機器に合わせて、バンクの `outputProfile` の行か組み込みの表（ヘッドホン類はバイノーラル、
-  内蔵スピーカーと HDMI のステレオは出力段）に、音切れなく切り替える。自動を止める（`snd_set_output_profile_mode`）、
+  内蔵スピーカーと、配置が不明・モノラル・ステレオの HDMI は出力段）に、音切れなく切り替える。自動を止める（`snd_set_output_profile_mode`）、
   手で選ぶ（`snd_select_output_profile`）ができる。
 - **バイノーラル**: ヘッドホンでは、データ不要のモデルで 3D の音を両耳の時間差と音量差つきで鳴らす（近い 16 個まで、既定）。
 
@@ -29,7 +29,11 @@
 - Bluetooth の形（ヘッドホンかスピーカーか）が分からず `BLUETOOTH` になるもの: iOS の A2DP と Bluetooth LE、Android の A2DP、
   macOS の Bluetooth の機器すべて。macOS / iOS / Linux の USB の機器は、何がつながっていても `EXTERNAL_DAC`。
   どちらも自動ではバイノーラルにならない（手動の選択かバンクの行で指定する）。
-- Windows・macOS・iOS・Android の実機では、まだ 1 台も確かめていない（下の「出力機器の種類の確認（実機）」の表を埋める）。
+- Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。そのため、照会の状態に `SURROUND_FALLBACK` /
+  `SURROUND_ACTIVE` は立たず、下の「サラウンドの機器で後方へ配置するには」の手順は作り直さない。Sonus の OS のバックエンドが
+  動いている間は、ゲームが配置を報告することもできない。後方へ配置したいゲームは、自分で `output_channels` を 6 / 8 にして作る。
+- Linux（実物のサウンドカード）・Windows・macOS・iOS・Android の実機では、まだ 1 台も確かめていない（下の「出力機器の種類の確認（実機）」
+  の表を埋める）。Windows のコードは MinGW でのコンパイルだけ、macOS / iOS のコードはこの環境ではビルドしていない。
 
 ## ビルドとテスト
 
@@ -196,18 +200,33 @@ int main(int argc, char** argv) {
 }
 ```
 
-ビルドの例（Linux。`build` は上の手順で作ったビルドディレクトリ）:
+ビルドは、Sonus を `add_subdirectory` で取り込む小さな CMake のプロジェクトにして、`Sonus::sonus` をリンクするのがよい
+（OS のライブラリ（ALSA、Windows の `ole32`・`avrt`・`ws2_32` ほか、macOS のフレームワーク）は CMake が付ける）。
+`sonus_device_info.cpp` と同じフォルダに次の `CMakeLists.txt` を置く:
 
-```sh
-g++ -std=c++20 -I contract/public/include sonus_device_info.cpp \
-  -Wl,--start-group $(find build -name 'libsonus*.a' -not -path '*/tool/*') $(find build/third_party -name '*.a') \
-  -Wl,--end-group -lasound -lpthread -o sonus_device_info
-./sonus_device_info 30        # 30 秒のあいだ変化を表示する。2 つめの引数で列挙の k 番目の機器（0 = 既定）
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(sonus_device_info LANGUAGES C CXX)
+set(SND_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${SONUS_DIR} sonus)
+add_executable(sonus_device_info sonus_device_info.cpp)
+target_link_libraries(sonus_device_info PRIVATE Sonus::sonus)
 ```
 
-Windows（`ole32`、`avrt`）と macOS（`-framework AudioToolbox -framework CoreAudio -framework CoreFoundation`）は、上の OS ごとの
-手順と同じライブラリをリンクする。サウンドカードの無い Linux では、ALSA の既定を null の PCM にすると動きだけは確かめられる
-（`pcm.!default { type null }` を書いたファイルを `ALSA_CONFIG_PATH` で渡す。種類は 0 = 不明、出どころは 1 = OS のバックエンド）。
+```sh
+cmake -S . -B build -G Ninja -DSONUS_DIR=<Sonus のチェックアウト>
+cmake --build build
+./build/sonus_device_info 30   # 30 秒のあいだ変化を表示する。2 つめの引数で列挙の k 番目の機器（0 = 既定）
+```
+
+この手順は、Linux（gcc 13、ビルドして null の PCM で実行）と、MinGW-w64 のクロスコンパイル（`-DCMAKE_SYSTEM_NAME=Windows`、
+`-DSND_WERROR=OFF -DSND_CODEC_OPUS=OFF`、上の `[mingw]` と同じ指定。構成とリンクまで、実行はしていない）で確かめた。macOS では
+未確認。iOS では、再生のテストと同じく、署名したアプリのターゲットとして Xcode でビルドする必要がある（未確認）。
+サウンドカードの無い Linux では、ALSA の既定を null の PCM にすると動きだけは確かめられる（`pcm.!default { type null }` を書いた
+ファイルを `ALSA_CONFIG_PATH` で渡す。種類は 0 = 不明、出どころは 1 = OS のバックエンド）。
+
+Linux では、ヘッドホン端子の抜き差し、既定の機器の切り替え、Bluetooth の接続では行が出ない（既定の機器では何も出ない）。
+Sonus が直接開いた機器を失ったとき（flags 0x1）と、開き直したとき（flags 0x0）に行が出る。
 
 表示の数字の意味（`snd/types.h`）:
 
@@ -237,6 +256,8 @@ Windows（`ole32`、`avrt`）と macOS（`-framework AudioToolbox -framework Cor
 | Windows | Bluetooth スピーカー | 12 か 9 / 4 / 2 | 未確認 |
 | Windows | 5.1 に設定した端点 | — / — / 4 | 未確認 |
 | Windows | 再生中に「スピーカーの構成」を変える | `CHANGED` が 1 つ、配置が変わる | 未確認 |
+| Windows | 1 つの端点に端子が複数ある機器（前面と背面のヘッドホン端子など） | 端子 0 の種類と接続（端子の数、どれが端子 0 か書き留める） | 未確認 |
+| Windows | 再生中に端子の用途を変える（ドライバの設定でライン出力 ↔ ヘッドホン） | `CHANGED` で新しい種類、または LOST のあと開き直し（どちらが来たか書き留める） | 未確認 |
 | macOS | Intel の内蔵スピーカー / ヘッドホン端子（挿すと切り替わるか） | 1 / 1 → 4 / 1 | 未確認 |
 | macOS | Apple シリコンの内蔵スピーカー / ヘッドホン | 1 / 1、4 / 1 | 未確認 |
 | macOS | AirPods | 9 / 4 / 2（形は不明） | 未確認 |
@@ -272,6 +293,8 @@ snd_config cfg;
 snd_config_init(&cfg);
 snd_system* sys = nullptr;
 snd_create(&cfg, nullptr, nullptr, &sys);
+// 自分の出力機器を渡すゲーム（cfg.output.device）は、ここで snd_report_output_device で配置（speaker_mask）を報告する。
+// 報告しなければ配置は不明のまま（この手順は作り直さない）。
 snd_update(sys);  // 最初の更新で機器の情報がそろう
 snd_output_device_info info{};
 info.struct_size = sizeof info;
@@ -292,6 +315,11 @@ if (wanted != 0 && info.render_channels == 2) {
   自動では作り直さない。
 - プロジェクトのバスのチャンネル数をステレオに決め打ちしない（`channels` を書かない = 親と同じ。マスターは描画に従う）。
 - 描画が機器より広いとき（6 チャンネルの描画を 2 チャンネルの機器へ）は、`output_downmix` が 1（既定）なら ITU の係数で畳む。
+- **Linux（ALSA）ではこの手順は作り直さない。** Sonus の ALSA のバックエンドはスピーカーの配置を読まない（マスクはいつも 0、
+  配置は不明）。そのため `SURROUND_FALLBACK` も `SURROUND_ACTIVE` も立たず、Sonus の OS のバックエンドが動いている間はゲームが
+  配置を報告することもできない（`SND_ERR_UNSUPPORTED`）。後方への配置は描画のチャンネル数だけで決まる（コードから読んだこと。
+  実機では動かしていない）ので、後方へ配置したいゲームは自分で `output_channels` を 6 / 8 にして作る。ALSA のチャンネルマップを
+  読むかどうかは、オーナーが決める（受け入れの記録の O16。既定は読まない）。
 - この手順は `integration_device_profile_acceptance_test`（`Acceptance.SurroundNeedsAWideRender`）と `api_output_profile_test`
   （`SurroundRecipe`）がモックの機器で確かめている。実際の 5.1 / 7.1 の機器では未確認。
 
