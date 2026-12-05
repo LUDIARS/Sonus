@@ -41,7 +41,8 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | 自動を止める・手で選ぶ | 確認済み | `Acceptance.AutoCanBeStopped`、`Acceptance.ManualChoice`、`api_output_profile_test`（`ModeOffIsNeutralAndAutoComesBack`、`ManualSelectionFreezeAndNotFound`）、`api_indep_output_profile_bank_test` |
 | | バンクを外したとき | 確認済み（状態）。音の段差は記録だけ | `Acceptance.BankUnloadFallsBack`: 組み込みのヘッドホンに戻り、バイノーラルのまま（状態を検査）。スナップショットの寄与は切り替えの時間を待たずに消える（ブロックどうしの差の最大 7.69〜8.03 dB、20 回。イベントがブロックのどこで始まるかで変わる。サンプルの段差の最大は音そのものの最大と同じ 0.020370、無音のブロック 0。段差と無音は検査していない、記録だけ） |
 | | サラウンド: 手順とフラグ | 確認済み（モック） | 既定の 2 チャンネルの描画では後方へ配置しない（`SURROUND_FALLBACK`）。照会して `output_channels` 6 / 8 で作り直すと `SURROUND_ACTIVE` で後方から鳴る: `Acceptance.SurroundNeedsAWideRender`、`api_output_profile_test`（`SurroundRecipe`） |
-| | サラウンド: Linux（ALSA） | 確かめていない（決めたとおりの限界） | ALSA のバックエンドは配置を読まない（マスク 0、配置は不明）ので、どちらのフラグも立たず、手順は作り直さない。後方への配置は描画のチャンネル数だけで決まる（`core/src/sys_render.cpp` から読んだこと、動かしていない）。オーナーの決定 O16（6.2） |
+| | サラウンド: Linux（ALSA）のバックエンドが配置を公開しないこと | 確認済み | ALSA のバックエンドが公開するマスクは 0（配置は不明）: `platform_alsa_test`（`Alsa.OpenPublishesTheDeviceInfoOnce`）、`platform_indep_device_kind_test`（`IndepDeviceKind.AlsaRows`）。そのためどちらのフラグも立たず、手順は作り直さない。オーナーの決定 O16（6.2） |
+| | サラウンド: Linux の実物のカードと、後方への配置が描画のチャンネル数だけで決まること | 未確認 | 実物のカードでは動かしていない。後方への配置は `core/src/sys_render.cpp` から読んだことで、テストでは確かめていない |
 | | サラウンド: 実際の 5.1 / 7.1 の機器 | 未確認 | 5 節 |
 | | 実機の抜き差し | 未確認 | 5 節 |
 | ヘッドホンのときバイノーラルで鳴り、予算内に収まる | 種類がヘッドホン・ヘッドセット・Bluetooth ヘッドホンと分かったとき | 確認済み（モック） | `Acceptance.BinauralOnHeadphones`（ヘッドホン。右の音で右耳が 0.667 ms 先）、`api_indep_output_profile_test`（`BinauralFallbackConditions`、ヘッドセットの場合）、`core_output_profile_select_test`（`BuiltinTableAllKindsAndLayouts`: HEADPHONES・HEADSET・BLUETOOTH_HEADPHONES がバイノーラル）、`api_output_profile_test`（`SwitchesWithoutAnyCallback`: Bluetooth ヘッドホン）、`integration_indep_output_profile_pipeline_test`（接続の条件の付いた行）、`core_binaural_test`、`dsp_test` / `dsp_test_scalar` の `Binaural.*` |
@@ -51,7 +52,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | 形が分からない機器: 実機 | 未確認 | 5 節 |
 | | 聞こえ方 | 未確認 | 人が聞いて決めること |
 | 契約・バンク形式の版が上がり、変更履歴と提案 md がある。`contract_test` と全テストが通る | 版 | 確認済み | `contract_test`（`Contract13.VersionIsOnePointThree`、`BankFormat.Format22OutputProfiles`）、`livelink_v12_output_test`（`LivelinkV12.Constants`）、`contract_indep13_test`、`bank_indep_oprf_test`、`livelink_indep_v12_protocol_test` |
-| | 変更履歴・`CONTRACTS.md` の冒頭の行・提案の md | 読んで確かめた（テストではない） | `CONTRACTS.md` の冒頭（1.3 / 2.2 / 1.2）、7 節の 3 行、`## 契約 1.3` の節、提案 `spec/interface/proposals/2026-12-01-device-adaptive-audio.md` |
+| | 変更履歴・`CONTRACTS.md` の冒頭の行・提案の md | 未確認（テストではない。読んで確かめた） | `CONTRACTS.md` の冒頭（1.3 / 2.2 / 1.2）、7 節の 3 行、`## 契約 1.3` の節、提案 `spec/interface/proposals/2026-12-01-device-adaptive-audio.md` |
 | | `contract_test` と全テスト | 確認済み（gcc Debug・clang 18・アドレス / 未定義動作・スレッド検査・Release・ツール込み） | 3 節の表。MSVC / clang-cl は未確認 |
 | テスト: 写像の単体、モックの機器で「変化 → 通知 → 切り替え」、バイノーラルの左右差と遅延 | | 確認済み | 写像: `platform_device_kind_test` ほか。一連: `integration_device_profile_acceptance_test`、`api_output_profile_test`。左右差と遅延: `dsp_test` の `Binaural.*`、`Acceptance.BinauralOnHeadphones`、遅延の方針は `Acceptance.BluetoothLatencyPolicy`（拍の `audible_delay_seconds` が状態の遅延の変化 0.21 秒だけ動く） |
 | 実機でしか確かめられないもの（各 OS の実機器）は、確かめた機種と結果を報告に書く | | 未確認 | 確かめた機種は無い。確かめる項目の表は 5 節と README の「出力機器の種類の確認（実機）」 |
