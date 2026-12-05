@@ -1007,6 +1007,10 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 69964bd（12 の最後の版。コードは 99e1bf1 と同じ） | MinGW（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、`[57/57] Linking CXX static library api/libsonus.a`）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ |
 | 69964bd | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 69964bd の参考の写し（4943251 と同じ作り方。push しない） | Praesidium（基準 979a121） | 統括 | 参考: error。単位 203 のうち 202 が passed、指摘 0。残りの 1 つ（`tool/test/output_profile_editor_test.cpp` の `native.clang-analysis`）が `terminated`（同じ時刻に統括のビルド 2 つが動いていた。a4b956e の写しは 1014 秒で passed、今回は 1066 秒）。機械が空いているときに回し直す |
+| 4dfbc95（12 の独立テスト 38d20a6・632a3af が入った先頭） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358`（独立テストの 5 本の分で 5 件増えた。スキップ 1、無効 1） |
+| 4dfbc95 | ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（無効 4） |
+| 4dfbc95 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 4dfbc95 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
