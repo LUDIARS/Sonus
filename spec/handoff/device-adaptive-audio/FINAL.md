@@ -277,12 +277,22 @@ once right after `Begin`: the four create-time config values of F5 and the profi
   normalises to mode OFF / binaural capacity 0 / `output_downmix` 0, so **the sound is bit-for-bit today's**, also for a 4 / 6 /
   8-channel render on a narrower device (D-95 drop kept). What does change for such a game, stated openly:
   (1) the latency reported in `snd_timing` / `output_latency_s` now follows a device change (the documented meaning);
-  (2) `snd_create` allocates a little more: the output stage (one ParamEq + one Compressor for the render channels, one wet
-  block, `max_snapshots` ramps — a few KiB, `MemTag::DspPool` / `Tables`; WP-07 measures it for D-230) and so the allocation
-  count a host allocator sees rises. It is allocated for every game because the tool's device preview (live link 1.2) can
+  (2) `snd_create` allocates more: two new allocations, the output stage (one ParamEq + one Compressor for the render channels,
+  one wet block) and `max_snapshots` ramps (4352 bytes at 2 channels / 64 snapshots, `MemTag::DspPool` / `Tables`; WP-07), so
+  the allocation count a host allocator sees rises by 2. **Corrected 2026-12-05 (final review, api-1):** existing allocations
+  grow too, because the always-allocated per-voice arrays carry the binaural fields of WP-06 even with binaural capacity 0:
+  +64 bytes per virtual voice (`VoiceSpatialMix`), +224 bytes per (real + fade-reserve) voice (`ItemInput`, two render sets),
+  +2496 bytes fixed (core and API system objects). At the defaults (1024 virtual / 136 real + fade) that is +102,848 bytes in
+  all, measured on LP64 / gcc 13 (D-230 has the numbers). It is not "a few KiB" and it grows with the voice counts. It is allocated for every game because the tool's device preview (live link 1.2) can
   switch a profile on in any running game. Precedent: the stage-3 voice-effect pool also went to shorter layouts with its
   default (config.h:119-135);
-  (3) a struct built against the 1.2-host header (384 bytes) is now accepted instead of `SND_ERR_VERSION_MISMATCH`.
+  (3) a struct built against the 1.2-host header (384 bytes) is now accepted instead of `SND_ERR_VERSION_MISMATCH`;
+  (4) (added 2026-12-05, final review api-3) a latency returned by the game's own output device that is negative, NaN,
+  infinite or 60 s or more is taken as 0 from `snd_create` on (4d484d6), so `output_latency_s` and `audible_delay_seconds`
+  no longer carry the raw value (before: the raw value, NaN and infinities included).
+- Sonus's own OS backends (iOS / macOS) changed some behaviour since 979a121 for every game, whatever its header: the lost
+  state and reason 7 (WP-03), which changes how many `on_error(SND_ERR_NO_DEVICE)` a game sees and whether the sound comes
+  back after a failed re-initialisation (added 2026-12-05, final review rules-1; the acceptance report §2.3 lists them).
 - 1.3-built game: default AUTO, binaural capacity 16, downmix on. `output_downmix = 0` restores the D-95 drop.
 - Host devices and their `snd_device_event` are untouched; a host that never reports stays `source NONE`, kind UNKNOWN.
 - Recordings: a recording written by a 1.3 runtime starts with the live link 1.2 record `Output`, so a reader up to live link 1.1
@@ -327,7 +337,7 @@ once right after `Begin`: the four create-time config values of F5 and the profi
 4. **組み込みの既定プロファイルはスナップショットを持たない。** スナップショットはバンクの行で、プロジェクトごとのバスを指す。組み込みは空間化の方式・遅延の方針・実行側が持つ出力段（低音を控える + 音量差を縮める）だけを決める。バンクのプロファイルは既存のスナップショットも指せる。
 5. **サラウンドへの配置は条件つき。** 描画のチャンネル数は `snd_create` で決まる。4 / 6 / 8ch で作られたときだけ後方へ配置され、そうでなければ照会のフラグ `SURROUND_FALLBACK` で知らせる。既定の設定（2ch）で作ったシステムは 5.1 / 7.1 の機器でも後方へ配置しない。機器の情報は `snd_create` の後にしか分からないので、ゲームは作った直後に照会し、配置がサラウンドなら `output_channels` を 6 / 8 にして作り直す（README の手順。作る前の照会や自動の作り直しは足していない）。
 6. **バイノーラルは `IDspEffect` ではなく core の描画段。** エフェクトの IF は入出力のチャンネル数が同じで、方向を受け取れない（`ext.h:194-214`）。ステレオの描画ではボイス単位（パンの段）、4 / 6 / 8ch では出力の仮想スピーカー。標準エフェクトの種類は足さない。
-7. **HRTF のデータを使わない。** データ不要のモデル（Woodworth の ITD、頭の影の 1 次フィルタ、後方のシェルフ、耳介の反射、近距離の ILD）を自前で書く。外部のデータもコードも無いので Structor は通さない。定数は Sonus の値として D-236 に書く。
+7. **HRTF のデータを使わない。** データ不要のモデル（Woodworth の ITD、頭の影の 1 次フィルタ、後方のシェルフ、耳介の反射、近距離の ILD）を自前で書く。外部のコードは無い。**12-05 の訂正（最後の反証の rules-4、O18）**: 耳介の反射の係数（rho・A・B・D、44.1 kHz のサンプル数）は、Brown & Duda（1998）の耳介のモデルの表の公表された値と同じらしい（二次資料で 5 行のうち 2 行を確かめた。原著は確かめていない）。04 の指示書から入った値で、「外部のデータが無い」は係数については言えない。値を使い続けるか置き換えるかはオーナーの判断待ち（STATUS.md の O18）ので Structor は通さない。定数は Sonus の値として D-236 に書く。
 8. **Lorica を足さない。** 依存表は凍結で、サードパーティは libopus だけ（D-56）。OS・ホスト・バンクから来る値は境界の小さな純関数（名前の検査、写像表、`bank_check.hpp` の `CheckOutputProfiles`）で検査する。指示書 5 節（Lorica で検査）と違うので、4 節の確認事項に入れた。
 9. **コマンド種別を足さない。** 予約欄の variant にする（D-88 / D-130 / D-165 と同じ）。1.2 の core は知らない variant を捨てる。
 10. **機器の形を推測しない。** Bluetooth（A2DP / LE）と USB などの外付けインターフェースは、OS が形（ヘッドホンかスピーカーか）を言わないかぎり `BLUETOOTH` / `EXTERNAL_DAC`（どちらも接続の種類で、先に何がつながっているかは不明）のままにする。組み込みの既定はこの 2 つでは何も変えない（バイノーラルにしない）。iOS・Android の A2DP、macOS の Bluetooth、macOS / iOS / Linux の USB ヘッドセットがこれに当たる。バンクの行か手動の選択で指定できる。
@@ -337,8 +347,9 @@ once right after `Begin`: the four create-time config values of F5 and the profi
 
 - 前の版（1.0、1.1、1.2、この変更より前の main）のヘッダで作ったゲーム: 新しい関数を呼ばない。`snd_config` は短い配置として受け取り、`output_profile_mode = OFF`、`max_binaural_voices = 0`、`output_downmix = 0` にするので、**音は今とビットまで同じ**（広い描画を狭い機器へ出すときも今のまま）。それでも変わること:
   1. 機器が変わったあと `audible_delay_seconds` と `output_latency_s` が新しい機器の遅延になる（文書どおりの意味）。
-  2. `snd_create` が確保するメモリが少し増える（出力段: ParamEq と Compressor の状態、1 ブロック分のバッファ、スナップショット数ぶんのランプ。数 KiB、実測値は D-230）。ツールの「機器のふり」がどのゲームでもプロファイルを動かせるように、短い配置でも確保する。段階 3 のボイスエフェクトのプールも短い配置に既定値で入っている（前例）。
+  2. `snd_create` が確保するメモリが増える（新しい確保が 2 回: 出力段（ParamEq と Compressor の状態、1 ブロック分のバッファ）と、スナップショット数ぶんのランプ。2 チャンネル・64 スナップショットで 4352 バイト）。**12-05 の訂正（最後の反証の api-1）**: 毎ボイスの配列も、06 のバイノーラルの項目のぶん大きくなる（仮想ボイス 1 つにつき 64 バイト、実ボイスとフェードの予備 1 つにつき 224 バイト、固定で 2496 バイト）。既定の設定で合わせて +102,848 バイト（LP64、gcc 13。数は D-230）。「数 KiB」ではなく、ボイス数とともに増える。ツールの「機器のふり」がどのゲームでもプロファイルを動かせるように、短い配置でも確保する。段階 3 のボイスエフェクトのプールも短い配置に既定値で入っている（前例）。
   3. 1.2 のホスト用の項目まで入ったヘッダ（2026-11-19、LP64 で `sizeof` 384）の `snd_config` を受け取るようになる（今は `SND_ERR_VERSION_MISMATCH`）。
+  4. （12-05 に足した。最後の反証の api-3）ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上なら、`snd_create` の時点から 0 として扱う。`output_latency_s` と `audible_delay_seconds` に生の値を出さない（前は生の値で、NaN・無限もそのまま出ていた）。
 - 1.3 のヘッダで作ったゲーム: 既定は自動（ヘッドホン類でバイノーラル、内蔵スピーカーと HDMI のステレオで出力段）、広い描画は畳む。止めるには `output_profile_mode = SND_OUTPUT_PROFILE_OFF`、`output_downmix = 0`。
 - `snd_config` の受け取れる大きさに 2 つ足す: 直前の配置（LP64 で 408、最後の項目の終わりは 404）と 1.2 のホスト用の配置（384、終わりは 380）。どちらも次の項目が末尾の詰め物の位置から始まるので、`sizeof` で見分けて最後の項目の終わりまでだけ写す（依頼 B-3 の `struct_size` の部分。範囲の検査とテストの依頼は残る）。段階 3 の途中の配置（ボイスエフェクトだけ、400）は公開されていないので受け取らない。
 - 記録: 1.3 の実行側が書く記録は先頭にライブリンク 1.2 の種別 `Output` を持つ。ライブリンク 1.1 までの読み手は未知の種別として止まる（1.0 の読み手と 1.1 の種別と同じ扱い）。開始時の状態に `OutputDevice` のオーバーライドがある記録も 1.1 までの再生は拒否する（`SND_ERR_CORRUPT`）。1.3 より前の記録は今までどおり再生できる（プロファイルは OFF、バイノーラルなしとして）。
@@ -531,7 +542,7 @@ by 08's tests, not edited), `core/test/core_render_baseline_test.cpp` + `core/te
 | O7 | Live link 1.2 device emulation | included (WP-10 / WP-11) |
 | O8 | Snapshot layer: profile weight adds to the game's weight (`min(1, game + profile)`) | adopted |
 | O9 | No profile-changed callback (device callback + query cover it) | none added |
-| O10 | Binaural constants (pinna table, head-shadow form) are Sonus-defined, tuned later by listening; optional bus effect `snd.fx.binaural` | Sonus-defined; no bus effect |
+| O10 | Binaural constants (pinna table, head-shadow form) are Sonus-defined, tuned later by listening; optional bus effect `snd.fx.binaural` | Sonus-defined; no bus effect. **Corrected 2026-12-05:** the pinna table values appear to be the published Brown & Duda (1998) pinna-model coefficients (2 of 5 rows confirmed in a secondary source), not Sonus-defined; keep or replace is open (STATUS.md O18) |
 | O11 | Accept the 1.2-host config layout (384 bytes, R-15, request B-3) | **accepted** (384 -> copy 380), as the integration note asks of the 1.3 bump (HQ-integration.md:65); the B-3 range checks stay open. Say no and WP-01 drops two constants |
 | O12 | Lorica (task spec §5 asks for it) | **not added** (D-56 and the frozen dependency table); external values are checked by small pure functions at the OS / host / bank boundary |
 | O13 | Praesidium: pre-existing files that fail on first registration | fixed in the owning package by behaviour-preserving splits / minimal fixes in separate commits (the spec asks for the split); anything larger is brought to the owner before it is done |
@@ -552,7 +563,7 @@ channel conversion of a 2-channel stream on a surround endpoint; Praesidium anal
 | # | Objection | Result |
 | --- | --- | --- |
 | 1 | `EventType::OutputProfile` breaks tool/src/names.cpp (`-Wswitch -Werror`) | holds. WP-01 owns the one `case` line (§1.5); §3 gets a switch rule; WP-10 lists the `MessageType` switches |
-| 2 | "1.2 game sounds and uses memory as today" is false | holds. Downmix gated by the new field `output_downmix` (replaces `reserved_1_3`; 0 for shorter layouts) so the sound claim is true; the memory delta is stated (§1.6, proposal §3, D-230); D-95 gets a note |
+| 2 | "1.2 game sounds and uses memory as today" is false | holds. Downmix gated by the new field `output_downmix` (replaces `reserved_1_3`; 0 for shorter layouts) so the sound claim is true; the memory delta is stated (§1.6, proposal §3, D-230; corrected 2026-12-05: the whole delta includes the per-voice arrays, see §1.6); D-95 gets a note |
 | 3 | Selection depends on create-time config that recordings do not carry | holds. Record `Output` (live link 1.2), `LiveOutputInputs`, replay config from the record (F5, S13, WP-07 / 10 / 11) |
 | 4 | Latency offset: double API, float command field | holds. Variant 4 carries the full double in two words (§1.5) |
 | 5 | Old replayers do not "drop" `OutputDevice`, they refuse the recording | holds. Compatibility text corrected (§1.6, proposal §3) |
