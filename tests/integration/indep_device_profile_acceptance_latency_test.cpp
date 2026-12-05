@@ -513,3 +513,51 @@ SND_TEST(IndepAcceptance, ReportedDeviceLatencyReachesTheStats) {
                   static_cast<double>(s1.output_latency_s));
   SND_CHECK_NEAR(static_cast<double>(s1.output_latency_s) - static_cast<double>(s0.output_latency_s), 0.18 - 0.010, 1e-5);
 }
+
+// CONTRACTS.md D-231 (corrected 2026-12-05), design.md 8.1, types.h `output_latency_s`
+// ("IOutputDevice::OutputLatencySeconds + render ahead"): a re-read device latency reaches snd_stats.output_latency_s;
+// the profile's policy and offset move only snd_timing.audible_delay_seconds, never output_latency_s.
+SND_TEST(IndepAcceptance, ReportedLatencyReachesTheStats) {
+  ACC_REQUIRE_BUILD();
+  accept::Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE(r.LoadProfiles());
+  r.settle = false;
+  BeatLog log;
+  snd_callbacks cb{};
+  cb.user = &log;
+  cb.on_beat = &OnBeat;
+  SND_REQUIRE_EQ(snd_set_callbacks(r.sys, &cb), SND_OK);
+  snd_transport_desc td{};
+  td.bpm = 600.0f;
+  td.beats_per_bar = 4;
+  td.beat_unit = 4;
+  td.start_playing = 1;
+  SND_REQUIRE(snd_create_transport(r.sys, &td).value != 0u);
+  (void)Run(r, log, 4);
+  snd_stats s0{};
+  SND_REQUIRE_EQ(snd_get_stats(r.sys, &s0), SND_OK);  // the mock's 10 ms + render ahead
+  // Device latency re-read: 0.010 -> 0.18 reaches the stat.
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, 0x3u, SND_DEVICE_TRANSPORT_UNKNOWN, 0.18), SND_OK);
+  (void)Run(r, log, 2);
+  SND_REQUIRE(r.StepUntil([&] { return r.State().device_kind == SND_DEVICE_KIND_BLUETOOTH_HEADPHONES && r.Settled(); },
+                          "built-in"));
+  const std::vector<double> a = Run(r, log, 120);
+  snd_stats s1{};
+  SND_REQUIRE_EQ(snd_get_stats(r.sys, &s1), SND_OK);
+  SND_CHECK_NEAR(static_cast<double>(s1.output_latency_s) - static_cast<double>(s0.output_latency_s), 0.18 - 0.010, 1e-5);
+  // BtLate (+40 ms): the beats move by the offset, the stat does not.
+  SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_BLUETOOTH_HEADPHONES, 0x3u, SND_DEVICE_TRANSPORT_BLUETOOTH, 0.18), SND_OK);
+  (void)Run(r, log, 2);
+  SND_REQUIRE(r.StepUntil([&] { return r.State().profile == Id("BtLate") && r.Settled(); }, "BtLate"));
+  const std::vector<double> b = Run(r, log, 120);
+  snd_stats s2{};
+  SND_REQUIRE_EQ(snd_get_stats(r.sys, &s2), SND_OK);
+  snd::test::Note("output_latency_s: mock %.6f, device 0.18 %.6f, BtLate %.6f", static_cast<double>(s0.output_latency_s),
+                  static_cast<double>(s1.output_latency_s), static_cast<double>(s2.output_latency_s));
+  SND_CHECK_EQ(s2.output_latency_s, s1.output_latency_s);
+  double ma = 0, mb = 0;
+  SND_REQUIRE(a.size() >= 5u && b.size() >= 5u);
+  SND_CHECK(Spread(a, &ma) < 1e-9 && Spread(b, &mb) < 1e-9);
+  SND_CHECK_NEAR(mb - ma, 0.04, 1e-7);
+}

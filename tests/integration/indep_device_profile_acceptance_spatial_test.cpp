@@ -483,3 +483,40 @@ SND_TEST(IndepAcceptance, SurroundNeedsAWideRender) {
   SND_CHECK_MSG(e[4] + e[5] > 2.0 * (e[0] + e[1]), "behind: side pair %.3f is not louder than the front pair %.3f",
                 e[4] + e[5], e[0] + e[1]);
 }
+
+// design.md 4.7 「後方への配置は描画のチャンネル数だけで決まる…報告された配置が決めるのは状態のフラグだけ」, README (Linux: a game
+// that wants rear placement creates with output_channels 6 / 8 itself): a 6-channel render places a source behind the listener
+// in the side pair with no device report at all (layout unknown: neither surround flag), the same as with a 5.1 report.
+SND_TEST(IndepAcceptance, RearPlacementFollowsTheRenderOnly) {
+  ACC_REQUIRE_BUILD();
+  double withReport[6] = {}, without[6] = {};
+  for (int pass = 0; pass < 2; ++pass) {
+    accept::Rig r(accept::Config(6u), accept::Device(6u));
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    SND_REQUIRE(r.LoadMain());
+    r.SetListenerFacingZ();
+    if (pass == 1) {
+      SND_REQUIRE_EQ(r.Report(SND_DEVICE_KIND_HDMI, 0x3Fu, SND_DEVICE_TRANSPORT_HDMI), SND_OK);
+      SND_REQUIRE(r.StepUntil([&] { return (r.State().flags & SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE) != 0u; },
+                              "SURROUND_ACTIVE"));
+    } else {
+      r.Step(4);
+      const snd_output_profile_state s = r.State();
+      SND_CHECK_EQ(s.device_layout, SND_SPEAKER_LAYOUT_UNKNOWN);
+      SND_CHECK_EQ(s.flags & (SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE | SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK), 0u);
+    }
+    r.Step(4);
+    const std::uint64_t f = r.Frames();
+    const snd_vec3 behind{0.0f, 0.0f, -1.0f};
+    SND_CHECK_EQ(snd_play_at(r.sys, Id("Shot3D"), &behind, nullptr), SND_OK);
+    r.Step(30);
+    double* e = pass == 0 ? without : withReport;
+    for (std::uint32_t ch = 0; ch < 6u; ++ch) e[ch] = accept::Energy(r, f, r.Frames(), ch);
+  }
+  snd::test::Note("behind, no report: L %.3f R %.3f SL %.3f SR %.3f; with a 5.1 report: SL %.3f SR %.3f", without[0],
+                  without[1], without[4], without[5], withReport[4], withReport[5]);
+  SND_REQUIRE(without[4] + without[5] > 1.0);
+  SND_CHECK(without[4] + without[5] > 2.0 * (without[0] + without[1]));
+  SND_CHECK_NEAR(without[4], withReport[4], 1e-6 * withReport[4] + 1e-9);
+  SND_CHECK_NEAR(without[5], withReport[5], 1e-6 * withReport[5] + 1e-9);
+}
