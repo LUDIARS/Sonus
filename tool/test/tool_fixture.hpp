@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-#include <unistd.h>
+#include "test_process_id.hpp"
 
 #include "livelink_fixture.hpp"
 #include "snd/buildtool/wav.hpp"
@@ -48,7 +48,7 @@ class ProjectDir {
     static int counter = 0;
     std::error_code ec;
     root_ = fs::temp_directory_path(ec) /
-            ("sonus-tool-" + name + "-" + std::to_string(::getpid()) + "-" + std::to_string(++counter));
+            ("sonus-tool-" + name + "-" + std::to_string(tooltest::ProcessId()) + "-" + std::to_string(++counter));
     fs::remove_all(root_, ec);
     fs::create_directories(dir(), ec);
   }

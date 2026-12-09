@@ -4,9 +4,15 @@
 // target lies outside, drive / stream colons); links that stay inside are followed; a
 // relative root is resolved once at snd_create; the configuration rules.
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32) && defined(SND_HOST_FS_LINK_TEST)
+#include <windows.h>
+#endif
 
 #include "api_rig.hpp"
 #include "mini_project.hpp"
@@ -25,20 +31,16 @@ struct Disk {
     const std::vector<std::uint8_t> bank = mini::ReadBytes(proj.out() / "Main.sndb");
     root = proj.root() / "game";
     mini::WriteBytes(root / "banks" / "Main.sndb", bank);
-    mini::WriteBytes(root / "C:Main.sndb", bank);                  // a legal name on POSIX
+#if !defined(_WIN32)
+    mini::WriteBytes(root / "C:Main.sndb", bank);  // a legal name only on POSIX
+#endif
     mini::WriteBytes(proj.root() / "outside" / "Main.sndb", bank);  // next to the root
-    std::error_code ec;
-    fsys::create_symlink("../outside/Main.sndb", root / "link_out.sndb", ec);
-    linksOk = !ec;
-    fsys::create_symlink("banks/Main.sndb", root / "link_in.sndb", ec);
-    linksOk = linksOk && !ec;
-    fsys::create_directory_symlink("../outside", root / "dir_out", ec);
-    linksOk = linksOk && !ec;
+    built = built && !bank.empty() && mini::ReadBytes(root / "banks" / "Main.sndb") == bank &&
+            mini::ReadBytes(proj.root() / "outside" / "Main.sndb") == bank;
   }
   mini::Project proj;
   fsys::path root;
   bool built = false;
-  bool linksOk = false;
 };
 
 snd_result CreateOn(const char* root, const snd_file_system* fs, snd_system** sys) {
@@ -74,14 +76,14 @@ bool Unload(snd_system* sys, snd_bank_handle h) {
 
 }  // namespace
 
+#if !defined(SND_HOST_FS_LINK_TEST)
 SND_TEST(ApiHostFs, PathsStayInsideTheRoot) {
   Disk d;
   SND_REQUIRE(d.built);
-  SND_REQUIRE(d.linksOk);
   const std::string root = d.root.string();
   snd_system* sys = nullptr;
   SND_REQUIRE_EQ(CreateOn(root.c_str(), nullptr, &sys), SND_OK);
-  // Every one of these names an existing bank file; each is refused by the rule.
+  // Refuse escaping paths and invalid path syntax even without symlink privilege.
   const std::string abs = (d.root / "banks" / "Main.sndb").string();
   const std::string outsideAbs = (d.proj.root() / "outside" / "Main.sndb").string();
   const char* refused[] = {
@@ -89,8 +91,6 @@ SND_TEST(ApiHostFs, PathsStayInsideTheRoot) {
       "banks/../../outside/Main.sndb",  // the same, later in the path
       abs.c_str(),                     // absolute, even inside the root
       outsideAbs.c_str(),              // absolute outside
-      "link_out.sndb",                 // a link whose target lies outside
-      "dir_out/Main.sndb",             // through a directory link that leaves the root
       "C:Main.sndb",                   // colons (drive letters / streams) on every OS
       "banks\\Main.sndb",              // backslash
   };
@@ -100,10 +100,8 @@ SND_TEST(ApiHostFs, PathsStayInsideTheRoot) {
     SND_CHECK(fh.value != 0u);
     if (fh.value != 0u) SND_CHECK(Unload(sys, fh));  // a failed bank keeps its slot until unloaded
   }
-  // A link that stays inside is followed; the plain path loads.
+  // The plain path loads.
   snd_bank_handle h{};
-  SND_CHECK_EQ(Load(sys, "link_in.sndb", &h), SND_BANK_STATE_LOADED);
-  SND_REQUIRE(Unload(sys, h));
   SND_CHECK_EQ(Load(sys, "banks/./Main.sndb", &h), SND_BANK_STATE_LOADED);
   snd_destroy(sys);
 }
@@ -118,7 +116,8 @@ SND_TEST(ApiHostFs, RelativeRootIsResolvedAtCreate) {
   SND_REQUIRE(!ec);
   snd_system* sys = nullptr;
   const snd_result r = CreateOn("game", nullptr, &sys);
-  fsys::current_path("/", ec);  // the working directory moves away after snd_create
+  fsys::current_path(d.proj.root() / "outside", ec);  // away from both original cwd and root
+  SND_CHECK(!ec);
   if (r == SND_OK) {
     SND_CHECK_EQ(Load(sys, "banks/Main.sndb"), SND_BANK_STATE_LOADED);
     snd_destroy(sys);
@@ -141,6 +140,7 @@ SND_TEST(ApiHostFs, RelativeRootIsResolvedAtCreate) {
 
 SND_TEST(ApiHostFs, ConfigRules) {
   Disk d;
+  SND_REQUIRE(d.built);
   snd_system* sys = reinterpret_cast<snd_system*>(1);
   // Not an existing directory: NOT_FOUND (a missing one, a file).
   const std::string missing = (d.proj.root() / "no-such-dir").string();
@@ -170,3 +170,58 @@ SND_TEST(ApiHostFs, ConfigRules) {
   SND_CHECK_EQ(Load(sys, "banks/Main.sndb"), SND_BANK_STATE_LOADED);
   snd_destroy(sys);
 }
+
+#else
+// Only this isolated CTest executable may return 77. Do not skip unexpected setup errors.
+SND_TEST(ApiHostFs, SymlinksStayInsideTheRoot) {
+  Disk d;
+  SND_REQUIRE(d.built);
+  std::error_code errors[3];
+  fsys::create_symlink("../outside/Main.sndb", d.root / "link_out.sndb", errors[0]);
+  fsys::create_symlink("banks/Main.sndb", d.root / "link_in.sndb", errors[1]);
+  fsys::create_directory_symlink("../outside", d.root / "dir_out", errors[2]);
+  bool privilegeMissing = false;
+  bool unexpectedError = false;
+  for (const auto& ec : errors) {
+    if (!ec) continue;
+#if defined(_WIN32)
+    if (ec.category() == std::system_category() && ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+      privilegeMissing = true;
+      continue;
+    }
+#endif
+    std::fprintf(stderr, "symlink setup error: %d (%s)\n", ec.value(), ec.message().c_str());
+    unexpectedError = true;
+  }
+  SND_REQUIRE(!unexpectedError);
+  if (privilegeMissing) {
+    // std::exit does not unwind Disk: explicitly remove all test data first.
+    std::error_code cleanup;
+    fsys::remove_all(d.proj.root(), cleanup);
+    SND_REQUIRE(!cleanup);
+    std::puts("SKIP: Windows symlink privilege not held (1314)");
+    std::exit(77);
+  }
+  // Prove the links exist and reach their intended, readable bank before testing rejection.
+  const auto bank = mini::ReadBytes(d.root / "banks" / "Main.sndb");
+  SND_REQUIRE(fsys::is_symlink(fsys::symlink_status(d.root / "link_out.sndb")));
+  SND_REQUIRE(fsys::is_symlink(fsys::symlink_status(d.root / "link_in.sndb")));
+  SND_REQUIRE(fsys::is_symlink(fsys::symlink_status(d.root / "dir_out")));
+  SND_REQUIRE(mini::ReadBytes(d.root / "link_out.sndb") == bank);
+  SND_REQUIRE(mini::ReadBytes(d.root / "link_in.sndb") == bank);
+  SND_REQUIRE(mini::ReadBytes(d.root / "dir_out" / "Main.sndb") == bank);
+  const std::string root = d.root.string();
+  snd_system* sys = nullptr;
+  SND_REQUIRE_EQ(CreateOn(root.c_str(), nullptr, &sys), SND_OK);
+  for (const char* p : {"link_out.sndb", "dir_out/Main.sndb"}) {
+    snd_bank_handle fh{};
+    SND_CHECK_MSG(Load(sys, p, &fh) == SND_BANK_STATE_FAILED, "%s", p);
+    SND_CHECK(fh.value != 0u);
+    if (fh.value != 0u) SND_CHECK(Unload(sys, fh));
+  }
+  snd_bank_handle h{};
+  SND_CHECK_EQ(Load(sys, "link_in.sndb", &h), SND_BANK_STATE_LOADED);
+  SND_CHECK(Unload(sys, h));
+  snd_destroy(sys);
+}
+#endif

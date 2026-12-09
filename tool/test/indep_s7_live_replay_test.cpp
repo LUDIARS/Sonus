@@ -10,7 +10,7 @@
 #include <random>
 #include <thread>
 
-#include <unistd.h>
+#include "test_process_id.hpp"
 
 #include "indep_s7_live_fixture.hpp"
 #include "snd/internal/commands.hpp"
@@ -106,7 +106,7 @@ ReplayOptions WithConfig(const Rec& r) {
 }
 
 std::string TempDir(const char* name) {
-  const fs::path p = fs::temp_directory_path() / ("sonus-indep-replay-" + std::to_string(::getpid()) + "-" + name);
+  const fs::path p = fs::temp_directory_path() / ("sonus-indep-replay-" + std::to_string(tooltest::ProcessId()) + "-" + name);
   std::error_code ec;
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);
