@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
+#include "test_process_id.hpp"
 
 #include "snd/buildtool/wav.hpp"
 #include "snd/test/test.hpp"
@@ -108,7 +108,7 @@ class TempDir {
     static int counter = 0;
     std::error_code ec;
     root_ = fs::temp_directory_path(ec) /
-            ("sonus-doc-" + name + "-" + std::to_string(::getpid()) + "-" + std::to_string(++counter));
+            ("sonus-doc-" + name + "-" + std::to_string(tooltest::ProcessId()) + "-" + std::to_string(++counter));
     fs::remove_all(root_, ec);
     fs::create_directories(root_, ec);
   }

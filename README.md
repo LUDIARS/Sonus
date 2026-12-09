@@ -9,9 +9,10 @@
 - バンク形式: [`spec/interface/bank-format.md`](spec/interface/bank-format.md)
 - ライブリンク: [`spec/interface/livelink-protocol.md`](spec/interface/livelink-protocol.md)
 
-現在は **段階0「契約の凍結」** が終わった状態。公開 API・内部 IF・テーブルスキーマ・コマンド・バンクとライブリンクの
-形式は宣言まで、モック（無音デバイス、メモリ FS、決定論ジョブ）とテスト枠組みは実装まで済んでいる。
-各モジュールの本体は段階1以降に並列で実装する（設計書 15.1）。
+契約は版 1.2。設計書 15.1 の段階0〜6（契約の凍結、基盤、コア、カバレッジ、音楽と物理、ツール、拡張）を実装し、
+段階7 の並列セッション（A: physics、B: カバレッジ、C: ツール、D: Source・DSP の拡張）を `main` に統合した。
+出力バックエンドは ALSA、WASAPI、Core Audio、Web Audio（Emscripten）。各段階の決定は `CONTRACTS.md`、
+受け入れの記録は `spec/interface/acceptance/`、最新の検証結果は `spec/handoff/verify-2026-12-09-windows.md`。
 
 ## ビルドとテスト
 
@@ -87,18 +88,24 @@ cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --
 SND_DEVICE_TEST=1 ./build/platform/test/platform_device_play_test        # "default" PCM で鳴らす
 ```
 
-**Windows（WASAPI）**: clang（LLVM の `clang++`、GNU 形式のドライバ）か MinGW-w64 の gcc でビルドする。警告の設定
-（`cmake/SonusOptions.cmake`）が GNU 形式なので、MSVC の `cl` / `clang-cl` は使えない。リンクするシステムライブラリは
-`ole32` と `avrt`。テスト枠組みの `rt_hooks_new.cpp` が `std::aligned_alloc` を使うため、Windows では今のところ
-全テストはビルドできない。出力の確認はテストを 1 つだけビルドする:
+**Windows（WASAPI）**: MSVC（`cl`）と clang-cl でビルド・テストできる（`cmake/SonusOptions.cmake` が MSVC 形式の
+警告を設定する）。リンクするシステムライブラリは `ole32` と `avrt`。開発者コマンドプロンプト（`vcvars64.bat`）で、
+clang-cl を使うときは LLVM の `bin` を `PATH` に入れてから:
 
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
-cmake --build build --target platform_device_play_test
-set SND_DEVICE_TEST=1 && build\platform\test\platform_device_play_test.exe
-set SND_DEVICE_TEST_CHANGE=20 && build\platform\test\platform_device_play_test.exe --filter Change
-set SND_DEVICE_TEST_EXCLUSIVE=1 && build\platform\test\platform_device_play_test.exe --filter Exclusive
+```bat
+git submodule update --init third_party/opus
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake --build build && ctest --test-dir build --output-on-failure
+set SND_DEVICE_TEST=1 && build\platform	est\platform_device_play_test.exe
+set SND_DEVICE_TEST_CHANGE=20 && build\platform	est\platform_device_play_test.exe --filter Change
+set SND_DEVICE_TEST_EXCLUSIVE=1 && build\platform	est\platform_device_play_test.exe --filter Exclusive
 ```
+
+- 確認済み: MSVC 14.52（Visual Studio 2026）、clang-cl 22・23。MSVC 14.29（Visual Studio 2019）はライブラリは通るが、
+  テストのうち 10 ファイルが古い `cl` の警告（C4127 ほか）と `/WX` で止まる。テストまで回すなら 14.52 以上か clang-cl を使う。
+- POSIX 専用のヘッダを使うテスト（`unistd.h`、`pthread.h` など）は Windows では CTest で Skipped になる（configure 時に一覧を出す）。
+- `api_host_fs_test` はシンボリックリンクを作る。Windows の「開発者モード」が無効で管理者でもない場合は作れずに失敗する
+  （`FAILED: d.linksOk`）。開発者モードを有効にするか、管理者のシェルで実行する。
 
 **macOS（Core Audio）**: Xcode のコマンドラインツールの clang で。フレームワーク `AudioToolbox`、`CoreAudio`、`CoreFoundation`
 をリンクする。ワークグループは macOS 11 以降。

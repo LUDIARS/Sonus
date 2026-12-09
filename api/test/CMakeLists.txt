@@ -16,6 +16,16 @@ foreach(_t ${_snd_api_tests})
   set_tests_properties(${_t} PROPERTIES TIMEOUT 600)
 endforeach()
 
+# A missing symlink privilege must not skip the non-link root checks.
+snd_add_test(api_host_fs_symlink_test
+  SOURCES api_host_fs_test.cpp
+  LINK sonus sonus_core sonus_music sonus_source sonus_livelink sonus_platform sonus_io sonus_jobs
+       sonus_buildtool sonus_codec sonus_mocks)
+target_include_directories(api_host_fs_symlink_test PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
+                           ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/tests/integration)
+target_compile_definitions(api_host_fs_symlink_test PRIVATE SND_HOST_FS_LINK_TEST=1)
+set_tests_properties(api_host_fs_symlink_test PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+
 # Independent tests of the api stage (spec/handoff/README.md 3).
 set(_snd_api_indep_tests indep_create_test indep_entry_test indep_synth_test indep_device_test indep_runtime_test
     indep_music_test indep_fix_test indep_host_output_test indep_host_fs_test indep_playback_gain_test

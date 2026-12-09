@@ -14,9 +14,12 @@
 #include "snd/buildtool/json.hpp"
 #include "snd/buildtool/wav.hpp"
 #include "snd/test/test.hpp"
+// sonus: posix-includes-guarded
+#if defined(SND_TEST_LOCALE_CASES)
 #include "spawn_process.hpp"
 
 #include <unistd.h>
+#endif
 
 #define REQUIRE_MSG(cond, ...)    \
   do {                            \
@@ -37,6 +40,7 @@ bool Ok(const std::string& text, json::Value* v = nullptr, json::ParseError* e =
   return json::Parse(text, v != nullptr ? v : &local, e != nullptr ? e : &le);
 }
 
+#if !defined(SND_TEST_LOCALE_CASES)
 std::string StrOf(const std::string& literal) {
   json::Value v;
   json::ParseError e;
@@ -68,8 +72,10 @@ struct Rng {
   std::uint32_t Below(std::uint32_t n) { return n == 0 ? 0 : static_cast<std::uint32_t>(Next() % n); }
 };
 
+#endif
 }  // namespace
 
+#if !defined(SND_TEST_LOCALE_CASES)
 // ---------------------------------------------------------------------------
 // JSON
 // ---------------------------------------------------------------------------
@@ -145,6 +151,8 @@ SND_TEST(JsonEdge, NumbersAndConversions) {
   SND_CHECK(!v.AsDouble(&d) && !v.AsU64(&u));
 }
 
+#endif
+#if defined(SND_TEST_LOCALE_CASES)
 // Determinism across locales (project-format.md §7): number conversion must
 // not depend on LC_NUMERIC. A tool embedding the builder (the authoring GUI)
 // commonly calls setlocale(LC_ALL, "").
@@ -168,8 +176,7 @@ SND_TEST(JsonEdge, Defect_AsDoubleDependsOnTheLocale) {
     }
   }
   if (used == nullptr) {
-    snd::test::Note("no comma-decimal locale available; not testable here");
-    return;
+    REQUIRE_MSG(false, "comma-decimal locale not available; provision it for the POSIX locale lane");
   }
   json::Value v;
   double d = 0;
@@ -179,6 +186,8 @@ SND_TEST(JsonEdge, Defect_AsDoubleDependsOnTheLocale) {
   SND_CHECK_MSG(ok && d == 1.5, "under %s AsDouble(\"1.5\") -> ok=%d value=%g", used, ok ? 1 : 0, d);
 }
 
+#endif
+#if !defined(SND_TEST_LOCALE_CASES)
 SND_TEST(JsonEdge, NestingDepthAndHugeInputs) {
   // 200 levels: fine.
   SND_CHECK(Ok(std::string(200, '[') + std::string(200, ']')));
@@ -608,3 +617,4 @@ SND_TEST(WavEdge, EveryTruncationAndFuzz) {
   }
   snd::test::Note("wav fuzz: %u of 40000 accepted", accepted);
 }
+#endif
