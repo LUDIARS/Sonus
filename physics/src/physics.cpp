@@ -11,7 +11,8 @@
 #include <new>
 #include <thread>
 
-#include "contact_modal.hpp"
+#include "phys_chunk.hpp"
+#include "snd/physics/contact_modal.hpp"
 #include "snd/ext.h"
 #include "snd/physics.h"
 #include "snd/sonus.h"
@@ -19,6 +20,7 @@
 namespace {
 
 namespace pd = snd::physics_detail;
+namespace pm = snd::phys;
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -32,7 +34,6 @@ constexpr std::uint32_t kEmptyBucket = 0xFFFFFFFFu;
 // Named parameters (at most 5 per request) + surface parameters of two materials.
 constexpr std::uint32_t kMaxRequestParams = 8u + 2u * kMaxSurface;
 constexpr std::uint64_t kMaxMicros = std::uint64_t{1} << 62;
-constexpr std::uint32_t kFourccPhys = SND_FOURCC('P', 'H', 'Y', 'S');
 
 enum CurveIndex : std::uint32_t {
   kImpulseVolume = 0,
@@ -49,46 +50,7 @@ enum Who : std::uint8_t {
   kWhoLighter = 2,  // pair override / default: the lighter object's material and mass, both sides' surface params
 };
 
-// ---------------------------------------------------------------------------------------
-// PHYS chunk (spec/interface/bank-format.md §6.2), mirrored here because physics cannot see
-// the contract's internal layer (snd/format/bank_format.hpp). Read with memcpy only.
-// ---------------------------------------------------------------------------------------
-struct PhysChunkHeader {
-  std::uint32_t tableCount;
-  std::uint32_t reserved;
-  std::uint64_t tablesOffset;
-};
-static_assert(sizeof(PhysChunkHeader) == 16);
-struct PhysTable {
-  std::uint32_t id;
-  std::uint32_t materialCount;
-  std::uint64_t singleOffset;
-  std::uint64_t pairOffset;
-  std::uint64_t footstepOffset;
-  std::uint32_t defaultEvent[4];
-  std::uint64_t curveOffset;
-  std::uint64_t extOffset;  // PhysTableExt (bank 2.3, D-253); 0 = none
-};
-static_assert(sizeof(PhysTable) == 64);
-static_assert(offsetof(PhysTable, materialCount) == 4 && offsetof(PhysTable, singleOffset) == 8 &&
-              offsetof(PhysTable, pairOffset) == 16 && offsetof(PhysTable, footstepOffset) == 24 &&
-              offsetof(PhysTable, defaultEvent) == 32 && offsetof(PhysTable, curveOffset) == 48 &&
-              offsetof(PhysTable, extOffset) == 56);
-struct PhysTableExt {
-  std::uint32_t structBytes;  // >= 24; later fields are added at the end
-  std::uint32_t flags;        // 0
-  std::uint64_t modalOffset;  // PhysModal[N] (= snd_physics_modal); 0 = none
-  std::uint32_t modalTemplate;
-  std::uint32_t reserved;
-};
-static_assert(sizeof(PhysTableExt) == 24);
-static_assert(sizeof(snd_physics_modal) == 176);
-struct PhysCurves {
-  float impulseToVelocity[4];
-  float massToPitchCents[2];
-  float speedToVolumeDb[2];
-};
-static_assert(sizeof(PhysCurves) == 32);
+using pd::PhysCurves;  // PHYS chunk structs: phys_chunk.hpp
 
 // ---------------------------------------------------------------------------------------
 // Internal records
@@ -316,22 +278,7 @@ std::uint32_t NextPow2(std::uint64_t v) noexcept {
   return static_cast<std::uint32_t>(p);
 }
 
-float Eval(const Curve& c, float x) noexcept {
-  const std::uint32_t n = c.count;
-  if (n == 0u) return 1.0f;
-  if (!(x > c.points[0].x)) return c.points[0].y;  // NaN too
-  if (x >= c.points[n - 1u].x) return c.points[n - 1u].y;
-  for (std::uint32_t i = 0; i + 1u < n; ++i) {
-    const snd_physics_curve_point& a = c.points[i];
-    const snd_physics_curve_point& b = c.points[i + 1u];
-    if (x < b.x) {
-      const float dx = b.x - a.x;
-      if (!(dx > 0.0f)) return b.y;
-      return a.y + (b.y - a.y) * ((x - a.x) / dx);
-    }
-  }
-  return c.points[n - 1u].y;
-}
+inline float Eval(const Curve& c, float x) noexcept { return pd::EvalCurve(c, x); }
 
 // What a curve's y means: a linear volume [0, 1000], a pitch ratio [1/16, 16], or a parameter
 // value (velocity) |y| <= 1e6.
@@ -374,29 +321,7 @@ inline float ClampPitch(float p) noexcept {
 
 inline bool ReservedId(snd_id id) noexcept { return id >= SND_ID_RESERVED_FIRST && id <= SND_ID_RESERVED_LAST; }
 
-// The PHYS mapping of one PhysCurves (documented in physics.h).
-void MapPhysCurves(const PhysCurves& pc, Curves* out) noexcept {
-  std::memset(out, 0, sizeof(*out));
-  static const float kVol[4] = {0.25f, 0.5f, 0.75f, 1.0f};
-  static const float kVel[4] = {0.0f, 1.0f / 3.0f, 2.0f / 3.0f, 1.0f};
-  out->impulse_to_volume.count = 4u;
-  out->impulse_to_velocity.count = 4u;
-  for (std::uint32_t i = 0; i < 4u; ++i) {
-    out->impulse_to_volume.points[i] = {pc.impulseToVelocity[i], kVol[i]};
-    out->impulse_to_velocity.points[i] = {pc.impulseToVelocity[i], kVel[i]};
-  }
-  out->mass_to_pitch.count = 8u;
-  out->speed_to_volume.count = 8u;
-  for (std::uint32_t i = 0; i < 8u; ++i) {
-    const double f = static_cast<double>(i) / 7.0;
-    const double cents = pc.massToPitchCents[0] + (static_cast<double>(pc.massToPitchCents[1]) - pc.massToPitchCents[0]) * f;
-    const double db = pc.speedToVolumeDb[0] + (static_cast<double>(pc.speedToVolumeDb[1]) - pc.speedToVolumeDb[0]) * f;
-    out->mass_to_pitch.points[i] = {static_cast<float>(std::pow(100.0, f)), static_cast<float>(std::pow(2.0, cents / 1200.0))};
-    out->speed_to_volume.points[i] = {static_cast<float>(0.1 * std::pow(100.0, f)),
-                                      static_cast<float>(std::pow(10.0, db / 20.0))};
-  }
-  out->speed_to_pitch.count = 0u;
-}
+using pd::MapPhysCurves;
 
 // ---------------------------------------------------------------------------------------
 // Observer and statistics
@@ -507,7 +432,7 @@ Resolution Resolve(const snd_phys& p, std::uint32_t kind, std::uint16_t a, std::
   }
   // Impact / Break: the modal sound of the materials when a known side rings (D-253).
   if ((kind == SND_CONTACT_IMPACT || kind == SND_CONTACT_BREAK) &&
-      ((ka && pd::Rings(p.modal[a])) || (kb && pd::Rings(p.modal[b])))) {
+      ((ka && pm::Rings(p.modal[a])) || (kb && pm::Rings(p.modal[b])))) {
     r.stage = SND_PHYSICS_STAGE_MODAL;
     r.n = 1;
     r.event[0] = p.modalTemplate;
@@ -998,67 +923,13 @@ inline Entry IdentityEntry(std::uint32_t g) noexcept {
 
 // PHYS: validates everything, then replaces the table.
 snd_result LoadPhys(snd_phys& p, const void* data, std::uint64_t bytes, snd_id table) noexcept {
-  if (data == nullptr || bytes < sizeof(PhysChunkHeader)) return SND_ERR_CORRUPT;
-  const std::uint8_t* base = static_cast<const std::uint8_t*>(data);
-  auto inRange = [&](std::uint64_t off, std::uint64_t len, std::uint64_t align) {
-    return off % align == 0u && off <= bytes && len <= bytes - off;
-  };
-  PhysChunkHeader h;
-  std::memcpy(&h, base, sizeof(h));
-  if (h.tablesOffset % 8u != 0u || h.tablesOffset > bytes ||
-      std::uint64_t{h.tableCount} > (bytes - h.tablesOffset) / sizeof(PhysTable)) {
-    return SND_ERR_CORRUPT;
-  }
-  PhysTable t{};
-  bool found = false;
-  for (std::uint32_t i = 0; i < h.tableCount && !found; ++i) {
-    std::memcpy(&t, base + h.tablesOffset + std::uint64_t{i} * sizeof(PhysTable), sizeof(t));
-    found = t.id == table;
-  }
-  if (!found) return SND_ERR_NOT_FOUND;
+  pd::PhysTableRef ref;
+  const snd_result parsed = pd::ParsePhysTable(data, bytes, table, &ref);
+  if (parsed != SND_OK) return parsed;
+  const std::uint8_t* base = ref.base;
+  const pd::PhysTable& t = ref.table;
+  const pd::PhysTableExt& ext = ref.ext;
   const std::uint64_t n = t.materialCount;
-  if (n >= kUnknown) return SND_ERR_CORRUPT;  // material numbers are u16, 0xFFFF is "unknown"
-  if (!inRange(t.singleOffset, n * kKinds * 4u, 4u) || !inRange(t.pairOffset, n * n * 4u, 4u) ||
-      !inRange(t.footstepOffset, n * 4u, 4u) || !inRange(t.curveOffset, n * sizeof(PhysCurves), 4u)) {
-    return SND_ERR_CORRUPT;
-  }
-  float threshold = 0.0f;
-  for (std::uint64_t m = 0; m < n; ++m) {
-    PhysCurves pc;
-    std::memcpy(&pc, base + t.curveOffset + m * sizeof(PhysCurves), sizeof(pc));
-    const float* all = pc.impulseToVelocity;
-    for (std::uint32_t i = 0; i < 4u; ++i) {
-      if (!Finite(all[i]) || (i > 0u && all[i] < all[i - 1u])) return SND_ERR_CORRUPT;
-    }
-    // Ranges keep the mapped values finite in float: 2^(4800/1200) = 16, 10^(200/20) = 1e10.
-    for (float v : pc.massToPitchCents) {
-      if (!Finite(v) || v < -4800.0f || v > 4800.0f) return SND_ERR_CORRUPT;
-    }
-    for (float v : pc.speedToVolumeDb) {
-      if (!Finite(v) || v < -200.0f || v > 200.0f) return SND_ERR_CORRUPT;
-    }
-    threshold = m == 0u ? pc.impulseToVelocity[0] : std::min(threshold, pc.impulseToVelocity[0]);
-  }
-  // Extension (bank 2.3, D-253): modal properties of the materials and the modal template.
-  PhysTableExt ext{};
-  if (t.extOffset != 0u) {
-    if (!inRange(t.extOffset, sizeof(std::uint32_t), 8u)) return SND_ERR_CORRUPT;
-    std::uint32_t extBytes = 0;
-    std::memcpy(&extBytes, base + t.extOffset, sizeof(extBytes));
-    if (extBytes < sizeof(PhysTableExt) || extBytes % 8u != 0u || !inRange(t.extOffset, extBytes, 8u)) {
-      return SND_ERR_CORRUPT;
-    }
-    std::memcpy(&ext, base + t.extOffset, sizeof(ext));
-    if (ext.flags != 0u || ext.reserved != 0u) return SND_ERR_CORRUPT;
-    if (ext.modalOffset != 0u) {
-      if (!inRange(ext.modalOffset, n * sizeof(snd_physics_modal), 4u)) return SND_ERR_CORRUPT;
-      for (std::uint64_t m = 0; m < n; ++m) {
-        snd_physics_modal md;
-        std::memcpy(&md, base + ext.modalOffset + m * sizeof(md), sizeof(md));
-        if (!pd::ValidModal(md)) return SND_ERR_CORRUPT;
-      }
-    }
-  }
   if (n > p.nMax) return SND_ERR_LIMIT_REACHED;
   // Commit.
   ClearTable(p);
@@ -1076,7 +947,7 @@ snd_result LoadPhys(snd_phys& p, const void* data, std::uint64_t bytes, snd_id t
     std::memcpy(p.modal, base + ext.modalOffset, static_cast<std::size_t>(n * sizeof(snd_physics_modal)));
   }
   p.modalTemplate = ext.modalTemplate;
-  p.tableThreshold = threshold > 0.0f ? threshold : 0.0f;
+  p.tableThreshold = ref.threshold;
   return SND_OK;
 }
 
@@ -1084,7 +955,7 @@ snd_result LoadBankTable(snd_phys& p, snd_bank_handle bank, snd_id table) noexce
   if (table == SND_ID_NONE) return SND_ERR_INVALID_ARGUMENT;
   const void* data = nullptr;
   std::uint64_t bytes = 0;
-  const snd_result r = snd_get_bank_chunk(p.sys, bank, kFourccPhys, &data, &bytes);
+  const snd_result r = snd_get_bank_chunk(p.sys, bank, pd::kFourccPhys, &data, &bytes);
   if (r != SND_OK) return r;
   return LoadPhys(p, data, bytes, table);
 }
@@ -1360,13 +1231,13 @@ void PlayGroups(snd_phys& p, const snd_contact* contacts, std::uint32_t groupCou
         ++p.stats.requested_impact;
       }
     }
-    pd::ContactModal cm;
+    pm::ContactModal cm;
     snd_modal_desc md{};
     if (modal) {
-      const pd::ModalSide sa{g.matA != kUnknown ? &p.modal[g.matA] : nullptr, SafeMass(c.mass_a)};
-      const pd::ModalSide sb{g.matB != kUnknown ? &p.modal[g.matB] : nullptr, SafeMass(c.mass_b)};
-      (void)pd::BuildContactModal(sa, sb, qs[0].velocity, &cm);  // Resolve saw a ringing side
-      md = pd::ToDesc(cm, p.modalTemplate);
+      const pm::ModalSide sa{g.matA != kUnknown ? &p.modal[g.matA] : nullptr, SafeMass(c.mass_a)};
+      const pm::ModalSide sb{g.matB != kUnknown ? &p.modal[g.matB] : nullptr, SafeMass(c.mass_b)};
+      (void)pm::BuildContactModal(sa, sb, qs[0].velocity, &cm);  // Resolve saw a ringing side
+      md = pm::ToDesc(cm, p.modalTemplate);
     }
     const bool any = PlayPositioned(p, emitter, qs, g.res.n, modal ? &md : nullptr);
     if (any) CdRecord(p, ck);
@@ -1860,7 +1731,7 @@ snd_result SetTable(snd_phys& p, const snd_physics_table_desc* in) noexcept {
   if (d.reserved2 != 0u) return SND_ERR_INVALID_ARGUMENT;
   if (d.modal != nullptr) {
     for (std::uint32_t m = 0; m < n; ++m) {
-      if (!pd::ValidModal(d.modal[m])) return SND_ERR_INVALID_ARGUMENT;
+      if (!pm::ValidModal(d.modal[m])) return SND_ERR_INVALID_ARGUMENT;
     }
   }
   if (n > p.nMax) return SND_ERR_LIMIT_REACHED;
@@ -2103,7 +1974,7 @@ snd_result snd_physics_set_modal(snd_phys* phys, uint16_t material, const snd_ph
   const snd_result e = Enter(phys);
   if (e != SND_OK) return e;
   snd_phys& p = *phys;
-  if (material >= p.n || (modal != nullptr && !pd::ValidModal(*modal))) return SND_ERR_INVALID_ARGUMENT;
+  if (material >= p.n || (modal != nullptr && !pm::ValidModal(*modal))) return SND_ERR_INVALID_ARGUMENT;
   if (modal != nullptr) {
     p.modal[material] = *modal;
   } else {

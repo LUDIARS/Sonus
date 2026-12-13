@@ -1,9 +1,9 @@
-#include "contact_modal.hpp"
+#include "snd/physics/contact_modal.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace snd::physics_detail {
+namespace snd::phys {
 namespace {
 
 inline bool In(float v, float lo, float hi) noexcept { return std::isfinite(v) && v >= lo && v <= hi; }
@@ -115,4 +115,4 @@ snd_modal_desc ToDesc(const ContactModal& m, snd_id eventTemplate) noexcept {
   return d;
 }
 
-}  // namespace snd::physics_detail
+}  // namespace snd::phys
