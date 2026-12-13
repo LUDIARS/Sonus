@@ -197,7 +197,7 @@ Connect / Disconnect。**フッタ**: 最新のメッセージ、プロジェク
   そのボタンを押下中と言っている間だけドラッグとして位置を追う（`pointer_router.hpp`）。位置・ホイール・修飾キーはホストが
   OS から観測して渡す（Windows はウィンドウのサブクラス、macOS は NSEvent のローカルモニタ）。
 - 例外: Tela は検証に失敗すると例外を投げる。Sonus 側は投げない呼び方だけをする（図形は `SafeDrawing` が座標・数・作業量を
-  先に検査、viewport・テーマも検査してから渡す）。ホストの 3 ファイルだけを `-fexceptions` でコンパイルし、Tela の
+  先に検査、viewport・テーマも検査してから渡す）。ホストの 3 ファイルだけを例外ありでコンパイルし（GCC / Clang は `-fexceptions`、cl / clang-cl は既定の `/EHsc` のまま）、Tela の
   コンストラクタと `synchronize()` の例外を境界で捕まえる（D-67）。
 - テーマ: Tela の `Theme`（panel / text / button / pressed）から色を作る（`palette.hpp`）。区分の色（メータ、ミュート、ソロ、
   クリップ）だけ固定の色相をテーマのパネル色に寄せて使う。
