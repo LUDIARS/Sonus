@@ -1,4 +1,4 @@
-# バンクのバイナリ仕様（形式 2.2）
+# バンクのバイナリ仕様（形式 2.3）
 
 設計書 10.2 の「バイト単位の仕様」。**凍結対象**（`spec/interface/CONTRACTS.md`）。
 正本の構造体定義は `contract/internal/include/snd/format/bank_format.hpp`。本書と食い違う場合はヘッダが正で、
@@ -33,7 +33,7 @@ fileBytes     終端
 | --- | --- | --- | --- |
 | 0 | u32 | magic | `'SNDB'`（バイト列 `53 4E 44 42`） |
 | 4 | u16 | formatMajor | 2。不一致なら読み込み失敗（`SND_ERR_VERSION_MISMATCH`） |
-| 6 | u16 | formatMinor | 2（2.2）。ランタイムより新しくても読める（§7） |
+| 6 | u16 | formatMinor | 3（2.3）。ランタイムより新しくても読める（§7） |
 | 8 | u32 | platform | 機種タグ fourcc（`ANY_`, `WIN_`, `LNX_`, `MAC_`, `IOS_`, `AND_`）。`ANY_` 以外はランタイムの機種と一致が必要 |
 | 12 | u8 | endianness | 1 = little |
 | 13 | u8 | alignLog2 | 6 |
@@ -600,7 +600,7 @@ fileBytes     終端
 | `BUSS.flags` | bit0 マスター, bit1 出力バス（コントローラースピーカー・振動等）, bit2 負荷 LOD でバイパス可, bit3 メータ公開 |
 | `CATG.flags` | bit0 ポーズ無視, bit1 フォーカス喪失でミュート |
 | `CURV.input` | Parameter ID、または `0xFFFFFFFE` = 距離 |
-| `CURV.target` | 0 音量, 1 ピッチ, 2 ローパス, 3 ハイパス, 4 パン, 5 センド, 6 エフェクト値, 7 スプレッド, 8 リバーブセンド, 9 3D ブレンド |
+| `CURV.target` | 0 音量, 1 ピッチ, 2 ローパス, 3 ハイパス, 4 パン, 5 センド, 6 エフェクト値, 7 スプレッド, 8 リバーブセンド, 9 3D ブレンド, 12〜15 粒（2.1）, 16〜23 Patch の入力 0〜7（2.3、D-246。値は `snd_set_playback_input` の値に足す） |
 | `CURV.compose` | 0 dB 加算, 1 セント加算, 2 最小, 3 最大, 4 乗算（4.3） |
 | `ASST.loadForm` | 0 PCM 常駐, 1 圧縮常駐, 2 展開キャッシュ, 3 ストリーム（6.2） |
 | `ASST.codec` | `PCMF`, `PC16`, `ADPC`, `OPUS`、またはプラグイン fourcc |
@@ -627,6 +627,10 @@ fileBytes     終端
 - `PTCH` は [D-06](../handoff/parallel/requests/D-06-patch-format.md) の v1 プログラムを連結する。
   SYNP の各スライスは 12 + 20N バイト。全整数・binary32 は LE。先頭のアラインメントを仮定しない。
   読み込み時にスライスの範囲、版、予約領域、全ノードと入力、引数、出力への到達性を検証する。
+  2.3（D-246・D-247）で v1 に種類を足した（プログラムの版は 1 のまま）: 11 `input`（入力なし。引数 = 値の番号 0〜7 の整数、
+  追従の時間 [0,10] 秒、値が来るまでの値 [−16,16]）、12 `random`（入力なし。引数 = 最小 [−16,16]、最大 [−16,16]。ボイスの種で決まる定数）。
+  oscillator（1）と lowpass（5）は省略できる入力 b を取る（オクターブ。周波数・カットオフに 2^b を掛ける。255 なら従来どおり）。
+  2.2 までのランタイムは minor が新しいバンクも読むが、新しい種類や b を使うプログラムは検証で `SND_ERR_CORRUPT` になる。
 - `DSPN`: `DspPoolNeed { u64 instanceBytes; u32 instanceCount; u32 reserved; }`。`instanceBytes` は各 `EFFX.stateBytes` を
   64 に切り上げた和。DSP インスタンスプールの残りが足りなければ読み込み失敗（3.3）。
 - `PHYS`: 物理マテリアル表（9 章）。アプリケーションチャンク。
@@ -797,6 +801,7 @@ setup（`extra`）:
 | 2.0（契約 1.1） | 文書の追記のみ（版は 2.0 のまま）: 6.4 標準エフェクトの種別 ID、6.5 組み込みコーデックのバイト配置 |
 | 2.1（D-07） | 追加のみ（minor）: `SYNP` の任意列 9〜16（`density`〜`gateFrames`。無い列は既定値で埋める）、`CurveTarget` の `GrainDensity`〜`GrainPitchJitterCents`（12〜15。10・11 は D-01 の予約）、`CurveCompose::AddLinear`（5）、`PTCH` v1 の中身（§6.2）。2.0 のランタイムは新しい列を無視して読める。版の検査は major だけなので 2.0 のバンクも 2.1 のランタイムで読める |
 | 2.2（D-233） | 追加のみ（minor）: 任意のテーブルチャンク `OPRF`（出力プロファイル、13 列、§6）、`NameKind` の 8（出力プロファイル）。`OPRF` は `ALIS` の後ろに足したので既存のチャンクの番号と書く順は変わらない。2.1 のランタイムは `OPRF` を未知のチャンクとして読み飛ばす。`OPRF` の無いバンク（2.1 以前のものを含む）はプロファイルの行が 0 で、今までどおり動く |
+| 2.3（D-246・D-247） | 追加のみ（minor）: `PTCH` v1 の種類 11 `input`・12 `random`、oscillator / lowpass の入力 b（§6.2）、`CurveTarget` の 16〜23（Patch の入力 0〜7）。2.2 のランタイムは新しい種類を検証で拒否する |
 | 2.0（Opus、D-57） | 文書の追記のみ（版は 2.0 のまま）: 6.5 に Opus のバイト配置と setup（`ASST.extra*`）。チャンク・列・列挙値は変えない（`OPUS` の fourcc は 1.0 から列挙にある）。setup に自前の版（1）を持つ |
 
 ## 8. 読み込み時の検証（bank モジュールの完了条件）
