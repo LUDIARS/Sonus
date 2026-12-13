@@ -43,6 +43,8 @@ add_library(Sonus::tool_core ALIAS sonus_tool)
 # recording_report.hpp names livelink types (ReplayInfo, ReplayDecision): a host that includes it
 # needs the live link's headers (contract types only; nothing to link).
 target_include_directories(sonus_tool INTERFACE ${PROJECT_SOURCE_DIR}/livelink/include)
+# preview.hpp names core types (output_profile.hpp: DeviceInput): its includers need core's headers.
+target_include_directories(sonus_tool INTERFACE ${PROJECT_SOURCE_DIR}/core/include)
 
 # Group P: the preview engine and the replay host (a runtime inside the tool, no Tela).
 add_subdirectory(preview)
