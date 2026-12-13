@@ -32,6 +32,18 @@ SND_EXTERN_C_BEGIN
 #define SND_TICKS_PER_BEAT 960u
 #define SND_MAX_LANGUAGE_NAME_BYTES 32u /* 1.1: snd_declare_language, incl. the NUL */
 #define SND_MAX_LANGUAGES 32u           /* 1.1: declared language names per system */
+/* 1.4 (CONTRACTS.md D-245): the ranges the API entry accepts. A value outside them (or not
+ * finite) is SND_ERR_INVALID_ARGUMENT (a handle-returning function returns the invalid
+ * handle) instead of being clamped by the runtime as before 1.4 (D-85). The same rules
+ * apply to a replayed recording. */
+#define SND_ENTRY_MIN_BPM 1.0f            /* snd_set_tempo, snd_transport_desc.bpm */
+#define SND_ENTRY_MAX_BPM 1000.0f
+#define SND_ENTRY_MIN_PITCH 0.0625f       /* rate ratios: transport and playback pitch (1/16) */
+#define SND_ENTRY_MAX_PITCH 16.0f
+#define SND_ENTRY_MAX_VOLUME 1000.0f      /* linear gains: bus, category, playback (+60 dB) */
+#define SND_ENTRY_MAX_SECONDS 3600.0f     /* fades and transition times (a negative fade where
+                                             the function documents it = the default) */
+#define SND_ENTRY_MAX_OFFSET_TICKS 3932160 /* |snd_when.offset_ticks|: 1024 bars of 4/4 */
 
 /* ------------------------------------------------------------------------- */
 /* Results                                                                    */

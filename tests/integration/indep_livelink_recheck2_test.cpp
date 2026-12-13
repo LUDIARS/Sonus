@@ -393,8 +393,9 @@ SND_TEST(IndepLivelinkExtremes, EachApiAcceptedExtremeReplaysSafely) {
     ReplayFinite(WithExtreme(cmd::CommandType::Play, p), "Play transport out of range");
   }
   {
-    cmd::Stop s{snd::HandleRef{0u, 1u}, kInf, 0u, snd_when{}};
-    ReplayFinite(WithExtreme(cmd::CommandType::Stop, s), "Stop fade +Inf");
+    // 1.4 (D-245): the longest fade the entry takes (+Inf before 1.4; now refused).
+    cmd::Stop s{snd::HandleRef{0u, 1u}, SND_ENTRY_MAX_SECONDS, 0u, snd_when{}};
+    ReplayFinite(WithExtreme(cmd::CommandType::Stop, s), "Stop fade an hour");
   }
   {
     cmd::SetListener l{};
@@ -468,78 +469,90 @@ std::uint64_t TicksAfter(float bpm, std::uint32_t blocks) {
 }
 }  // namespace
 
-// Volume above 1000 acts as 1000 (bit-identical output), a fade above a day acts as a
-// day, +Inf fades too; the output stays finite.
-SND_TEST(IndepLivelinkExtremes, CoreClampsVolumesAndFadesFromTheApi) {
+// 1.4 (D-245): the entry refuses a volume above SND_ENTRY_MAX_VOLUME and a fade above
+// SND_ENTRY_MAX_SECONDS (+Inf too). Before 1.4 the API took them and core clamped them (volume
+// 1e30 acted as 1000, fades of a day / 1e9 s / +Inf acted alike); core keeps those clamps as a
+// defence, and this test now runs the bounds themselves: the output stays finite.
+SND_TEST(IndepLivelinkExtremes, EntryRefusesVolumesAndFadesPastTheBounds) {
   const std::vector<float> v1000 = RunApi([](Fixture& f) {
     f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
-    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 1000.0f, 0.0f), SND_OK);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), SND_ENTRY_MAX_VOLUME, 0.0f), SND_OK);
   }, 30);
   const std::vector<float> vBig = RunApi([](Fixture& f) {
     f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
-    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 1.0e30f, 0.0f), SND_OK);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 1.0e30f, 0.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 1000.5f, 0.0f), SND_ERR_INVALID_ARGUMENT);
   }, 30);
   const std::vector<float> v1 = RunApi([](Fixture& f) {
     f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
   }, 30);
   SND_REQUIRE_EQ(v1000.size(), vBig.size());
-  SND_CHECK(std::memcmp(v1000.data(), vBig.data(), v1000.size() * sizeof(float)) == 0);
-  SND_CHECK(AllFinite(vBig));
+  SND_CHECK(std::memcmp(v1.data(), vBig.data(), v1.size() * sizeof(float)) == 0);  // refused: unchanged
+  SND_CHECK(AllFinite(v1000));
   const std::size_t last = v1.size() - 2;
   SND_CHECK_NEAR(v1000[last] / v1[last], 1000.0, 1.0);
-  // Fades: one day, more than a day, +Inf: identical; the fade has barely begun.
-  auto fade = [](float s) {
+  // Fades: an hour is taken and has barely begun; past an hour and +Inf are refused.
+  auto fade = [](float s, snd_result want) {
     struct S {
       static float& Value() {
         static float v = 0;
         return v;
       }
+      static snd_result& Want() {
+        static snd_result r = SND_OK;
+        return r;
+      }
     };
     S::Value() = s;
+    S::Want() = want;
     return RunApi([](Fixture& f) {
       const snd_playback_handle h = f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
       f.Steps(4);
-      SND_CHECK_EQ(f.sys->Stop(h, S::Value(), nullptr), SND_OK);
+      SND_CHECK_EQ(f.sys->Stop(h, S::Value(), nullptr), S::Want());
     }, 40);
   };
-  const std::vector<float> day = fade(86400.0f), more = fade(1.0e9f), inf = fade(kInf);
-  SND_REQUIRE_EQ(day.size(), more.size());
-  SND_CHECK(std::memcmp(day.data(), more.data(), day.size() * sizeof(float)) == 0);
-  SND_CHECK(std::memcmp(day.data(), inf.data(), day.size() * sizeof(float)) == 0);
-  SND_CHECK(AllFinite(inf));
-  SND_CHECK(day[day.size() - 2] > 0.9 * v1[last]);
-  // Volume ramps with a huge fade time stay finite too.
+  const std::vector<float> hour = fade(SND_ENTRY_MAX_SECONDS, SND_OK);
+  const std::vector<float> day = fade(86400.0f, SND_ERR_INVALID_ARGUMENT);
+  const std::vector<float> inf = fade(kInf, SND_ERR_INVALID_ARGUMENT);
+  SND_REQUIRE_EQ(day.size(), inf.size());
+  SND_CHECK(std::memcmp(day.data(), inf.data(), day.size() * sizeof(float)) == 0);  // both: no stop
+  SND_CHECK(AllFinite(hour));
+  SND_CHECK(hour[hour.size() - 2] > 0.9 * v1[last]);
+  // Volume ramps with the longest fade time stay finite too.
   const std::vector<float> slow = RunApi([](Fixture& f) {
     f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
-    f.sys->SetBusVolume(HashId("Sfx"), 0.0f, 3.0e38f);
-    f.sys->SetCategoryVolume(0u, 1.0e30f, 1.0e30f);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.0f, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(0u, SND_ENTRY_MAX_VOLUME, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.0f, 3.0e38f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(0u, 1.0e30f, 1.0e30f), SND_ERR_INVALID_ARGUMENT);
   }, 30);
   SND_CHECK(AllFinite(slow));
 }
 
-// Tempo: bpm above 1e5 runs at 1e5, below 1e-3 at 1e-3 (same musical progress).
-SND_TEST(IndepLivelinkExtremes, CoreClampsTheTempoFromTheApi) {
-  const std::uint64_t hi = TicksAfter(1.0e5f, 20), higher = TicksAfter(1.0e9f, 20), huge = TicksAfter(3.0e38f, 20);
-  SND_CHECK(hi > 0u);
-  SND_CHECK_EQ(hi, higher);
-  SND_CHECK_EQ(hi, huge);
+// 1.4 (D-245): bpm in [SND_ENTRY_MIN_BPM, SND_ENTRY_MAX_BPM]. Before 1.4 the API took any
+// positive bpm and core clamped it to [1e-3, 1e5]; now the entry refuses one outside the range.
+SND_TEST(IndepLivelinkExtremes, EntryRefusesTheTempoPastTheBounds) {
+  const std::uint64_t hi = TicksAfter(SND_ENTRY_MAX_BPM, 20);
   const std::uint64_t mid = TicksAfter(120.0f, 20);
   SND_CHECK(mid > 0u && mid < hi);
-  const std::uint64_t lo = TicksAfter(1.0e-3f, 2000), lower = TicksAfter(1.0e-9f, 2000);
-  SND_CHECK_EQ(lo, lower);
-  // SetTempo is clamped the same way.
+  const std::uint64_t lo = TicksAfter(SND_ENTRY_MIN_BPM, 2000);
+  SND_CHECK(lo > 0u && lo < TicksAfter(120.0f, 2000));
   Fixture f(Hooks::None);
   f.Load(IndepBank(), "a.sndb");
   snd_transport_desc td{};
-  td.bpm = 120.0f;
   td.beats_per_bar = 4;
   td.beat_unit = 16;
   td.start_playing = 1;
+  const float refused[] = {1.0e5f, 1.0e9f, 3.0e38f, 1.0e-3f, 1.0e-9f};
+  for (const float b : refused) {
+    td.bpm = b;
+    SND_CHECK_MSG(f.sys->CreateTransport(&td).value == 0u, "bpm %g", static_cast<double>(b));
+  }
+  td.bpm = 120.0f;
   const snd_transport_handle t = f.sys->CreateTransport(&td);
-  SND_CHECK_EQ(f.sys->SetTempo(t, 3.0e38f, nullptr), SND_OK);
+  SND_REQUIRE(t.value != 0u);
+  SND_CHECK_EQ(f.sys->SetTempo(t, 3.0e38f, nullptr), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(f.sys->SetTempo(t, SND_ENTRY_MAX_BPM, nullptr), SND_OK);
   f.Steps(50);
-  snd_stats st{};
-  f.sys->Update();
-  f.sys->GetStats(&st);
   SND_CHECK(AllFinite(f.all));
 }

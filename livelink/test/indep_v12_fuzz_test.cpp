@@ -453,9 +453,12 @@ SND_TEST(IndepV12Fuzz, ApplySnapshotRuleEqualsTheApplier) {
   SND_CHECK(taken > 40u);
   SND_CHECK_EQ(recorded, static_cast<std::uint32_t>(probes.size()));
   SND_CHECK_EQ(mismatches, 0u);
-  // Variants 0 / 1 (the 1.1 rule): a finite weight is accepted, NaN refused.
+  // Variants 0 / 1: a weight in [0, 1] is accepted, NaN refused. Before 1.4 any finite weight was
+  // (the 1.1 rule; weight -1 with variant 1 was accepted), 1.4 (D-245) refuses one outside [0, 1].
   SND_CHECK(RuleAccepts(Snap(HashId("S"), 0x3F800000u, 0u, 0u), lim));
-  SND_CHECK(RuleAccepts(Snap(HashId("S"), 0xBF800000u, 0x3F800000u, 1u), lim));
+  SND_CHECK(RuleAccepts(Snap(HashId("S"), 0x00000000u, 0x3F800000u, 1u), lim));
+  SND_CHECK(!RuleAccepts(Snap(HashId("S"), 0xBF800000u, 0x3F800000u, 1u), lim));
+  SND_CHECK(!RuleAccepts(Snap(HashId("S"), 0x40000000u, 0u, 0u), lim));
   SND_CHECK(!RuleAccepts(Snap(HashId("S"), 0x7FC00000u, 0u, 0u), lim));
   SND_CHECK(!RuleAccepts(Snap(HashId("S"), 0x7FC00000u, 0u, 1u), lim));
 }

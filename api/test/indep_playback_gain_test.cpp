@@ -84,16 +84,20 @@ SND_TEST(IndepPlaybackGain, EntryRules) {
   SND_CHECK_EQ(snd_set_playback_pitch(nullptr, p, 1.0f), SND_ERR_INVALID_ARGUMENT);
   SND_CHECK_EQ(snd_set_playback_volume(r.sys, snd_playback_handle{0}, kNaN), SND_ERR_INVALID_HANDLE);
   SND_CHECK_EQ(snd_set_playback_pitch(r.sys, snd_playback_handle{0}, -1.0f), SND_ERR_INVALID_HANDLE);
-  for (const float v : {kNaN, kInf, -kInf, -1.0f, -std::numeric_limits<float>::denorm_min()}) {
+  // 1.4 (D-245): volume in [0, 1000] and pitch in [1/16, 16]; before 1.4, 1e30 (volume) and
+  // denorm_min / 1e-6 / 1e30 (pitch) were accepted and clamped by core.
+  for (const float v : {kNaN, kInf, -kInf, -1.0f, -std::numeric_limits<float>::denorm_min(), std::nextafter(1000.0f, kInf),
+                        1e30f}) {
     SND_CHECK_MSG(snd_set_playback_volume(r.sys, p, v) == SND_ERR_INVALID_ARGUMENT, "volume %g", static_cast<double>(v));
   }
-  for (const float v : {0.0f, -0.0f, std::numeric_limits<float>::denorm_min(), 1000.0f, 1e30f}) {
+  for (const float v : {0.0f, -0.0f, std::numeric_limits<float>::denorm_min(), 1000.0f}) {
     SND_CHECK_MSG(snd_set_playback_volume(r.sys, p, v) == SND_OK, "volume %g", static_cast<double>(v));
   }
-  for (const float v : {kNaN, kInf, -kInf, 0.0f, -0.0f, -2.0f}) {
+  for (const float v : {kNaN, kInf, -kInf, 0.0f, -0.0f, -2.0f, std::numeric_limits<float>::denorm_min(), 1e-6f,
+                        std::nextafter(0.0625f, 0.0f), std::nextafter(16.0f, kInf), 1e30f}) {
     SND_CHECK_MSG(snd_set_playback_pitch(r.sys, p, v) == SND_ERR_INVALID_ARGUMENT, "pitch %g", static_cast<double>(v));
   }
-  for (const float v : {std::numeric_limits<float>::denorm_min(), 1e-6f, 1.0f, 16.0f, 1e30f}) {
+  for (const float v : {0.0625f, 1.0f, 16.0f}) {
     SND_CHECK_MSG(snd_set_playback_pitch(r.sys, p, v) == SND_OK, "pitch %g", static_cast<double>(v));
   }
   // _ex with a refused value: invalid handle.
@@ -124,12 +128,15 @@ SND_TEST(IndepPlaybackGain, VolumeIsExactAndRampsOverOneBlock) {
   const snd_playback_handle p = snd_play_user_buffer(r.sys, b.h, 0u, snd_emitter_handle{0}, nullptr);
   r.Step(10);
   SND_CHECK(std::fabs(Last(r) - 0.001f) < 1e-6f);
+  // 1.4 (D-245): 5000 (clamped to 1000 by core before 1.4) is refused at the entry and leaves the
+  // volume as it was (the 1000 of the step before).
   const float vols[] = {2.0f, 0.25f, 1000.0f, 5000.0f, 0.0f, 3.0f};
-  const float want[] = {0.002f, 0.00025f, 1.0f, 1.0f, 0.0f, 0.003f};  // 5000 -> 1000
+  const float want[] = {0.002f, 0.00025f, 1.0f, 1.0f, 0.0f, 0.003f};
   float prev = 0.001f;
   for (std::size_t k = 0; k < sizeof(vols) / sizeof(vols[0]); ++k) {
     const std::uint64_t from = r.Frames();
-    SND_REQUIRE_EQ(snd_set_playback_volume(r.sys, p, vols[k]), SND_OK);
+    SND_REQUIRE_EQ(snd_set_playback_volume(r.sys, p, vols[k]),
+                   vols[k] > SND_ENTRY_MAX_VOLUME ? SND_ERR_INVALID_ARGUMENT : SND_OK);
     r.Step(12);
     SND_CHECK_MSG(std::fabs(Last(r) - want[k]) <= 1e-6f + 1e-5f * want[k], "volume %g: %g, want %g",
                   static_cast<double>(vols[k]), static_cast<double>(Last(r)), static_cast<double>(want[k]));
@@ -170,8 +177,10 @@ SND_TEST(IndepPlaybackGain, PitchRatiosAndClamps) {
     float pitch;
     double hz;  // expected frequency of a 300 Hz buffer
   };
-  const Case cases[] = {{4.0f, 2.0f, 600.0},    {4.0f, 0.5f, 150.0},   {4.0f, 100.0f, 1200.0},  // 16 -> max ratio 4
-                        {32.0f, 100.0f, 4800.0}, {32.0f, 16.0f, 4800.0}, {4.0f, 1e-4f, 18.75}};  // 1/16
+  // 1.4 (D-245): the pitch the entry accepts is [1/16, 16] (before 1.4, 100 and 1e-4 were accepted
+  // and clamped to 16 and 1/16 by core: the cases 100 -> 16, 1e-4 -> 1/16; refused below).
+  const Case cases[] = {{4.0f, 2.0f, 600.0},    {4.0f, 0.5f, 150.0},   {4.0f, 16.0f, 1200.0},  // 16 -> max ratio 4
+                        {8.0f, 16.0f, 2400.0},  {32.0f, 16.0f, 4800.0}, {4.0f, 0.0625f, 18.75}};
   for (const Case& k : cases) {
     Buf b;
     snd_config c = SmallConfig();
@@ -189,6 +198,14 @@ SND_TEST(IndepPlaybackGain, PitchRatiosAndClamps) {
     SND_CHECK_MSG(std::fabs(at - 0.4) < 0.02, "max %g pitch %g: %g at %g Hz", static_cast<double>(k.maxRatio),
                   static_cast<double>(k.pitch), at, k.hz);
     if (std::fabs(k.hz - 300.0) > 50.0) SND_CHECK(at1 < 0.02);
+  }
+  // The former clamp cases are refused at the entry (no playback is started).
+  Buf b;
+  indep::Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  b.Make(r.sys, Sine(300.0, 0.4f));
+  for (const float pitch : {100.0f, 1e-4f}) {
+    SND_CHECK_EQ(snd_play_user_buffer_ex(r.sys, b.h, 0u, 1.0f, pitch, snd_emitter_handle{0}, nullptr).value, 0u);
   }
 }
 

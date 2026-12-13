@@ -288,11 +288,15 @@ SND_TEST(ApiPlaybackGain, EntryRules) {
   for (const float v : {kNan, kInf, -kInf, 0.0f, -1.0f}) {
     SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, v), SND_ERR_INVALID_ARGUMENT);
   }
-  // Extremes that are accepted (core clamps: volume <= 1000, pitch [1/16, 16]).
+  // The bounds are accepted; beyond them is refused (1.4, D-245: the entry ranges; before 1.4
+  // core clamped volume to <= 1000 and pitch to [1/16, 16] and these calls returned SND_OK).
   SND_CHECK_EQ(snd_set_playback_volume(r.sys, p, 0.0f), SND_OK);
-  SND_CHECK_EQ(snd_set_playback_volume(r.sys, p, 1.0e6f), SND_OK);
-  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, 1.0e-6f), SND_OK);
-  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, 1.0e6f), SND_OK);
+  SND_CHECK_EQ(snd_set_playback_volume(r.sys, p, SND_ENTRY_MAX_VOLUME), SND_OK);
+  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, SND_ENTRY_MIN_PITCH), SND_OK);
+  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, SND_ENTRY_MAX_PITCH), SND_OK);
+  SND_CHECK_EQ(snd_set_playback_volume(r.sys, p, 1.0e6f), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, 1.0e-6f), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_set_playback_pitch(r.sys, p, 1.0e6f), SND_ERR_INVALID_ARGUMENT);
   // A stale handle: INVALID_HANDLE from core.
   const snd_playback_handle stale{SND_HANDLE_MAKE(5u, 0x1234u)};
   SND_CHECK_EQ(snd_set_playback_volume(r.sys, stale, 1.0f), SND_ERR_INVALID_HANDLE);

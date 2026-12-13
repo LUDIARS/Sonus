@@ -236,7 +236,8 @@ SND_API snd_result SND_CALL snd_play_one_shot(snd_system* sys, snd_id event,
 SND_API snd_result SND_CALL snd_play_at(snd_system* sys, snd_id event, const snd_vec3* position,
                                         const snd_when* when);
 
-/* Stop with a fade (seconds, < 0 = the event's default). Thread: registered. Must-deliver. */
+/* Stop with a fade (seconds, < 0 = the event's default; NaN or > SND_ENTRY_MAX_SECONDS ->
+ * SND_ERR_INVALID_ARGUMENT, 1.4 D-245). Thread: registered. Must-deliver. */
 SND_API snd_result SND_CALL snd_stop(snd_system* sys, snd_playback_handle playback,
                                      float fade_seconds, const snd_when* when);
 
@@ -252,16 +253,17 @@ SND_API snd_result SND_CALL snd_set_scheduled_stop(snd_system* sys, snd_playback
 
 /* 1.2 (D-104): volume and pitch of one playback, for any kind of playback (events, synths,
  * user buffers). volume is a linear gain (>= 0, at most 1000) that multiplies the gain of
- * every voice of the playback; pitch is a rate ratio (> 0, 1 = normal; clamped to
- * [1/16, 16], and with the other pitches of the voice to Config.max_pitch_ratio) that
+ * every voice of the playback; pitch is a rate ratio (in [1/16, 16], 1 = normal; with the
+ * other pitches of the voice limited to Config.max_pitch_ratio) that
  * multiplies their pitch. Synth voices ignore pitch (D-94). Both start at 1 for a new
  * playback, keep their value for its life and apply from the block that applies the
  * command, ramped over that block (no click). A pending playback (start `when` in the
  * future) starts with the value. Thread: registered. Must-deliver (recorded as a
  * playback-scope parameter with a reserved id, so the reserve and the coalescing fallback
  * keep the last value; D-11).
- * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (volume NaN / infinite / < 0,
- * pitch NaN / infinite / <= 0), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (volume NaN / infinite / < 0 /
+ * > SND_ENTRY_MAX_VOLUME, pitch NaN / infinite / outside [SND_ENTRY_MIN_PITCH,
+ * SND_ENTRY_MAX_PITCH]; 1.4, D-245), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
 SND_API snd_result SND_CALL snd_set_playback_volume(snd_system* sys, snd_playback_handle playback,
                                                     float volume);
 SND_API snd_result SND_CALL snd_set_playback_pitch(snd_system* sys, snd_playback_handle playback,
@@ -329,6 +331,7 @@ SND_API snd_transport_handle SND_CALL snd_create_transport(snd_system* sys,
 SND_API snd_result SND_CALL snd_destroy_transport(snd_system* sys, snd_transport_handle transport);
 SND_API snd_result SND_CALL snd_set_transport_state(snd_system* sys, snd_transport_handle transport,
                                                     snd_transport_state state, const snd_when* when);
+/* bpm in [SND_ENTRY_MIN_BPM, SND_ENTRY_MAX_BPM], else SND_ERR_INVALID_ARGUMENT (1.4, D-245). */
 SND_API snd_result SND_CALL snd_set_tempo(snd_system* sys, snd_transport_handle transport,
                                           float bpm, const snd_when* when);
 SND_API snd_result SND_CALL snd_seek_transport(snd_system* sys, snd_transport_handle transport,
@@ -339,10 +342,10 @@ SND_API snd_result SND_CALL snd_seek_transport(snd_system* sys, snd_transport_ha
  * and the voices of the music playback that owns the transport play at that pitch too
  * (tempo and pitch change together; time-stretching is stage 6). Standalone transports
  * only change their tick rate. Takes effect at `when` like snd_set_tempo; reservations
- * follow the new time line. Values are clamped to [1/16, 16]; the voice pitch is also
- * limited by Config.max_pitch_ratio. Thread: registered. Must-deliver.
- * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (pitch not finite or <= 0,
- * bad when). */
+ * follow the new time line. The voice pitch is also limited by Config.max_pitch_ratio.
+ * Thread: registered. Must-deliver.
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (pitch not finite or outside
+ * [SND_ENTRY_MIN_PITCH, SND_ENTRY_MAX_PITCH] (1.4, D-245; clamped before 1.4), bad when). */
 SND_API snd_result SND_CALL snd_set_transport_pitch(snd_system* sys, snd_transport_handle transport,
                                                     float pitch, const snd_when* when);
 /* 1.2 (D-89): play a stinger (8.3, 8.6) of a music playback: `stinger` is the id of an entry

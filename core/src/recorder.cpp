@@ -180,8 +180,19 @@ snd_when WhenOf(const snd_when* w) noexcept {
   return z;
 }
 bool ValidWhen(const snd_when* w) noexcept {
-  return w == nullptr || (w->kind <= SND_WHEN_DELAY_US && (w->flags & ~SND_WHEN_FLAG_PICKUP_ALIGN) == 0u);
+  return w == nullptr || (w->kind <= SND_WHEN_DELAY_US && (w->flags & ~SND_WHEN_FLAG_PICKUP_ALIGN) == 0u &&
+                          w->offset_ticks <= SND_ENTRY_MAX_OFFSET_TICKS &&
+                          w->offset_ticks >= -SND_ENTRY_MAX_OFFSET_TICKS);
 }
+// 1.4 (D-245): the entry ranges of snd/types.h, the same as livelink/src/command_check.cpp.
+bool EntryVolume(float v) noexcept { return std::isfinite(v) && v >= 0.0f && v <= SND_ENTRY_MAX_VOLUME; }
+bool EntryPitch(float p) noexcept {
+  return std::isfinite(p) && p >= SND_ENTRY_MIN_PITCH && p <= SND_ENTRY_MAX_PITCH;
+}
+bool EntryBpm(float b) noexcept { return std::isfinite(b) && b >= SND_ENTRY_MIN_BPM && b <= SND_ENTRY_MAX_BPM; }
+bool EntrySeconds(float s) noexcept { return !std::isnan(s) && s <= SND_ENTRY_MAX_SECONDS; }
+// The functions that took a finite fade before 1.4 keep refusing -Inf.
+bool EntryFiniteSeconds(float s) noexcept { return std::isfinite(s) && s <= SND_ENTRY_MAX_SECONDS; }
 
 HandleRef Ref(std::uint64_t v) noexcept { return HandleRef::FromValue(v); }
 
@@ -494,7 +505,7 @@ snd_result System::Stop(snd_playback_handle playback, float fadeSeconds, const s
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(playback.value);
   if (!im.playbackSlots.IsCurrent(h)) return SND_ERR_INVALID_HANDLE;
-  if (!ValidWhen(when) || std::isnan(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
+  if (!ValidWhen(when) || !EntrySeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::Stop{h, fadeSeconds, 0u, WhenOf(when)}));
 }
 
@@ -502,12 +513,14 @@ snd_result System::Pause(snd_playback_handle playback, float fadeSeconds) noexce
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(playback.value);
   if (!im.playbackSlots.IsCurrent(h)) return SND_ERR_INVALID_HANDLE;
+  if (!EntrySeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::PauseResume{h, fadeSeconds, 1u}));
 }
 snd_result System::ResumePlayback(snd_playback_handle playback, float fadeSeconds) noexcept {
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(playback.value);
   if (!im.playbackSlots.IsCurrent(h)) return SND_ERR_INVALID_HANDLE;
+  if (!EntrySeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::PauseResume{h, fadeSeconds, 0u}));
 }
 
@@ -515,7 +528,7 @@ snd_result System::SetScheduledStop(snd_playback_handle playback, const snd_when
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(playback.value);
   if (!im.playbackSlots.IsCurrent(h)) return SND_ERR_INVALID_HANDLE;
-  if (!ValidWhen(when)) return SND_ERR_INVALID_ARGUMENT;
+  if (!ValidWhen(when) || !EntrySeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::SetScheduledStop{h, fadeSeconds, 0u, WhenOf(when)}));
 }
 
@@ -628,7 +641,7 @@ snd_result System::SetSwitchPlayback(snd_playback_handle playback, Id group, Id 
 
 snd_result System::SetBusVolume(Id bus, float volume, float fadeSeconds) noexcept {
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
-  if (!std::isfinite(volume) || volume < 0.0f || !std::isfinite(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
+  if (!EntryVolume(volume) || !EntryFiniteSeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::SetBusVolume{bus, volume, fadeSeconds < 0 ? 0 : fadeSeconds, 0u}));
 }
 void System::SetFocusLost(bool lost) noexcept {
@@ -645,12 +658,14 @@ snd_result System::SetSnapshotActionTransition(Id snapshot, float seconds) noexc
 }
 snd_result System::ApplySnapshot(Id snapshot, float weight, float timeSeconds) noexcept {
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
-  if (!std::isfinite(weight) || !std::isfinite(timeSeconds)) return SND_ERR_INVALID_ARGUMENT;
+  if (!std::isfinite(weight) || weight < 0.0f || weight > 1.0f || !EntryFiniteSeconds(timeSeconds)) {
+    return SND_ERR_INVALID_ARGUMENT;
+  }
   return ResultOf(Record(im, *pr, cmd::ApplySnapshot{snapshot, weight, timeSeconds < 0 ? 0 : timeSeconds, 0u}));
 }
 snd_result System::SetCategoryVolume(Id category, float volume, float fadeSeconds) noexcept {
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
-  if (!std::isfinite(volume) || volume < 0.0f || !std::isfinite(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
+  if (!EntryVolume(volume) || !EntryFiniteSeconds(fadeSeconds)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::SetCategoryVolume{category, volume, fadeSeconds < 0 ? 0 : fadeSeconds, 0u}));
 }
 snd_result System::PauseCategory(Id category, bool paused) noexcept {
@@ -677,7 +692,7 @@ snd_result System::PrepareMusicState(snd_playback_handle music, Id state) noexce
 }
 snd_transport_handle System::CreateTransport(const snd_transport_desc* desc) noexcept {
   SND_PRODUCER_OR(snd_transport_handle{0})
-  if (desc == nullptr || !(desc->bpm > 0.0f) || !std::isfinite(desc->bpm) || desc->beats_per_bar == 0u ||
+  if (desc == nullptr || !EntryBpm(desc->bpm) || desc->beats_per_bar == 0u ||
       (desc->beat_unit != 2u && desc->beat_unit != 4u && desc->beat_unit != 8u && desc->beat_unit != 16u)) {
     return snd_transport_handle{0};
   }
@@ -708,7 +723,7 @@ snd_result System::SetTempo(snd_transport_handle transport, float bpm, const snd
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(transport.value);
   if (!TransportLive(im, h)) return SND_ERR_INVALID_HANDLE;
-  if (!(bpm > 0.0f) || !std::isfinite(bpm) || !ValidWhen(when)) return SND_ERR_INVALID_ARGUMENT;
+  if (!EntryBpm(bpm) || !ValidWhen(when)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::SetTempo{h, bpm, 0u, WhenOf(when)}));
 }
 snd_result System::SeekTransport(snd_transport_handle transport, const snd_musical_time* position,
@@ -723,7 +738,7 @@ snd_result System::SetTransportPitch(snd_transport_handle transport, float pitch
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   const HandleRef h = Ref(transport.value);
   if (!TransportLive(im, h)) return SND_ERR_INVALID_HANDLE;
-  if (!(pitch > 0.0f) || !std::isfinite(pitch) || !ValidWhen(when)) return SND_ERR_INVALID_ARGUMENT;
+  if (!EntryPitch(pitch) || !ValidWhen(when)) return SND_ERR_INVALID_ARGUMENT;
   return ResultOf(Record(im, *pr, cmd::SetTempo{h, pitch, cmd::kTempoVariantPitch, WhenOf(when)}));
 }
 snd_result System::PlayStinger(snd_playback_handle music, Id stinger, const snd_when* when) noexcept {
@@ -883,7 +898,7 @@ snd_result System::SetEffectParam(Id bus, std::uint32_t effectIndex, std::uint32
                                   float fadeSeconds) noexcept {
   SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
   if (effectIndex >= kMaxBusEffects || paramIndex >= dsp::kMaxEffectParams || !std::isfinite(value) ||
-      !std::isfinite(fadeSeconds)) {
+      !EntryFiniteSeconds(fadeSeconds)) {
     return SND_ERR_INVALID_ARGUMENT;
   }
   const cmd::SetBusVolume c{bus, value, fadeSeconds < 0 ? 0 : fadeSeconds, BusEffectParamReserved(effectIndex, paramIndex)};

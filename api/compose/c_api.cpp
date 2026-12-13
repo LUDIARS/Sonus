@@ -44,9 +44,10 @@ snd_when WhenOf(const snd_when* w) noexcept {
 
 HandleRef Ref(std::uint64_t v) noexcept { return HandleRef::FromValue(v); }
 
-// D-104: what snd_set_playback_volume / _pitch accept (stricter than SetParam's rule).
-bool VolumeOk(float v) noexcept { return std::isfinite(v) && v >= 0.0f; }
-bool PitchOk(float p) noexcept { return std::isfinite(p) && p > 0.0f; }
+// D-104: what snd_set_playback_volume / _pitch accept (stricter than SetParam's rule);
+// 1.4 (D-245): within the entry ranges of snd/types.h (SND_ENTRY_*), like the rule table.
+bool VolumeOk(float v) noexcept { return std::isfinite(v) && v >= 0.0f && v <= SND_ENTRY_MAX_VOLUME; }
+bool PitchOk(float p) noexcept { return std::isfinite(p) && p >= SND_ENTRY_MIN_PITCH && p <= SND_ENTRY_MAX_PITCH; }
 // D-104: the reserved ids are the runtime's; snd_set_param_* refuse them (the rule table's
 // definition, shared with the replay).
 bool ReservedParam(snd_id id) noexcept { return snd::livelink::IsReservedId(id); }

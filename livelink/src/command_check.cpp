@@ -52,12 +52,20 @@ bool Scope(std::uint8_t scope, HandleRef target, const L& k) noexcept {
 }
 // SetParam's value rule (D-104): finite; a reserved id only as the per-playback volume
 // (>= 0) or pitch (> 0) in the playback scope, what snd_set_playback_* record.
+// 1.4 (D-245): the entry ranges of snd/types.h (SND_ENTRY_*). Before 1.4 the runtime clamped
+// these values (D-85); now the entry refuses them.
+bool Volume(float v) noexcept { return Fin(v) && v >= 0.0f && v <= SND_ENTRY_MAX_VOLUME; }
+bool Pitch(float p) noexcept { return Fin(p) && p >= SND_ENTRY_MIN_PITCH && p <= SND_ENTRY_MAX_PITCH; }
+bool Bpm(float b) noexcept { return Fin(b) && b >= SND_ENTRY_MIN_BPM && b <= SND_ENTRY_MAX_BPM; }
+// A fade or time: not NaN and at most SND_ENTRY_MAX_SECONDS (+Inf refused). A negative value
+// keeps its meaning where the function gives one (the event default, or clamped to 0).
+bool Seconds(float s) noexcept { return !std::isnan(s) && s <= SND_ENTRY_MAX_SECONDS; }
 bool ParamOk(std::uint8_t scope, Id id, float value) noexcept {
   if (!Fin(value)) return false;
   if (!IsReservedId(id)) return true;
   if (static_cast<ParamScope>(scope) != ParamScope::Playback) return false;
-  if (id == core::kParamPlaybackVolume) return value >= 0.0f;
-  if (id == core::kParamPlaybackPitch) return value > 0.0f;
+  if (id == core::kParamPlaybackVolume) return Volume(value);
+  if (id == core::kParamPlaybackPitch) return Pitch(value);
   return false;
 }
 // Fades / times the API clamps to >= 0 before recording (SetBusVolume ...).
@@ -67,11 +75,11 @@ bool Clamped(float s) noexcept { return Fin(s) && s >= 0.0f; }
 // ValidWhen: kind <= DELAY_US, flags within PICKUP_ALIGN. Nothing else is checked by the
 // API (transport, count, value, offset, reserved): core treats a dead transport as
 // IMMEDIATE + warning (D-21).
+// 1.4 (D-245): and |offset_ticks| <= SND_ENTRY_MAX_OFFSET_TICKS.
 bool When(const snd_when& w) noexcept {
-  return w.kind <= SND_WHEN_DELAY_US && (w.flags & ~SND_WHEN_FLAG_PICKUP_ALIGN) == 0u;
+  return w.kind <= SND_WHEN_DELAY_US && (w.flags & ~SND_WHEN_FLAG_PICKUP_ALIGN) == 0u &&
+         w.offset_ticks >= -SND_ENTRY_MAX_OFFSET_TICKS && w.offset_ticks <= SND_ENTRY_MAX_OFFSET_TICKS;
 }
-bool Volume(float v) noexcept { return Fin(v) && v >= 0.0f; }      // SetBusVolume / SetCategoryVolume
-bool Bpm(float b) noexcept { return b > 0.0f && Fin(b); }            // CreateTransport / SetTempo
 bool BeatUnit(std::uint32_t u) noexcept { return u == 2u || u == 4u || u == 8u || u == 16u; }
 
 // --- ApplySnapshot (1.3, D-229; commands.hpp) -------------------------------------------------
@@ -99,7 +107,9 @@ bool BitsZero(float f) noexcept {
   return b == 0u;
 }
 bool SnapshotOk(const cmd::ApplySnapshot& c) noexcept {
-  if (c.reserved <= 1u) return Fin(c.weight);  // the time rule of 0 / 1 is the shape check (as before 1.3)
+  if (c.reserved <= 1u) {  // 1.4 (D-245): weight in [0, 1], time at most SND_ENTRY_MAX_SECONDS
+    return Fin(c.weight) && c.weight >= 0.0f && c.weight <= 1.0f && Seconds(c.timeSeconds);
+  }
   const std::uint32_t variant = c.reserved & cmd::kSnapshotVariantMask;
   const std::uint32_t b1 = (c.reserved >> 8) & 0xFFu, b2 = (c.reserved >> 16) & 0xFFu, b3 = (c.reserved >> 24) & 0xFFu;
   switch (variant) {
@@ -167,22 +177,26 @@ constexpr CommandRule kCommandRules[] = {
     {CT::Stop, true,
      [](const std::uint8_t* p, const L&) noexcept {
        const auto c = Load<cmd::Stop>(p);
-       return !std::isnan(c.fadeSeconds) && When(c.when);
+       return Seconds(c.fadeSeconds) && When(c.when);
      },
      [](const std::uint8_t* p, const L& k) noexcept { return Handle(Load<cmd::Stop>(p).playback, k.playbacks); },
-     "api: fade not NaN (any other value: < 0 event default, +Inf allowed), When kind/flags; shape: playback"},
-    {CT::PauseResume, true, &True,
+     "api: fade not NaN, <= SND_ENTRY_MAX_SECONDS (< 0 event default; 1.4), When kind/flags/offset; shape: playback"},
+    {CT::PauseResume, true,
+     [](const std::uint8_t* p, const L&) noexcept { return Seconds(Load<cmd::PauseResume>(p).fadeSeconds); },
      [](const std::uint8_t* p, const L& k) noexcept {
        const auto c = Load<cmd::PauseResume>(p);
        return Handle(c.playback, k.playbacks) && Bool(c.pause);
      },
-     "api: any fade; shape: playback, pause 0/1"},
+     "api: fade not NaN, <= SND_ENTRY_MAX_SECONDS (1.4); shape: playback, pause 0/1"},
     {CT::SetScheduledStop, true,
-     [](const std::uint8_t* p, const L&) noexcept { return When(Load<cmd::SetScheduledStop>(p).when); },
+     [](const std::uint8_t* p, const L&) noexcept {
+       const auto c = Load<cmd::SetScheduledStop>(p);
+       return Seconds(c.fadeSeconds) && When(c.when);
+     },
      [](const std::uint8_t* p, const L& k) noexcept {
        return Handle(Load<cmd::SetScheduledStop>(p).playback, k.playbacks);
      },
-     "api: When kind/flags, any fade; shape: playback"},
+     "api: When kind/flags/offset, fade not NaN, <= SND_ENTRY_MAX_SECONDS (1.4); shape: playback"},
     {CT::CreateEmitter, true, &True,
      [](const std::uint8_t* p, const L& k) noexcept { return Handle(Load<cmd::CreateEmitter>(p).emitter, k.emitters); },
      "shape: emitter handle"},
@@ -217,18 +231,26 @@ constexpr CommandRule kCommandRules[] = {
      },
      "api: any ids; shape: scope / target"},
     {CT::SetBusVolume, true,
-     [](const std::uint8_t* p, const L&) noexcept { return Volume(Load<cmd::SetBusVolume>(p).volume); },
+     [](const std::uint8_t* p, const L&) noexcept {
+       const auto c = Load<cmd::SetBusVolume>(p);
+       // reserved != 0 is snd_set_effect_param (D-130): a finite value in the effect's own units.
+       return (c.reserved == 0u ? Volume(c.volume) : Fin(c.volume)) && Seconds(c.fadeSeconds);
+     },
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::SetBusVolume>(p).fadeSeconds); },
-     "api: finite volume >= 0, finite fade; shape: fade clamped to >= 0"},
+     "api: volume in [0, SND_ENTRY_MAX_VOLUME] (effect param: finite), fade <= SND_ENTRY_MAX_SECONDS (1.4); "
+     "shape: fade clamped to >= 0"},
     {CT::ApplySnapshot, true,
      [](const std::uint8_t* p, const L&) noexcept { return SnapshotOk(Load<cmd::ApplySnapshot>(p)); },
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::ApplySnapshot>(p).timeSeconds); },
-     "api: reserved 0 / 1 (finite weight, time finite >= 0) or a valid variant 2 / 3 / 4 (SnapshotOk table); "
+     "api: reserved 0 / 1 (weight in [0, 1], time <= SND_ENTRY_MAX_SECONDS; 1.4) or a valid variant 2 / 3 / 4 (SnapshotOk table); "
      "shape: time clamped to >= 0"},
     {CT::SetCategoryVolume, true,
-     [](const std::uint8_t* p, const L&) noexcept { return Volume(Load<cmd::SetCategoryVolume>(p).volume); },
+     [](const std::uint8_t* p, const L&) noexcept {
+       const auto c = Load<cmd::SetCategoryVolume>(p);
+       return Volume(c.volume) && Seconds(c.fadeSeconds);
+     },
      [](const std::uint8_t* p, const L&) noexcept { return Clamped(Load<cmd::SetCategoryVolume>(p).fadeSeconds); },
-     "api: finite volume >= 0, finite fade; shape: fade clamped to >= 0"},
+     "api: volume in [0, SND_ENTRY_MAX_VOLUME], fade <= SND_ENTRY_MAX_SECONDS (1.4); shape: fade clamped to >= 0"},
     {CT::PauseCategory, true, &True,
      [](const std::uint8_t* p, const L&) noexcept { return Bool(Load<cmd::PauseCategory>(p).paused); },
      "shape: 0/1"},
@@ -255,7 +277,7 @@ constexpr CommandRule kCommandRules[] = {
        return Bpm(c.desc.bpm) && c.desc.beats_per_bar != 0u && BeatUnit(c.desc.beat_unit);
      },
      [](const std::uint8_t* p, const L& k) noexcept { return Transport(Load<cmd::CreateTransport>(p).transport, k, false); },
-     "api: bpm > 0 finite, beats_per_bar >= 1, beat_unit 2/4/8/16; shape: standalone transport handle"},
+     "api: bpm in [SND_ENTRY_MIN_BPM, SND_ENTRY_MAX_BPM] (1.4), beats_per_bar >= 1, beat_unit 2/4/8/16; shape: standalone transport handle"},
     {CT::DestroyTransport, true, &True,
      [](const std::uint8_t* p, const L& k) noexcept {
        return Transport(Load<cmd::DestroyTransport>(p).transport, k, false);
@@ -272,14 +294,15 @@ constexpr CommandRule kCommandRules[] = {
      "api: state STOPPED/PLAYING/PAUSED, When kind/flags; shape: transport handle"},
     {CT::SetTempo, true,
      [](const std::uint8_t* p, const L&) noexcept {
-       const auto c = Load<cmd::SetTempo>(p);  // the same rule for a pitch ratio (1.2 variant Pitch)
-       return Bpm(c.bpm) && When(c.when);
+       const auto c = Load<cmd::SetTempo>(p);  // 1.4: a pitch ratio (1.2 variant Pitch) has its own range
+       return (c.variant == cmd::kTempoVariantPitch ? Pitch(c.bpm) : Bpm(c.bpm)) && When(c.when);
      },
      [](const std::uint8_t* p, const L& k) noexcept {
        const auto c = Load<cmd::SetTempo>(p);
        return Transport(c.transport, k, true) && c.variant <= cmd::kTempoVariantPitch;
      },
-     "api: bpm (or pitch ratio) > 0 finite, When kind/flags; shape: transport handle, variant Bpm / Pitch"},
+     "api: bpm in [SND_ENTRY_MIN_BPM, SND_ENTRY_MAX_BPM] or pitch ratio in [SND_ENTRY_MIN_PITCH, SND_ENTRY_MAX_PITCH] "
+     "(1.4), When kind/flags/offset; shape: transport handle, variant Bpm / Pitch"},
     {CT::SeekTransport, true,
      [](const std::uint8_t* p, const L&) noexcept { return When(Load<cmd::SeekTransport>(p).when); },
      [](const std::uint8_t* p, const L& k) noexcept { return Transport(Load<cmd::SeekTransport>(p).transport, k, true); },

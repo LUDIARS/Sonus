@@ -101,7 +101,9 @@ SND_TEST(IndepLivelinkCommandCheck, BoundariesOfEveryCheckedCommand) {
   s.fadeSeconds = 3600.0f;
   SND_CHECK(Ok(Cmd(CT::Stop, s), k));
   s.fadeSeconds = kInf;
-  SND_CHECK(Ok(Cmd(CT::Stop, s), k));  // the API accepts it (decision R2)
+  SND_CHECK(!Ok(Cmd(CT::Stop, s), k));  // 1.4 (D-245): over SND_ENTRY_MAX_SECONDS (accepted before 1.4)
+  s.fadeSeconds = 3600.5f;
+  SND_CHECK(!Ok(Cmd(CT::Stop, s), k));
   // Listener.
   cmd::SetListener l{};
   l.index = cfg.max_listeners - 1u;
@@ -354,18 +356,29 @@ SND_TEST(IndepLivelinkCommandCheck, OrdinaryApiCommandsAreKept) {
 SND_TEST(IndepLivelinkCommandCheck, ReplayKeepsWhatTheApiAccepts) {
   const std::vector<std::uint8_t> rec = RecordApiCalls([](Fixture& f) {
     const snd_playback_handle a = f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
-    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.5f, 0.0f), SND_OK);         // weight > 1
-    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, 5000.0f), SND_OK);       // fade > 1 h
-    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), 2.0e6f, 0.0f), SND_OK);   // volume > 1e6
+    // 1.4 (D-245): the API takes the SND_ENTRY_* bounds and refuses past them; before 1.4 it
+    // took weight 1.5, fade 5000 s, volume 2e6, bpm 20000 / 12000 and fade +Inf, and this test
+    // recorded those. Now the bounds are recorded and the old values are refused at the entry.
+    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.5f, 0.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.0f, 0.0f), SND_OK);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, 5000.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), 2.0e6f, 0.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), SND_ENTRY_MAX_VOLUME, 0.0f), SND_OK);
     snd_transport_desc td{};
-    td.bpm = 20000.0f;  // > 10000
+    td.bpm = 20000.0f;
     td.beats_per_bar = 100;  // > 64
     td.beat_unit = 4;
+    SND_CHECK(f.sys->CreateTransport(&td).value == 0u);
+    td.bpm = SND_ENTRY_MAX_BPM;
     const snd_transport_handle t = f.sys->CreateTransport(&td);
     SND_CHECK(t.value != 0u);
-    SND_CHECK_EQ(f.sys->SetTempo(t, 12000.0f, nullptr), SND_OK);
-    SND_CHECK_EQ(f.sys->Pause(a, 5000.0f), SND_OK);  // fade > 1 h
-    SND_CHECK_EQ(f.sys->Stop(a, kInf, nullptr), SND_OK);  // API refuses NaN only
+    SND_CHECK_EQ(f.sys->SetTempo(t, 12000.0f, nullptr), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetTempo(t, SND_ENTRY_MAX_BPM, nullptr), SND_OK);
+    SND_CHECK_EQ(f.sys->Pause(a, 5000.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->Pause(a, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->Stop(a, kInf, nullptr), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->Stop(a, SND_ENTRY_MAX_SECONDS, nullptr), SND_OK);
   });
   SND_REQUIRE(!rec.empty());
   const ll::ReplayInfo i = ReplayInfoOf(rec);

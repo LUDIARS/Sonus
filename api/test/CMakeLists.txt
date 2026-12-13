@@ -6,7 +6,8 @@ snd_add_test(api_test
 # They link the full `sonus` library; the buildtool (and its test helpers) makes banks.
 set(_snd_api_tests api_lifetime_test api_create_test api_entry_rules_test api_synth_test api_device_test api_granular_patch_test api_threads_test
     api_music_test api_end_to_end_test api_host_output_test api_host_fs_test api_playback_gain_test
-    api_output_device_test api_device_hook_test api_output_profile_test api_downmix_test)
+    api_output_device_test api_device_hook_test api_output_profile_test api_downmix_test
+    api_entry_ranges_test)
 foreach(_t ${_snd_api_tests})
   snd_add_test(${_t}
     SOURCES ${_t}.cpp

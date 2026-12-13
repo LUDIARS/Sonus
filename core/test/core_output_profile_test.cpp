@@ -663,7 +663,7 @@ SND_TEST(CoreOutputProfile, StateLatencyFieldsAreConsistent) {
   r.sys->SetOutputProfileRowsForTesting(rows, 2u);
   SND_REQUIRE_EQ(r.sys->SetOutputLatencyOffset(0.05), SND_OK);
   snd_transport_desc td{};
-  td.bpm = 3000.0f;  // a beat every 960 frames
+  td.bpm = SND_ENTRY_MAX_BPM;  // a beat every 2880 frames (3000 before 1.4 / D-245)
   td.beats_per_bar = 4;
   td.beat_unit = 4;
   td.start_playing = 1;
@@ -700,7 +700,8 @@ SND_TEST(CoreOutputProfile, StateLatencyFieldsAreConsistent) {
       }
     });
   }
-  for (std::uint32_t k = 0; k < 400; ++k) {
+  // 1200 blocks at 1000 bpm: about 106 beats, as 400 blocks gave at 3000 bpm before 1.4 (D-245).
+  for (std::uint32_t k = 0; k < 1200; ++k) {
     SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(k % 2 == 0 ? SND_DEVICE_KIND_HDMI : SND_DEVICE_KIND_SPEAKERS)), SND_OK);
     r.Step();
   }
@@ -1441,7 +1442,7 @@ SND_TEST(CoreOutputProfile, LatencyPairWithRenderThread) {
   r.sys->SetOutputProfileRowsForTesting(rows, 2u);
   SND_REQUIRE_EQ(r.sys->SetOutputLatencyOffset(0.05), SND_OK);
   snd_transport_desc td{};
-  td.bpm = 3000.0f;  // a beat every 960 frames
+  td.bpm = SND_ENTRY_MAX_BPM;  // a beat every 2880 frames (3000 before 1.4 / D-245)
   td.beats_per_bar = 4;
   td.beat_unit = 4;
   td.start_playing = 1;
