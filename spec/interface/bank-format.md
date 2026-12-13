@@ -644,8 +644,14 @@ fileBytes     終端
 - `PHYS`: 物理マテリアル表（9 章）。アプリケーションチャンク。
   `PhysChunkHeader { u32 tableCount; u32 reserved; u64 tablesOffset; }` の後に `PhysTable[tableCount]`（64 B）:
   `u32 id, u32 materialCount(N), u64 singleOffset（u32 EventID[N][4 接触種別]）, u64 pairOffset（u32 EventID[N*N]、0 = 上書きなし、
-  添字 min*N+max）, u64 footstepOffset（u32 EventID[N]）, u32 defaultEvent[4], u64 curveOffset（PhysCurves[N]、32 B）, u64 reserved`。
+  添字 min*N+max）, u64 footstepOffset（u32 EventID[N]）, u32 defaultEvent[4], u64 curveOffset（PhysCurves[N]、32 B）, u64 extOffset`。
   オフセットはすべて PHYS チャンク先頭から。
+  2.3（D-253、D-254）で `reserved` を `extOffset` にした（0 = 拡張なし。2.2 までは 0）。拡張は 8 バイト境界の
+  `PhysTableExt { u32 structBytes（≥ 24、8 の倍数）, u32 flags（0）, u64 modalOffset, u32 modalTemplate, u32 reserved（0） }`（24 B。以後の項目は末尾に足す）。
+  `modalOffset`（4 バイト境界、0 = なし）の先は材質ごとの `PhysModal[N]`（176 B、`snd_physics_modal` と同じ配置）:
+  0 u32 モード数 0〜12、4 u32 励振（0 インパルス、1 ノイズ）、8 f32 硬さ Hz [0,192000]、12 f32 ノイズの秒 [0,0.1]、16 f32 ずれのセント [0,100]、
+  20 f32 減衰の倍率（0 = 1、または [0.01,100]）、24 f32 基準の質量 kg [0,1e6]、28 u32 予約 0、32 + 12i に f32 周波数 Hz [1,192000]・f32 減衰秒 [0.001,60]・f32 振幅 [−16,16]
+  （モード数より後ろは読まない）。`modalTemplate` は modal の再生に経路・3D・制限を与える EventID（0 = なし）。検査は `bank_format::ValidPhysModal`。
 - `STRS`: 文字列プール（NUL 終端 UTF-8）。リリースで除去可。`NAME.stringOffset` は STRS 先頭から。
 
 ### 6.3 ストリームファイル（`'SNDS'`、`bank_format::StreamFileHeader`）

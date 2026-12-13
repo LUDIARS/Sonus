@@ -100,6 +100,10 @@ SND_TEST(ModalAnalysis, ProjectModalSynths) {
   SND_CHECK_EQ(r.banks[0].data.synths, 2u);
   // Two MODL programs: 32 + 2 x 12 and 32 + (up to 4) x 12 bytes, inside the synth bytes.
   SND_CHECK(r.banks[0].data.synthBytes >= 56u + 44u);
+  // Every modal member is known to the project schema (no "unknown member" warning).
+  for (const bt::Diagnostic& x : d.items()) {
+    SND_CHECK_MSG(x.severity != bt::Severity::Warning, "%s", x.message.c_str());
+  }
 }
 
 SND_TEST(ModalAnalysis, ProjectModalErrors) {

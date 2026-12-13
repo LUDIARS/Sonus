@@ -270,6 +270,26 @@ event の `music`:
 
 材質番号は `materials` の順。組の上書きは `table[min(a,b) * N + max(a,b)]`。Event は ID（`snd_hash_id`）で入る。
 
+材質の modal の性質（契約 1.4 段階 4、D-253・D-254）: 衝突した 2 つの材質のモードと硬さ、物体の質量と衝撃の強さから、Impact / Break の音を計算で鳴らす
+（組の上書きが無いとき。単独の Event より先）。
+
+```json
+"modal": {"metal": {"modes": [[880, 0.8, 0.3], [2400, 0.3, -0.1]], "hardnessHz": 6000, "referenceMassKg": 1},
+          "bell":  {"analyze": {"file": "audio/bell.wav", "modes": 8}, "referenceMassKg": 4, "decayScale": 1.2},
+          "rubber": {"hardnessHz": 400}},
+"modalTemplate": "SE/PhysHit"
+```
+
+| メンバ | 内容 |
+| --- | --- |
+| `modes` | `[周波数 Hz, 減衰秒（−60 dB まで）, 振幅]` の配列（0〜12 個）。範囲は MODL と同じ |
+| `analyze` | `{"file", "modes" 1〜12（既定 12）, "floorDb" −120〜−6（既定 −60）}`。叩いた録音から材質のモードを取る（D-252 の解析）。`modes` と両方は書けない |
+| `hardnessHz` | 打撃の硬さ（励振のローパス）[0, 192000]。0 = 述べない。硬さだけの材質（ゴムなど）は鳴らないが、相手の打撃を柔らかくする |
+| `excitation` / `burstMs` / `jitterCents` | `impulse` / `noise`、ノイズの長さ 0〜100 ms、打撃ごとのずれ 0〜100 セント |
+| `decayScale` | 材質の減衰の倍率 [0.01, 100]（既定 1） |
+| `referenceMassKg` | モードを取った物体の質量 [0, 1e6]。0 = 質量で変えない。重い物体ほど低く長く鳴る |
+| `modalTemplate`（表） | modal の再生に経路・3D・制限を与える Event |
+
 ### 名前付き patch と PTCH v1（bank-format.md §6.2、§9）
 
 ツールで組む小さな合成グラフ。ノードの種類・入力・パラメータの表は `buildtool/include/snd/buildtool/patch.hpp`（ビルドツールと

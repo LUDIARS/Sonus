@@ -66,7 +66,8 @@
  *   records no cooldown.
  *
  * Event resolution (9.3) for a contact of materials A, B and kind k:
- *   pair override pair[k][min(A,B) * N + max(A,B)] -> both single events
+ *   pair override pair[k][min(A,B) * N + max(A,B)] -> (Impact / Break only) the modal sound of
+ *   the two materials when a known side has modes (below, SND_PHYSICS_STAGE_MODAL) -> both single events
  *   single[A][k] and single[B][k] (each that is set; A == B plays once) ->
  *   default[k] -> nothing. A material that is unknown (not in the map, mapped to
  *   SND_PHYSICS_UNMAPPED, or >= N): no pair override; the known side's single event
@@ -83,6 +84,29 @@
  *   (SND_PHYSICS_BUILTIN_*, below). Volume is clamped to [0, 1000], pitch to
  *   [1/16, 16]; snd_set_playback_volume / _pitch are recorded only when the value
  *   is not exactly 1 (a playback starts at 1).
+ * Modal contacts (D-253): the materials' own modal properties (snd_physics_modal) make the sound
+ *   of an Impact / Break, played with snd_play_modal on the group's emitter (held and released
+ *   like an event's, one playback). Ringing sides: each known material with mode_count > 0.
+ *   For a ringing side s with mass m_s (SafeMass: non-finite / negative = 0) and the other mass m_o:
+ *     size     f = (reference_mass_kg / m_s)^(1/3) clamped to [1/16, 16] when both are > 0, else 1;
+ *              frequency * f (clamped to [1, 192000]), decay / f * decay_scale (clamped to
+ *              [0.001, 60]): a heavier object of the material rings lower and longer
+ *     share    amplitude * min(1, 2 * m_o / (m_s + m_o)) when both masses are > 0, else * 1: the same
+ *              impulse moves the lighter object more (equal masses keep the authored amplitude)
+ *   The two sides' modes are joined (A's first; at most 2 * SND_PHYSICS_MODAL_MAX_MODES = 24).
+ *   Strike: hardness h of the pair = the side with hardness_hz > 0, or with both
+ *     1 / sqrt(1 / hA^2 + 1 / hB^2) (stiffnesses in series: the softer dominates); none = 0
+ *     (no excitation lowpass). brightness_hz = h * 2^(v - 1), v = the velocity (below) clamped to
+ *     [0, 1]: a harder hit is brighter. excitation NOISE when a side with modal properties says
+ *     NOISE; burst_seconds and jitter_cents = the largest of those sides; decay_scale 1; seed 0.
+ *   Strength: the lighter object's material and mass (as a pair override): volume =
+ *     impulse_to_volume, velocity = impulse_to_velocity; no pitch (the mass is in the modes).
+ *     Parameters and volume are recorded on the playback as for an event (a modal voice ignores
+ *     the parameters; they reach the template's routing).
+ *   Routing, 3D and limits: the table's modal_template event (snd_modal_desc.event_template).
+ *   Slide / Roll and footsteps keep events. A material whose only property is hardness_hz shapes
+ *   the strike of a ringing partner but never rings itself; two such materials resolve on to the
+ *   single events. A side with unknown material takes no part (no modes, no hardness).
  * Surface parameters (9.1): a single event gets its material's surface
  *   parameters, a pair override or default event both materials' (the larger
  *   value when an id appears in both), as playback-scope parameters.
@@ -198,6 +222,7 @@ typedef snd_phys snd_physics; /* the one object type */
 #define SND_PHYSICS_MOTION_COUNT 6u       /* SND_MOTION_WALK .. SND_MOTION_SCUFF */
 #define SND_PHYSICS_MAX_CURVE_POINTS 8u
 #define SND_PHYSICS_MAX_SURFACE_PARAMS 4u
+#define SND_PHYSICS_MODAL_MAX_MODES 12u /* modes of one material; two sides fit SND_MODAL_PLAY_MAX_MODES */
 #define SND_PHYSICS_MAX_MATERIALS_LIMIT 1024u /* upper bound of config.max_materials */
 #define SND_PHYSICS_MAX_CAPACITY (1u << 20)  /* upper bound of the other capacities */
 
@@ -262,6 +287,7 @@ typedef uint32_t snd_physics_stage;
 #define SND_PHYSICS_STAGE_FOOT_ANY 5u     /* footstep: footstep_any[M] */
 #define SND_PHYSICS_STAGE_FOOT_DEFAULT 6u /* footstep: footstep_default */
 #define SND_PHYSICS_STAGE_DIRECT 7u       /* snd_physics_play_at: the event given */
+#define SND_PHYSICS_STAGE_MODAL 8u        /* contact: modal sound of the two materials (D-253) */
 
 typedef uint32_t snd_physics_stop_reason;
 #define SND_PHYSICS_STOP_NONE 0u
@@ -281,7 +307,8 @@ typedef struct snd_physics_record {
   snd_physics_stage stage;
   snd_physics_stop_reason stop_reason;
   uint32_t flags;              /* SND_PHYSICS_RECORD_FLAG_* */
-  snd_id event;                /* SND_ID_NONE in FALLBACK records of STAGE_NOTHING */
+  snd_id event;                /* SND_ID_NONE in FALLBACK records of STAGE_NOTHING; STAGE_MODAL: the
+                                  table's modal template (may be SND_ID_NONE) */
   uint32_t count;              /* contacts merged (one-shot contacts), else 1 */
   uint16_t material_a, material_b;           /* sound materials, SND_PHYSICS_UNMAPPED = unknown / none */
   uint16_t game_material_a, game_material_b; /* as given (footstep: surface, foot) */
@@ -441,6 +468,51 @@ typedef struct snd_physics_curves {
  * and the table's impulse threshold is the smallest t0 of its materials (0 without materials).
  */
 
+/*
+ * Modal properties of a sound material (D-253): how the material itself rings when struck, so
+ * an Impact / Break between two materials is computed from the two of them instead of looked up
+ * as a recorded event. The same 176-byte layout is the bank's PhysModal (bank-format.md §6.2).
+ *   modes          the material's modes at reference_mass_kg (snd_modal_mode ranges); only the
+ *                  first mode_count are read
+ *   hardness_hz    contact stiffness as the brightness of a strike on this material: the
+ *                  excitation lowpass, [0, 192000]; 0 = not stated (does not soften the strike)
+ *   decay_scale    multiplies this material's decay times, [0.01, 100], 0 = 1 (damping)
+ *   reference_mass_kg  the mass the modes were taken at, [0, 1e6]; 0 = do not scale by mass
+ * A material takes part when mode_count > 0 (it rings) or hardness_hz > 0 (it only shapes the
+ * strike, e.g. rubber). All zero (snd_physics_modal_init) = no modal properties.
+ */
+typedef struct snd_physics_modal {
+  uint32_t mode_count;     /* 0..SND_PHYSICS_MODAL_MAX_MODES */
+  uint32_t excitation;     /* SND_MODAL_IMPULSE or SND_MODAL_NOISE (a rough / gritty surface) */
+  float hardness_hz;       /* [0, 192000] */
+  float burst_seconds;     /* noise burst, [0, 0.1] */
+  float jitter_cents;      /* detune per hit, [0, 100] */
+  float decay_scale;       /* [0.01, 100]; 0 = 1 (so an all-zero struct is valid) */
+  float reference_mass_kg; /* [0, 1e6] */
+  uint32_t reserved;       /* 0 */
+  snd_modal_mode modes[SND_PHYSICS_MODAL_MAX_MODES];
+} snd_physics_modal;
+SND_STATIC_ASSERT(sizeof(snd_physics_modal) == 176, "snd_physics_modal must be 176 bytes");
+
+/* No modal properties (decay_scale 1, everything else 0). Thread: any. */
+static inline void snd_physics_modal_init(snd_physics_modal* m) {
+  uint32_t i;
+  if (m == NULL) return;
+  m->mode_count = 0u;
+  m->excitation = SND_MODAL_IMPULSE;
+  m->hardness_hz = 0.0f;
+  m->burst_seconds = 0.0f;
+  m->jitter_cents = 0.0f;
+  m->decay_scale = 1.0f;
+  m->reference_mass_kg = 0.0f;
+  m->reserved = 0u;
+  for (i = 0; i < SND_PHYSICS_MODAL_MAX_MODES; ++i) {
+    m->modes[i].frequency_hz = 0.0f;
+    m->modes[i].decay_seconds = 0.0f;
+    m->modes[i].amplitude = 0.0f;
+  }
+}
+
 typedef struct snd_physics_table_desc {
   uint32_t struct_size;   /* = sizeof(snd_physics_table_desc); multiple of 4, >= 8 (smaller: older
                              header, defaults; larger: newer header, the known part is read) */
@@ -457,6 +529,11 @@ typedef struct snd_physics_table_desc {
   snd_physics_curve weight_to_volume;       /* footstep weight -> volume; count 0 = identity */
   float impulse_threshold;                  /* the table's threshold (>= 0) */
   uint32_t reserved;
+  /* --- added in contract 1.4 stage 4 (D-253; shorter struct_size: none) --- */
+  const snd_physics_modal* modal;           /* [N] modal properties; NULL = none */
+  snd_id modal_template;                    /* event giving modal plays routing, 3D and limits
+                                               (snd_modal_desc.event_template); SND_ID_NONE = none */
+  uint32_t reserved2;                       /* 0 */
 } snd_physics_table_desc;
 
 /* Empty table (N = 0, no events, no curves, threshold 0). Thread: any. */
@@ -482,6 +559,9 @@ static inline void snd_physics_table_desc_init(snd_physics_table_desc* d) {
   }
   d->impulse_threshold = 0.0f;
   d->reserved = 0u;
+  d->modal = NULL;
+  d->modal_template = SND_ID_NONE;
+  d->reserved2 = 0u;
 }
 
 /*
@@ -522,6 +602,12 @@ SND_API snd_result SND_CALL snd_physics_set_footstep_event(snd_phys* phys, uint1
 /* Curves of a material (SND_PHYSICS_DEFAULT_MATERIAL: the table default). NULL clears. */
 SND_API snd_result SND_CALL snd_physics_set_curves(snd_phys* phys, uint16_t material,
                                                    const snd_physics_curves* curves);
+/* Modal properties of a material (D-253). NULL clears (no modal properties).
+ * Errors: INVALID_ARGUMENT (material >= N, a value out of range, reserved != 0). */
+SND_API snd_result SND_CALL snd_physics_set_modal(snd_phys* phys, uint16_t material,
+                                                  const snd_physics_modal* modal);
+/* The event that gives modal plays their routing, 3D and limits (SND_ID_NONE = none). */
+SND_API snd_result SND_CALL snd_physics_set_modal_template(snd_phys* phys, snd_id event_template);
 
 /* ------------------------------------------------------------------------- */
 /* Game material -> sound material map (9.1)                                  */
@@ -567,7 +653,7 @@ SND_API snd_result SND_CALL snd_physics_set_surface_param(snd_phys* phys, uint16
  * slide_reports (one per key and call) = tracking_started + tracking_updated + tracking_restarted
  *   + tracking_dropped + (new keys resolving to nothing, also counted in fallback_none).
  * Resolution stages (one per resolution of a requested group / started entry): resolved_pair +
- *   fallback_pair_to_single + fallback_single_to_default + fallback_none; fallback_unknown_material
+ *   resolved_modal + fallback_pair_to_single + fallback_single_to_default + fallback_none; fallback_unknown_material
  *   counts in addition those where a material was unknown. Footstep surfaces use the footstep_*
  *   stages instead.
  */
@@ -612,8 +698,10 @@ typedef struct snd_physics_stats {
   uint64_t footstep_fallback_default;
   uint64_t footstep_fallback_none;
   uint64_t footstep_surfaces_ignored; /* weight <= 0, NaN or infinite, or past the two largest */
-  uint64_t api_failures;
-  uint64_t audio_stalled_calls;  /* snd_phys_submit_contacts calls made while the audio side was stalled */         /* sonus C API calls that failed */
+  uint64_t api_failures;         /* sonus C API calls that failed */
+  uint64_t audio_stalled_calls;  /* snd_phys_submit_contacts calls made while the audio side was stalled */
+  /* --- added in contract 1.4 stage 4 (shorter struct_size: not copied) --- */
+  uint64_t resolved_modal;       /* resolutions that chose the modal sound of the materials (D-253) */
 } snd_physics_stats;
 
 /* Copy min(out->struct_size, sizeof) bytes (struct_size is kept). Errors: INVALID_ARGUMENT

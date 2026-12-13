@@ -117,6 +117,14 @@ bool BankView::PhysTable(std::uint32_t index, PhysTableView* out) const noexcept
   out->footstep = Cast<std::uint32_t>(s.data + t.footstepOffset);
   std::memcpy(out->defaultEvent, t.defaultEvent, sizeof(out->defaultEvent));
   out->curves = Cast<bf::PhysCurves>(s.data + t.curveOffset);
+  out->modal = nullptr;
+  out->modalTemplate = 0;
+  if (t.extOffset != 0) {  // checked by bank_check (2.3, D-253)
+    bf::PhysTableExt ext;
+    std::memcpy(&ext, s.data + t.extOffset, sizeof(ext));
+    if (ext.modalOffset != 0) out->modal = Cast<bf::PhysModal>(s.data + ext.modalOffset);
+    out->modalTemplate = ext.modalTemplate;
+  }
   return true;
 }
 

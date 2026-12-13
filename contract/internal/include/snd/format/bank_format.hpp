@@ -611,9 +611,50 @@ struct PhysTable {
   std::uint64_t footstepOffset;  // u32 event id [N]
   std::uint32_t defaultEvent[4]; // per contact kind
   std::uint64_t curveOffset;     // PhysCurves[N] (strength mapping, 9.3)
-  std::uint64_t reserved;
+  std::uint64_t extOffset;       // PhysTableExt (2.3, D-253), 8-aligned; 0 = none (2.2 and older: reserved 0)
 };
 static_assert(sizeof(PhysTable) == 64);
+
+// 2.3 (D-253): extension of a PhysTable. Later fields are added at the end (structBytes grows).
+struct PhysTableExt {
+  std::uint32_t structBytes;     // >= 24, a multiple of 8
+  std::uint32_t flags;           // 0
+  std::uint64_t modalOffset;     // PhysModal[N], 4-aligned; 0 = no modal properties
+  std::uint32_t modalTemplate;   // EventID giving modal plays routing, 3D and limits; 0 = none
+  std::uint32_t reserved;        // 0
+};
+static_assert(sizeof(PhysTableExt) == 24);
+
+inline constexpr std::uint32_t kPhysModalMaxModes = 12;  // SND_PHYSICS_MODAL_MAX_MODES
+// Modal properties of a sound material (= snd_physics_modal, snd/physics/physics.h).
+struct PhysModal {
+  std::uint32_t modeCount;       // 0..kPhysModalMaxModes
+  std::uint32_t excitation;      // 0 impulse, 1 noise
+  float hardnessHz;              // [0, 192000]
+  float burstSeconds;            // [0, 0.1]
+  float jitterCents;             // [0, 100]
+  float decayScale;              // 0 (= 1) or [0.01, 100]
+  float referenceMassKg;         // [0, 1e6]
+  std::uint32_t reserved;        // 0
+  float modes[kPhysModalMaxModes][3];  // hz [1, 192000], decay s [0.001, 60], amplitude [-16, 16]
+};
+static_assert(sizeof(PhysModal) == 176);
+
+// The ranges of PhysModal (bank check, build tool and physics read the same rule).
+inline bool ValidPhysModal(const PhysModal& m) noexcept {
+  auto in = [](float v, float lo, float hi) { return v >= lo && v <= hi; };  // NaN fails
+  if (m.modeCount > kPhysModalMaxModes || m.excitation > 1u || m.reserved != 0u) return false;
+  if (!in(m.hardnessHz, 0.0f, 192000.0f) || !in(m.burstSeconds, 0.0f, 0.1f) || !in(m.jitterCents, 0.0f, 100.0f) ||
+      !in(m.referenceMassKg, 0.0f, 1.0e6f) || (m.decayScale != 0.0f && !in(m.decayScale, 0.01f, 100.0f))) {
+    return false;
+  }
+  for (std::uint32_t i = 0; i < m.modeCount; ++i) {
+    if (!in(m.modes[i][0], 1.0f, 192000.0f) || !in(m.modes[i][1], 0.001f, 60.0f) || !in(m.modes[i][2], -16.0f, 16.0f)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 struct PhysCurves {
   float impulseToVelocity[4];  // thresholds for weak/medium/strong layers + max impulse

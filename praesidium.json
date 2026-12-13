@@ -5665,6 +5665,48 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "physics/src/contact_modal.cpp",
+      "standard": "c++20",
+      "includes": [
+        "physics/include",
+        "physics/src",
+        "contract/public/include",
+        "api/include",
+        "contract/internal/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "physics/test/physics_modal_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "physics/src",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []

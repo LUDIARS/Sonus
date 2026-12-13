@@ -65,11 +65,16 @@ SND_FIELDS(kRandomF, {"volumeDb", nullptr}, {"pitchCents", nullptr}, {"pan", nul
 constexpr Schema kRandom{kRandomF, false, nullptr};
 SND_FIELDS(kInlineNodeF, {"id", nullptr}, {"op", nullptr}, {"inputs", nullptr}, {"args", nullptr}, {"waveform", nullptr})
 constexpr Schema kInlineNode{kInlineNodeF, false, nullptr};
+// "modal" synth / material (D-252, D-253): {file, modes, floorDb}.
+SND_FIELDS(kAnalyzeF, {"file", nullptr}, {"modes", nullptr}, {"floorDb", nullptr})
+constexpr Schema kAnalyze{kAnalyzeF, false, nullptr};
 SND_FIELDS(kSynthF, {"kind", nullptr}, {"waveform", nullptr}, {"frequencyHz", nullptr}, {"duty", nullptr},
            {"noiseColor", nullptr}, {"asset", nullptr}, {"channels", nullptr}, {"patch", nullptr},
            {"density", nullptr}, {"lengthMs", nullptr}, {"position", nullptr}, {"pitchJitterCents", nullptr},
            {"window", nullptr}, {"positionJitter", nullptr}, {"pitchCents", nullptr}, {"gateFrames", nullptr},
-           {"nodes", &kInlineNode}, {"output", nullptr})
+           {"nodes", &kInlineNode}, {"output", nullptr}, {"modes", nullptr}, {"analyze", &kAnalyze},
+           {"excitation", nullptr}, {"burstMs", nullptr}, {"brightnessHz", nullptr}, {"jitterCents", nullptr},
+           {"decayScale", nullptr})
 constexpr Schema kSynth{kSynthF, false, nullptr};
 SND_FIELDS(kClipF, {"asset", nullptr}, {"event", nullptr}, {"synth", &kSynth}, {"startMs", nullptr}, {"weight", nullptr},
            {"volumeDb", nullptr}, {"pitchCents", nullptr}, {"random", &kRandom}, {"switchValue", nullptr},
@@ -115,6 +120,10 @@ constexpr Schema kPair{kPairF, false, nullptr};
 SND_FIELDS(kPhysCurveF, {"impulseToVelocity", nullptr}, {"massToPitchCents", nullptr}, {"speedToVolumeDb", nullptr})
 constexpr Schema kPhysCurve{kPhysCurveF, false, nullptr};
 constexpr Schema kPerMaterialCurve{kNoFields, true, &kPhysCurve};
+SND_FIELDS(kPhysModalF, {"modes", nullptr}, {"analyze", &kAnalyze}, {"excitation", nullptr}, {"burstMs", nullptr},
+           {"hardnessHz", nullptr}, {"jitterCents", nullptr}, {"decayScale", nullptr}, {"referenceMassKg", nullptr})
+constexpr Schema kPhysModal{kPhysModalF, false, nullptr};
+constexpr Schema kPerMaterialModal{kNoFields, true, &kPhysModal};
 
 SND_FIELDS(kPatchNodeF, {"id", nullptr}, {"kind", nullptr}, {"params", &kFreeScalars}, {"position", nullptr})
 constexpr Schema kPatchNode{kPatchNodeF, false, nullptr};
@@ -148,7 +157,8 @@ SND_FIELDS(kSegmentF, SND_COMMON, {"asset", nullptr}, {"bars", nullptr}, {"tempo
            {"exitFrame", nullptr}, {"markers", &kMarker}, {"stems", &kStem}, {"entryPreload", nullptr})
 SND_FIELDS(kPlaylistF, SND_COMMON, {"mode", nullptr}, {"loopCount", nullptr}, {"entries", &kEntry})
 SND_FIELDS(kMaterialF, SND_COMMON, {"materials", nullptr}, {"single", &kPerMaterialContact}, {"pairs", &kPair},
-           {"footsteps", &kFreeScalars}, {"defaults", &kContact}, {"curves", &kPerMaterialCurve})
+           {"footsteps", &kFreeScalars}, {"defaults", &kContact}, {"curves", &kPerMaterialCurve},
+           {"modal", &kPerMaterialModal}, {"modalTemplate", nullptr})
 SND_FIELDS(kPatchF, SND_COMMON, {"nodes", &kPatchNode}, {"connections", &kPatchConn}, {"output", nullptr})
 SND_FIELDS(kOutputProfileF, SND_COMMON, {"deviceKinds", nullptr}, {"transports", nullptr}, {"speakerLayouts", nullptr},
            {"snapshot", nullptr}, {"spatial", nullptr}, {"latency", nullptr}, {"latencyOffsetMs", nullptr},

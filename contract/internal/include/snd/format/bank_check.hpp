@@ -991,6 +991,34 @@ inline snd_result Checker::CheckBlobs() noexcept {
                     InRange(t.pairOffset, m * m * 4u, n) && InRange(t.footstepOffset, m * 4u, n) &&
                     m <= UINT64_MAX / 32u && InRange(t.curveOffset, m * 32u, n);
     if (!ok) return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS table arrays out of range or misaligned");
+    if (t.extOffset == 0) continue;
+    // 2.3 (D-253): the extension and the modal properties of the materials.
+    bf::PhysTableExt ext{};
+    std::uint32_t extBytes = 0;
+    if (t.extOffset % 8 != 0 || !InRange(t.extOffset, sizeof(extBytes), n)) {
+      return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS table extension out of range or misaligned");
+    }
+    std::memcpy(&extBytes, p + t.extOffset, sizeof(extBytes));
+    if (extBytes < sizeof(ext) || extBytes % 8 != 0 || !InRange(t.extOffset, extBytes, n)) {
+      return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS table extension size %u", extBytes);
+    }
+    std::memcpy(&ext, p + t.extOffset, sizeof(ext));
+    if (ext.flags != 0 || ext.reserved != 0) {
+      return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS table extension reserved bits set");
+    }
+    if (ext.modalOffset == 0) continue;
+    if (ext.modalOffset % 4 != 0 || m > UINT64_MAX / sizeof(bf::PhysModal) ||
+        !InRange(ext.modalOffset, m * sizeof(bf::PhysModal), n)) {
+      return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS modal properties out of range or misaligned");
+    }
+    for (std::uint64_t k = 0; k < m; ++k) {
+      bf::PhysModal md;
+      std::memcpy(&md, p + ext.modalOffset + k * sizeof(md), sizeof(md));
+      if (!bf::ValidPhysModal(md)) {
+        return Fail(SND_ERR_CORRUPT, ch::PHYS, kNoCol, i, "PHYS modal properties of material %llu out of range",
+                    static_cast<unsigned long long>(k));
+      }
+    }
   }
   return SND_OK;
 }
