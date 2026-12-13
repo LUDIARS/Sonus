@@ -1,5 +1,5 @@
 // Modal contacts (D-253): the materials' own modal properties make the sound of an Impact /
-// Break. The combination rule as pure functions (contact_modal.hpp), its place in the event
+// Break. The combination rule as pure functions (snd/physics/contact_modal.hpp), its place in the event
 // resolution (pair override -> modal -> singles), the audible result of the two objects (mass,
 // hardness), the setters, and the PHYS extension of a bank made by buildtool.
 #include <cmath>
@@ -10,13 +10,13 @@
 #include <string>
 #include <vector>
 
-#include "contact_modal.hpp"
+#include "snd/physics/contact_modal.hpp"
 #include "mini_project.hpp"
 #include "phys_rig.hpp"
 #include "snd/buildtool/build.hpp"
 
 using namespace phystest;
-namespace pd = snd::physics_detail;
+namespace pd = snd::phys;
 namespace bt = snd::buildtool;
 
 namespace {
@@ -403,6 +403,94 @@ SND_TEST(PhysicsModal, Bank) {
   SND_CHECK(plays[1].r.stage == SND_PHYSICS_STAGE_SINGLE && plays[1].r.event == snd_hash_id("SE/Wood"));
   s.Advance(8);
   SND_CHECK(s.Rms(0, 0, s.Frames()) > 1e-4);
+  SND_CHECK(snd_phys_submit_contacts(phys, nullptr, 0, 0.016f) == SND_OK);
+  snd_physics_destroy(phys);
+}
+
+// ContactFromPhys (D-255): the tool's preview computes from the bank's PHYS chunk what the runtime
+// plays for the table loaded from the same bank: stage, event, volume and velocity as recorded,
+// and the modal sound of the rule.
+SND_TEST(PhysicsModal, FromPhys) {
+  const std::string body =
+      "\"bank\": \"Main\", \"materials\": [\"metal\", \"rubber\", \"wood\"], "
+      "\"single\": {\"wood\": {\"impact\": \"SE/Wood\"}}, "
+      "\"modal\": {\"metal\": {\"modes\": [[880, 0.8, 0.3], [2400, 0.3, -0.1]], \"hardnessHz\": 6000, "
+      "\"referenceMassKg\": 1, \"jitterCents\": 2}, "
+      "\"rubber\": {\"hardnessHz\": 400, \"excitation\": \"noise\", \"burstMs\": 5}}, "
+      "\"modalTemplate\": \"SE/Hit\"";
+  bt::Diagnostics diag;
+  bool ok = false;
+  const std::vector<std::uint8_t> bank = BuildModalBank(body, &diag, &ok);
+  SND_REQUIRE(ok && !bank.empty());
+  Sys s;
+  SND_REQUIRE(s.created == SND_OK);
+  snd_bank_handle h{};
+  SND_REQUIRE(s.LoadBank("Main.sndb", bank, &h));
+  const void* chunk = nullptr;
+  std::uint64_t bytes = 0;
+  SND_REQUIRE(snd_get_bank_chunk(s.sys, h, SND_FOURCC('P', 'H', 'Y', 'S'), &chunk, &bytes) == SND_OK);
+  const snd_id table = snd_hash_id("Phys/Default");
+
+  // The runtime's records of the same contacts.
+  Recorder rec;
+  snd_physics_config c = OpenConfig(&rec);
+  snd_phys* phys = nullptr;
+  SND_REQUIRE(snd_physics_create(s.sys, &c, nullptr, &phys) == SND_OK);
+  SND_REQUIRE(snd_physics_load_bank_table(phys, h, table) == SND_OK);
+  const snd_contact hits[] = {Contact(SND_CONTACT_IMPACT, 1, 2, 0, 1, 0.0f, 0.0f, 0.0f, 7.0f, 1.0f, 2.0f, 0.5f),
+                              Contact(SND_CONTACT_IMPACT, 3, 4, 1, 2, 9.0f, 0.0f, 0.0f, 3.0f, 1.0f, 1.0f, 4.0f)};
+  SND_REQUIRE(snd_phys_submit_contacts(phys, hits, 2, 0.016f) == SND_OK);
+  const auto plays = rec.Of(SND_PHYSICS_RECORD_PLAY);
+  SND_REQUIRE(plays.size() == 2u);
+
+  pd::PhysContactSound m;
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 2.0f, 0.5f, 7.0f, &m) == SND_OK);
+  SND_CHECK(m.stage == SND_PHYSICS_STAGE_MODAL && plays[0].r.stage == SND_PHYSICS_STAGE_MODAL);
+  SND_CHECK(m.modalTemplate == snd_hash_id("SE/Hit") && plays[0].r.event == m.modalTemplate);
+  SND_CHECK(Near(m.volume, plays[0].r.volume, 1e-6) && Near(m.velocity, plays[0].r.velocity, 1e-6));
+  SND_CHECK(!m.belowThreshold);
+  // The rule with the bank's values: metal (2 kg, reference 1 kg) and rubber (0.5 kg, strike only).
+  snd_physics_modal metal;
+  snd_physics_modal_init(&metal);
+  metal.mode_count = 2;
+  metal.modes[0] = {880.0f, 0.8f, 0.3f};
+  metal.modes[1] = {2400.0f, 0.3f, -0.1f};
+  metal.hardness_hz = 6000.0f;
+  metal.reference_mass_kg = 1.0f;
+  metal.jitter_cents = 2.0f;
+  snd_physics_modal rubber;
+  snd_physics_modal_init(&rubber);
+  rubber.hardness_hz = 400.0f;
+  rubber.excitation = SND_MODAL_NOISE;
+  rubber.burst_seconds = 0.005f;
+  pd::ContactModal want;
+  SND_REQUIRE(pd::BuildContactModal({&metal, 2.0f}, {&rubber, 0.5f}, m.velocity, &want));
+  SND_REQUIRE(m.modal.count == want.count && want.count == 2u);
+  for (std::uint32_t i = 0; i < want.count; ++i) {
+    SND_CHECK(Near(m.modal.modes[i].frequency_hz, want.modes[i].frequency_hz, 1e-3));
+    SND_CHECK(Near(m.modal.modes[i].decay_seconds, want.modes[i].decay_seconds, 1e-6));
+    SND_CHECK(Near(m.modal.modes[i].amplitude, want.modes[i].amplitude, 1e-6));
+  }
+  SND_CHECK(m.modal.excitation == SND_MODAL_NOISE && Near(m.modal.brightnessHz, want.brightnessHz, 1e-2));
+
+  // Rubber x wood: no side rings -> wood's single (the record's event).
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 1, 2, 1.0f, 4.0f, 3.0f, &m) == SND_OK);
+  SND_CHECK(m.stage == SND_PHYSICS_STAGE_SINGLE && m.event[0] == snd_hash_id("SE/Wood"));
+  SND_CHECK(plays[1].r.stage == SND_PHYSICS_STAGE_SINGLE && plays[1].r.event == m.event[0]);
+  SND_CHECK(Near(m.eventVolume[0], plays[1].r.volume, 1e-6) && Near(m.eventPitch[0], plays[1].r.pitch, 1e-6));
+  // Below the table's lowest first layer threshold (0.1 by default): the runtime drops it.
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 1.0f, 1.0f, 0.01f, &m) == SND_OK);
+  SND_CHECK(m.belowThreshold);
+  // An unknown material number: the known side still rings.
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 900, 1.0f, 1.0f, 5.0f, &m) == SND_OK);
+  SND_CHECK(m.stage == SND_PHYSICS_STAGE_MODAL);
+  // Errors.
+  SND_CHECK(pd::ContactFromPhys(chunk, bytes, snd_hash_id("Phys/None"), SND_CONTACT_IMPACT, 0, 1, 1, 1, 5, &m) ==
+            SND_ERR_NOT_FOUND);
+  SND_CHECK(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_SLIDE, 0, 1, 1, 1, 5, &m) == SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 1, 1, 5, nullptr) ==
+            SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK(pd::ContactFromPhys(chunk, 8, table, SND_CONTACT_IMPACT, 0, 1, 1, 1, 5, &m) == SND_ERR_CORRUPT);
   SND_CHECK(snd_phys_submit_contacts(phys, nullptr, 0, 0.016f) == SND_OK);
   snd_physics_destroy(phys);
 }

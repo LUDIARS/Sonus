@@ -139,6 +139,40 @@ AuditionResult AuditionRouter::PlayTransition(const TransitionAudition& t) {
   return r;
 }
 
+const char* ContactStageName(ContactStage s) {
+  switch (s) {
+    case ContactStage::Pair: return "pair";
+    case ContactStage::Modal: return "modal";
+    case ContactStage::Single: return "single";
+    case ContactStage::Default: return "default";
+    case ContactStage::Nothing: break;
+  }
+  return "none";
+}
+
+AuditionResult AuditionRouter::PlayContact(const ContactAudition& c, ContactOutcome* outcome) {
+  ContactOutcome local;
+  ContactOutcome* o = outcome != nullptr ? outcome : &local;
+  *o = ContactOutcome{};
+  AuditionResult r;
+  r.target = target_;
+  if (target_ == AuditionTarget::Game) {  // whether connected or not
+    r.error = "the game plays contacts from its own physics (the live link has no contact request): use the preview";
+    return r;
+  }
+  r = Begin();
+  if (!r.error.empty()) return r;
+  r.ok = preview_->PlayContact(c, o);
+  if (!r.ok) {
+    r.error = o->error.empty() ? std::string("the preview engine refused the contact") : o->error;
+    return r;
+  }
+  for (const std::uint64_t h : o->playbacks) playing_.push_back(h);
+  r.playback = o->playbacks.empty() ? 0u : o->playbacks.front();
+  if (o->belowThreshold) r.unsupported.push_back("a game drops this impulse (below the table's first layer threshold)");
+  return r;
+}
+
 AuditionResult AuditionRouter::SetParam(Id param, float value) {
   AuditionResult r = Begin();
   if (!r.error.empty()) return r;

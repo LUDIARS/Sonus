@@ -14,7 +14,8 @@
 //
 // Resolve (9.3 代替順, D-176 candidate in the notes): for a contact of materials a and b of
 // kind k: the pair's event if set (the PHYS pair table has no contact kind: a pair
-// overrides every kind); otherwise each material's single event of kind k, a material
+// overrides every kind); an Impact / Break where a material rings: the modal sound (D-253);
+// otherwise each material's single event of kind k, a material
 // without one taking the global default of kind k; the same event from both sides sounds
 // once; nothing set: no sound. Footsteps: the material's footstep event, else none.
 // Fallbacks() lists every (pair, kind) that does not sound the materials' own events.
@@ -54,6 +55,30 @@ struct StrengthResult {
 };
 StrengthResult EvaluateStrength(const StrengthCurves& c, float impulse, float massKg, float speed);
 
+// A material's modal properties (project-format.md materialTable "modal", D-253): what the
+// material sounds like when struck. The build writes them to the PHYS extension; a game's physics
+// makes the sound of an Impact / Break of two materials from both sides' properties, the masses
+// and the impulse (no event per pair). Ranges are the build's.
+struct ModalMode {
+  float hz = 440.0f;           // [1, 192000]
+  float decaySeconds = 0.5f;   // [0.001, 60]
+  float amplitude = 0.5f;      // [-16, 16]
+};
+struct MaterialModal {
+  std::vector<ModalMode> modes;  // at most kMaxModes; ignored when analyzeFile is set
+  std::string analyzeFile;       // "analyze.file": the build reads the modes from this WAV ("" = modes)
+  bool noise = false;            // excitation "noise" (else "impulse")
+  float burstMs = 0.0f;          // [0, 100]
+  float hardnessHz = 0.0f;       // [0, 192000] (0 = no strike filter of its own)
+  float jitterCents = 0.0f;      // [0, 100]
+  float decayScale = 1.0f;       // [0.01, 100]
+  float referenceMassKg = 0.0f;  // [0, 1e6] (0 = the modes do not follow the mass)
+  static constexpr std::uint32_t kMaxModes = 12;
+  // It rings (has modes, given or analyzed): its contacts sound the modal sound.
+  bool Rings() const { return !modes.empty() || !analyzeFile.empty(); }
+};
+bool ValidMaterialModal(const MaterialModal& m);
+
 struct Renumbering {
   std::vector<int> oldToNew;  // -1: removed
 };
@@ -62,7 +87,9 @@ struct MaterialResolution {
   std::uint32_t a = 0, b = 0;  // material numbers (a <= b)
   ContactKind kind = ContactKind::Impact;
   std::vector<std::string> events;  // event GUIDs that sound
-  std::string source;               // "pair", "single", "single+default", "default", "none"
+  // "pair", "modal" (Impact / Break when a material rings: the template, if set, in events),
+  // "single", "single+default", "default", "none"
+  std::string source;
 };
 
 class MaterialEditor {
@@ -83,6 +110,16 @@ class MaterialEditor {
   bool SetDefault(ContactKind k, const std::string& eventGuid);
   bool SetCurves(const std::string& material, const StrengthCurves& c);
   StrengthCurves Curves(const std::string& material) const;
+
+  // Modal properties ("modal"): HasModal false = none (Modal gives the defaults). SetModal refuses
+  // values out of range; an analyze object keeps its other members (modes, floorDb).
+  bool HasModal(const std::string& material) const;
+  MaterialModal Modal(const std::string& material) const;
+  bool SetModal(const std::string& material, const MaterialModal& m);
+  bool ClearModal(const std::string& material);
+  // The event a modal contact sound plays with ("modalTemplate": routing, 3D, limits). "" clears.
+  bool SetModalTemplate(const std::string& eventGuid);
+  std::string ModalTemplate() const;  // GUID or ""
 
   std::string Single(const std::string& material, ContactKind k) const;  // GUID or ""
   std::string Pair(const std::string& a, const std::string& b) const;

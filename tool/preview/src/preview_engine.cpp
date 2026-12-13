@@ -10,6 +10,7 @@
 #include "snd/core/core.hpp"
 #include "snd/internal/commands.hpp"
 #include "snd/livelink/wire.hpp"
+#include "snd/physics/contact_modal.hpp"
 #include "snd/tool/doc_build.hpp"
 
 namespace snd::tool::preview {
@@ -202,6 +203,82 @@ std::uint64_t PreviewEngine::Play(Id event, const EmitterPose* emitter) {
   }
   playing_.push_back(Playing{h.value, em.value, NextBlock()});
   return h.value;
+}
+
+// Material contact (D-255): the PHYS table of the given chunk (else of a loaded bank), resolved and computed by the physics
+// module's rule (contact_modal.hpp: the same code a game's physics runs), played 2D with the volume
+// and pitch a game's physics records.
+bool PreviewEngine::PlayContact(const ContactAudition& c, ContactOutcome* out) {
+  ContactOutcome local;
+  ContactOutcome& o = out != nullptr ? *out : local;
+  o = ContactOutcome{};
+  auto fail = [&](const std::string& m) {
+    o.error = m;
+    return false;
+  };
+  if (c.kind != ContactKind::Impact && c.kind != ContactKind::Break) return fail("only an impact or a break is previewed");
+  const std::uint32_t kind = c.kind == ContactKind::Impact ? SND_CONTACT_IMPACT : SND_CONTACT_BREAK;
+  auto material = [](std::uint32_t m) { return static_cast<std::uint16_t>(m < 0xFFFFu ? m : 0xFFFFu); };
+  core::System* s = host_->core_system();
+  phys::PhysContactSound snd;
+  snd_result found = SND_ERR_NOT_FOUND;
+  if (!c.phys.empty()) {
+    found = phys::ContactFromPhys(c.phys.data(), c.phys.size(), c.table, kind, material(c.materialA),
+                                  material(c.materialB), c.massA, c.massB, c.impulse, &snd);
+  }
+  for (const std::uint64_t b : banks_) {
+    if (!c.phys.empty()) break;
+    const void* data = nullptr;
+    std::uint64_t bytes = 0;
+    if (s->GetBankChunk(snd_bank_handle{b}, phys::kFourccPhysChunk, &data, &bytes) != SND_OK) continue;
+    found = phys::ContactFromPhys(data, bytes, c.table, kind, material(c.materialA), material(c.materialB), c.massA,
+                                  c.massB, c.impulse, &snd);
+    if (found != SND_ERR_NOT_FOUND) break;
+  }
+  if (found == SND_ERR_NOT_FOUND) return fail("the build has no such material table");
+  if (found != SND_OK) return fail("the bank's material table does not load");
+  o.volume = snd.volume;
+  o.velocity = snd.velocity;
+  o.belowThreshold = snd.belowThreshold;
+  auto volumePitch = [&](snd_playback_handle h, float volume, float pitch) {
+    if (volume != 1.0f) (void)s->SetParamPlayback(h, core::kParamPlaybackVolume, volume);
+    if (pitch != 1.0f) (void)s->SetParamPlayback(h, core::kParamPlaybackPitch, pitch);
+  };
+  switch (snd.stage) {
+    case SND_PHYSICS_STAGE_MODAL: {
+      o.stage = ContactStage::Modal;
+      o.modalTemplate = snd.modalTemplate;
+      o.modes = snd.modal.count;
+      o.brightnessHz = snd.modal.brightnessHz;
+      const snd_modal_desc d = phys::ToDesc(snd.modal, snd.modalTemplate);
+      const snd_playback_handle h = s->PlayModal(&d, snd_emitter_handle{0}, nullptr);
+      if (h.value == 0u) return fail("the modal sound did not start");
+      volumePitch(h, snd.volume, 1.0f);
+      o.playbacks.push_back(h.value);
+      break;
+    }
+    case SND_PHYSICS_STAGE_PAIR:
+    case SND_PHYSICS_STAGE_SINGLE:
+    case SND_PHYSICS_STAGE_DEFAULT:
+      o.stage = snd.stage == SND_PHYSICS_STAGE_PAIR     ? ContactStage::Pair
+                : snd.stage == SND_PHYSICS_STAGE_SINGLE ? ContactStage::Single
+                                                        : ContactStage::Default;
+      for (std::uint32_t i = 0; i < 2u; ++i) {
+        if (snd.event[i] == SND_ID_NONE) continue;
+        o.events.push_back(snd.event[i]);
+        const snd_playback_handle h = s->Play(snd.event[i], snd_emitter_handle{0}, nullptr);
+        if (h.value == 0u) continue;
+        volumePitch(h, snd.eventVolume[i], snd.eventPitch[i]);
+        o.playbacks.push_back(h.value);
+      }
+      if (o.playbacks.empty()) return fail("the contact's event did not start");
+      break;
+    default:
+      o.stage = ContactStage::Nothing;
+      return fail("nothing sounds for this contact");
+  }
+  for (const std::uint64_t h : o.playbacks) playing_.push_back(Playing{h, 0u, NextBlock()});
+  return true;
 }
 
 bool PreviewEngine::MoveEmitter(std::uint64_t playback, const EmitterPose& pose) {

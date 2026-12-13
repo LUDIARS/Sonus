@@ -1,13 +1,15 @@
 // Material table screen (design.md 9.1, 9.3, 11.1 マテリアル表エディタ): tables, materials with
 // their numbers (insert / move / remove renumber: the screen says how), single events per contact
 // kind, footsteps, the global defaults, the symmetric pair table (a window of 8 x 8 cells, scrolled),
-// the resolution of a contact with the fallbacks list, and the strength curves with a test input.
+// the resolution of a contact with the fallbacks list, the strength curves with a test input, the
+// materials' modal sound (the "Sound" tab, D-253) and the contact preview dialog (D-255).
 // Edits through MaterialEditor.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 #include "editor_util.hpp"
+#include "material_sound_view.hpp"
 #include "snd/tool/material_editor.hpp"
 #include "snd/tool/ui/app.hpp"
 #include "snd/tool/ui/editor_draw.hpp"
@@ -100,6 +102,13 @@ void MaterialProps(Kit& kit, const std::string& g, float x, float y, float w, fl
   const std::string m = mv->material;
   kit.Title("ma.p.title", m + " (number " + std::to_string(me.IndexOf(m)) + ")", x, y, w);
   y += 24.0f;
+  kit.Tabs("ma.p.tab", {"Events & strength", "Sound"}, mv->propsTab, [mv](std::uint32_t i) { mv->propsTab = i; }, x, y,
+           (w - 4.0f) * 0.5f);
+  y += 28.0f;
+  if (mv->propsTab == 1u) {
+    MaterialSound(kit, g, x, y, w, h);
+    return;
+  }
   for (int k = 0; k < 4; ++k) {
     const ContactKind kind = static_cast<ContactKind>(k);
     kit.PickField("ma.p.single" + std::to_string(k), kKinds[k], RefName(*d, "event", me.Single(m, kind), "(default)"), "Single event",
@@ -236,7 +245,8 @@ void PairsAndResolve(Kit& kit, const std::string& g, float x, float y, float w, 
                   x + static_cast<float>(k % 2) * (w * 0.5f), y, w * 0.5f - 4, 100);
     if (k % 2 == 1) y += kRow;
   }
-  y += 6.0f;
+  ModalTemplateRow(kit, g, x, y, w);
+  y += kRow + 6.0f;
   // Resolution of one contact.
   if (n == 0u) return;
   if (mv->a >= n) mv->a = 0;
@@ -262,7 +272,9 @@ void PairsAndResolve(Kit& kit, const std::string& g, float x, float y, float w, 
   std::string text = "-> " + res.source + ":";
   for (const std::string& e : res.events) text += " " + RefName(*d, "event", e);
   if (res.events.empty()) text += " no sound";
-  kit.Label("ma.res.text", text, x, y, w, 20, 0.55f);
+  kit.Label("ma.res.text", text, x, y, w - 130, 20, 0.55f);
+  kit.Action("ma.res.preview", "Preview contact...", [app, mv] { OpenContactPreview(*app, mv->a, mv->b); }, x + w - 124, y,
+             124);
   y += 24.0f;
   // Fallbacks (contacts that do not sound the materials' own events).
   const std::vector<MaterialResolution> fb = me.Fallbacks();
@@ -317,6 +329,7 @@ void DeclareMaterial(tela::Document& doc, ViewContext& ctx, float width, float h
   const float c4 = c3 + w3 + 8.0f;
   Panel(doc, "ma.pairs", c4, 0, std::max(120.0f, width - c4), height,
         [&] { PairsAndResolve(kit, g, 0, 0, std::max(100.0f, width - c4 - 12), height - 12); }, 6.0f);
+  ContactPreviewDialog(kit, g, width, height);
 }
 
 }  // namespace snd::tool::ui

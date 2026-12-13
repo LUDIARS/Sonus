@@ -29,6 +29,7 @@ snd_add_module(tool
     src/spatial_preview.cpp
     src/music_editor.cpp
     src/material_editor.cpp
+    src/material_modal.cpp
     src/patch_editor.cpp
     src/profiler_streams.cpp
     src/recording_report.cpp
@@ -43,6 +44,8 @@ add_library(Sonus::tool_core ALIAS sonus_tool)
 # recording_report.hpp names livelink types (ReplayInfo, ReplayDecision): a host that includes it
 # needs the live link's headers (contract types only; nothing to link).
 target_include_directories(sonus_tool INTERFACE ${PROJECT_SOURCE_DIR}/livelink/include)
+# preview.hpp names core types (output_profile.hpp: DeviceInput): its includers need core's headers.
+target_include_directories(sonus_tool INTERFACE ${PROJECT_SOURCE_DIR}/core/include)
 
 # Group P: the preview engine and the replay host (a runtime inside the tool, no Tela).
 add_subdirectory(preview)
@@ -74,6 +77,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/spatial_view.cpp
   ui/src/music_view.cpp
   ui/src/material_view.cpp
+  ui/src/material_sound_view.cpp
   ui/src/patch_view.cpp
   ui/src/replay_view.cpp
   ui/src/link_view.cpp

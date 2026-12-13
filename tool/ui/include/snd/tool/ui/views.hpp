@@ -125,6 +125,13 @@ struct MaterialView {
   std::uint32_t a = 0, b = 0; // materials of the resolution shown
   double impulse = 5.0, massKg = 1.0, speed = 1.0;
   std::string renumbered;     // the last renumbering, as text
+  std::uint32_t propsTab = 0;  // 0 events and strength curves, 1 sound (modal properties)
+  std::uint32_t modePage = 0;
+  // The contact preview dialog (D-255): two materials, their masses, the impulse and the kind.
+  bool contactOpen = false;
+  std::uint32_t contactA = 0, contactB = 0, contactKind = 0;  // contactKind: 0 impact, 1 break
+  double contactMassA = 1.0, contactMassB = 1.0, contactImpulse = 5.0;
+  std::string contactResult;  // what the last preview played
 };
 struct PatchView {
   std::string patch;

@@ -17,7 +17,7 @@ snd_apply_options(sonus_tool_preview)
 target_compile_features(sonus_tool_preview INTERFACE cxx_std_20)
 target_link_libraries(sonus_tool_preview
   PUBLIC sonus_tool sonus_contract
-  PRIVATE sonus sonus_core sonus_source sonus_music sonus_io sonus_codec sonus_dsp sonus_bank sonus_jobs
+  PRIVATE sonus sonus_physics sonus_core sonus_source sonus_music sonus_io sonus_codec sonus_dsp sonus_bank sonus_jobs
           sonus_livelink sonus_buildtool sonus_platform sonus_base)
 # The public headers name livelink and buildtool types (ReplayInfo, DocBuild).
 target_include_directories(sonus_tool_preview PUBLIC

@@ -35,7 +35,7 @@ namespace {
 constexpr float kRow = 26.0f;
 constexpr float kListW = 230.0f;
 namespace names = ::snd::buildtool::output_profile;
-namespace chk = ::snd::bank_format::check;
+namespace chk = ::snd::bank_format::check::detail;
 // The counts of the build tool's names tables (dense, in value order).
 constexpr std::uint32_t kKinds = static_cast<std::uint32_t>(std::size(names::kDeviceKinds));
 constexpr std::uint32_t kTransports = static_cast<std::uint32_t>(std::size(names::kTransports));
