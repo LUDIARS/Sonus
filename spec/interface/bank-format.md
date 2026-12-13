@@ -631,6 +631,10 @@ fileBytes     終端
   追従の時間 [0,10] 秒、値が来るまでの値 [−16,16]）、12 `random`（入力なし。引数 = 最小 [−16,16]、最大 [−16,16]。ボイスの種で決まる定数）。
   oscillator（1）と lowpass（5）は省略できる入力 b を取る（オクターブ。周波数・カットオフに 2^b を掛ける。255 なら従来どおり）。
   2.2 までのランタイムは minor が新しいバンクも読むが、新しい種類や b を使うプログラムは検証で `SND_ERR_CORRUPT` になる。
+  同じ 2.3 の段階 2（D-249）で種類 13〜19 を足した: 13 `bandpass`（a。中心 Hz [0,192000]、Q [0.1,64]）、14 `highpass`（a。カットオフ Hz）、
+  15 `phaseMod`（a。周波数 Hz、指数 [0,16]）、16 `ramp`（入力なし。始め・終わり [−16,16]、秒 [0,60]）、17 `shaper`（a。drive [0,64]）、
+  18 `delay`（a。秒 [0,1]、帰還 [−0.99,0.99]、ウェット [0,1]）、19 `comb`（a。周波数 Hz [1,20000]、帰還 [−0.999,0.999]、減衰 [0,1]）。
+  bandpass・highpass・phaseMod・comb は省略できる b（オクターブ）を取る。引数の範囲は binary32 で比べる。意味は `snd/types.h` の `SND_PATCH_*`。
 - `DSPN`: `DspPoolNeed { u64 instanceBytes; u32 instanceCount; u32 reserved; }`。`instanceBytes` は各 `EFFX.stateBytes` を
   64 に切り上げた和。DSP インスタンスプールの残りが足りなければ読み込み失敗（3.3）。
 - `PHYS`: 物理マテリアル表（9 章）。アプリケーションチャンク。
@@ -801,7 +805,7 @@ setup（`extra`）:
 | 2.0（契約 1.1） | 文書の追記のみ（版は 2.0 のまま）: 6.4 標準エフェクトの種別 ID、6.5 組み込みコーデックのバイト配置 |
 | 2.1（D-07） | 追加のみ（minor）: `SYNP` の任意列 9〜16（`density`〜`gateFrames`。無い列は既定値で埋める）、`CurveTarget` の `GrainDensity`〜`GrainPitchJitterCents`（12〜15。10・11 は D-01 の予約）、`CurveCompose::AddLinear`（5）、`PTCH` v1 の中身（§6.2）。2.0 のランタイムは新しい列を無視して読める。版の検査は major だけなので 2.0 のバンクも 2.1 のランタイムで読める |
 | 2.2（D-233） | 追加のみ（minor）: 任意のテーブルチャンク `OPRF`（出力プロファイル、13 列、§6）、`NameKind` の 8（出力プロファイル）。`OPRF` は `ALIS` の後ろに足したので既存のチャンクの番号と書く順は変わらない。2.1 のランタイムは `OPRF` を未知のチャンクとして読み飛ばす。`OPRF` の無いバンク（2.1 以前のものを含む）はプロファイルの行が 0 で、今までどおり動く |
-| 2.3（D-246・D-247） | 追加のみ（minor）: `PTCH` v1 の種類 11 `input`・12 `random`、oscillator / lowpass の入力 b（§6.2）、`CurveTarget` の 16〜23（Patch の入力 0〜7）。2.2 のランタイムは新しい種類を検証で拒否する |
+| 2.3（D-246・D-247・D-249） | 追加のみ（minor）: `PTCH` v1 の種類 11 `input`・12 `random`・13〜19（段階 2）、oscillator / lowpass と段階 2 の音程を持つ種類の入力 b（§6.2）、`CurveTarget` の 16〜23（Patch の入力 0〜7）。2.2 のランタイムは新しい種類を検証で拒否する |
 | 2.0（Opus、D-57） | 文書の追記のみ（版は 2.0 のまま）: 6.5 に Opus のバイト配置と setup（`ASST.extra*`）。チャンク・列・列挙値は変えない（`OPUS` の fourcc は 1.0 から列挙にある）。setup に自前の版（1）を持つ |
 
 ## 8. 読み込み時の検証（bank モジュールの完了条件）

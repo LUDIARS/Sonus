@@ -105,8 +105,9 @@ SND_TEST(IndepPatch, InvalidByteSlicesAreRejectedByValidatorAndStart) {
       case 0:
         blob[53] = static_cast<std::uint8_t>(2 + (state % 254));
         break;
-      case 1:  // an unknown opcode: past Random (12) since 1.4 (D-246, D-247); 11.. before
-        blob[32] = static_cast<std::uint8_t>(13 + (state % 243));
+      case 1:  // an unknown opcode: past Comb (19) since 1.4 stage 2 (D-249); past Random (12) in
+               // 1.4 stage 1 (D-246, D-247); 11.. before
+        blob[32] = static_cast<std::uint8_t>(20 + (state % 236));
         break;
       case 2: {  // infinity or NaN in a used arg
         const auto bits = 0x7f800000u | (state & 0x7fffffu);
@@ -316,8 +317,8 @@ SND_TEST(IndepPatch, InputRandomAndModulationValidation) {
   SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Oscillator, 255, 1, 440), {PatchOp::Output, 1}}).empty());
   SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Clip, 0, 0, 1), {PatchOp::Output, 1}}).empty());
   SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Constant, 255, 0), {PatchOp::Output, 1}}).empty());
-  // An op past Random is not one.
-  SND_CHECK(Program({Op(static_cast<PatchOp>(13)), {PatchOp::Output, 0}}).empty());
+  // An op past the last one (Comb, 19, since stage 2; Random, 12, in stage 1) is not one.
+  SND_CHECK(Program({Op(static_cast<PatchOp>(20)), {PatchOp::Output, 0}}).empty());
 }
 
 SND_TEST(IndepPatch, InputTakesTheFirstValueThenGlides) {

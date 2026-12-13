@@ -45,16 +45,20 @@ float ModValue(const PatchVoice& v, unsigned i, unsigned rate, std::uint64_t t) 
   return static_cast<float>(std::sin(kTau * static_cast<std::uint32_t>(cycles) / kScale));
 }
 
-void Advance(PatchVoice& v, std::uint64_t frames, double pitch, bool seek) noexcept {
+void Advance(PatchVoice& v, float* delay, std::uint64_t frames, double pitch, bool seek) noexcept {
   const auto start = seek ? 0 : v.frame;
   const auto end = v.finiteDuration ? std::min(Plus(start, frames), v.end) : Plus(start, frames);
   for (unsigned i = 0; i < v.count; ++i) {
     auto& s = v.state[i];
-    if (v.nodes[i].op == PatchOp::Oscillator)
+    const auto op = v.nodes[i].op;
+    if (op == PatchOp::Oscillator || op == PatchOp::PhaseMod)
       s.phase = (seek ? s.initialPhase : s.phase) +
                 static_cast<std::uint32_t>((end - start) * Increment(s, pitch));
     s.filter = 0;  // no unbounded filter-history replay on a virtual return
+    s.band = 0;
   }
+  // 1.4 stage 2: the delay lines restart silent, like the filters.
+  if (delay) std::fill_n(delay, kPatchDelayFrames, 0.0f);
   v.frame = end;
   v.refresh = true;
 }
@@ -63,7 +67,30 @@ double LowpassCoefficient(double hz, unsigned rate) noexcept {
   return -std::expm1(-kTau * std::min(hz / rate, 0.5));
 }
 
-float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const PatchInputs& in) noexcept {
+// 1.4 stage 2 (D-249): the TPT state variable filter's a1..a3 for a centre and Q.
+void BandpassCoefficients(PatchState& s, double hz, double q, unsigned rate) noexcept {
+  const double g = std::tan(kTau * 0.5 * std::clamp(hz / rate, 0.0, 0.49));
+  s.k = 1.0 / q;
+  s.coefficient = 1.0 / (1.0 + g * (g + s.k));
+  s.c2 = g * s.coefficient;
+  s.c3 = g * s.c2;
+}
+
+// The modulation input's octaves, or 0 without one.
+double Octaves(const PatchNode& n, const float* values) noexcept {
+  return n.b == kPatchNoInput ? 0.0 : static_cast<double>(values[n.b]);
+}
+
+// Reads a node's delay line `delayFrames` behind its write position, linearly interpolated.
+double ReadLine(const float* line, const PatchState& s, double delayFrames) noexcept {
+  const double d = std::clamp(delayFrames, 1.0, static_cast<double>(s.length - 1u));
+  const auto whole = static_cast<std::uint32_t>(d);
+  const double frac = d - whole;
+  const auto at = [&](std::uint32_t back) { return static_cast<double>(line[(s.write + s.length - back) % s.length]); };
+  return at(whole) + (at(whole + 1u < s.length ? whole + 1u : whole) - at(whole)) * frac;
+}
+
+float Evaluate(PatchVoice& v, float* values, float* delay, double pitch, unsigned rate, const PatchInputs& in) noexcept {
   const auto sub = static_cast<unsigned>(v.frame % kModStep);
   for (unsigned i = 0; i < v.count; ++i) {
     const auto& n = v.nodes[i];
@@ -130,6 +157,75 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const 
       case PatchOp::Random:  // 1.4 (D-247): fixed at Prepare
         value = s.modStart;
         break;
+      // 1.4 stage 2 (D-249)
+      case PatchOp::Bandpass: {
+        if (n.b != kPatchNoInput && values[n.b] != s.modulation) {
+          s.modulation = values[n.b];
+          BandpassCoefficients(s, static_cast<double>(n.arg[0]) * std::exp2(static_cast<double>(s.modulation)),
+                               static_cast<double>(n.arg[1]), rate);
+        }
+        const double v3 = values[n.a] - s.band;
+        const double v1 = s.coefficient * s.filter + s.c2 * v3;
+        const double v2 = s.band + s.c2 * s.filter + s.c3 * v3;
+        s.filter = 2 * v1 - s.filter;
+        s.band = 2 * v2 - s.band;
+        value = static_cast<float>(s.k * v1);
+        break;
+      }
+      case PatchOp::Highpass:
+        if (n.b != kPatchNoInput && values[n.b] != s.modulation) {
+          s.modulation = values[n.b];
+          s.coefficient = LowpassCoefficient(static_cast<double>(n.arg[0]) * std::exp2(static_cast<double>(s.modulation)), rate);
+        }
+        s.filter += s.coefficient * (values[n.a] - s.filter);
+        value = static_cast<float>(values[n.a] - s.filter);
+        break;
+      case PatchOp::PhaseMod: {
+        const auto increment = Increment(s, pitch * std::exp2(Octaves(n, values)));
+        const double cycles = s.phase / kScale + static_cast<double>(n.arg[1]) * values[n.a];
+        value = static_cast<float>(std::sin(kTau * (cycles - std::floor(cycles))));
+        s.phase += increment;
+        break;
+      }
+      case PatchOp::Ramp: {
+        const auto length = Duration(n.arg[2], rate);
+        const double t = length == 0 ? 1.0 : std::min(1.0, static_cast<double>(v.frame) / static_cast<double>(length));
+        value = static_cast<float>(n.arg[0] + (static_cast<double>(n.arg[1]) - n.arg[0]) * t);
+        break;
+      }
+      case PatchOp::Shaper:
+        value = n.arg[0] == 0 ? values[n.a]
+                              : static_cast<float>(std::tanh(static_cast<double>(n.arg[0]) * values[n.a]) * s.c2);
+        break;
+      case PatchOp::Delay: {
+        if (!delay || s.length < 2u) {
+          value = values[n.a];
+          break;
+        }
+        float* line = delay + s.line;
+        const double wet = s.frames == 0 ? values[n.a] : line[(s.write + s.length - s.frames) % s.length];
+        line[s.write] = static_cast<float>(std::clamp(values[n.a] + n.arg[1] * wet, -16.0, 16.0));
+        s.write = (s.write + 1u) % s.length;
+        value = static_cast<float>(values[n.a] + (wet - values[n.a]) * n.arg[2]);
+        break;
+      }
+      case PatchOp::Comb: {
+        if (!delay || s.length < 2u) {
+          value = values[n.a];
+          break;
+        }
+        float* line = delay + s.line;
+        const double hz = static_cast<double>(n.arg[0]) * pitch * std::exp2(Octaves(n, values));
+        const double d = ReadLine(line, s, hz > 0 ? rate / hz : static_cast<double>(s.length));
+        // Damping averages the delayed sample with the previous one (Karplus-Strong at 1).
+        const double damped = d + (s.filter - d) * 0.5 * n.arg[2];
+        s.filter = d;
+        const double y = std::clamp(values[n.a] + n.arg[1] * damped, -16.0, 16.0);
+        line[s.write] = static_cast<float>(y);
+        s.write = (s.write + 1u) % s.length;
+        value = static_cast<float>(y);
+        break;
+      }
     }
     values[i] = std::clamp(value, -16.f, 16.f);
   }
@@ -139,7 +235,7 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const 
 }
 }  // namespace
 
-bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStartResult&) noexcept {
+bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStartResult& result) noexcept {
   const auto& p = *static_cast<const PatchParams*>(rq.params);
   v.count = DecodePatch(p.program, p.programBytes, v.nodes);
   if (!v.count) return false;
@@ -160,6 +256,14 @@ bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStart
       // One-pole glide reaching 1 - 1/e of a step in arg1 seconds; 0 = no glide.
       s.input = n.arg[2];
       s.coefficient = n.arg[1] > 0 ? -std::expm1(-1.0 / (static_cast<double>(n.arg[1]) * rate_)) : 1.0;
+    } else if (n.op == PatchOp::Bandpass) {
+      BandpassCoefficients(s, static_cast<double>(n.arg[0]), static_cast<double>(n.arg[1]), rate_);
+    } else if (n.op == PatchOp::Highpass) {
+      s.coefficient = LowpassCoefficient(static_cast<double>(n.arg[0]), rate_);
+    } else if (n.op == PatchOp::PhaseMod) {
+      s.baseDt = static_cast<double>(n.arg[0]) / rate_;
+    } else if (n.op == PatchOp::Shaper && n.arg[0] != 0) {
+      s.c2 = 1.0 / std::tanh(static_cast<double>(n.arg[0]));
     } else if (n.op == PatchOp::Random) {
       const double u = (static_cast<double>(NoiseKind::White(s.key, 0)) + 1.0) * 0.5;
       s.modStart = static_cast<float>(static_cast<double>(n.arg[0]) + (static_cast<double>(n.arg[1]) - static_cast<double>(n.arg[0])) * u);
@@ -169,14 +273,64 @@ bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStart
       v.end = std::max(v.end, Plus(end, (kModStep - end % kModStep) % kModStep));
     }
   }
-  Advance(v, rq.startFrame, 1, true);
+  // 1.4 stage 2 (D-249): Delay / Comb share one block of delay memory, split evenly.
+  unsigned lines = 0;
+  for (unsigned i = 0; i < v.count; ++i)
+    lines += v.nodes[i].op == PatchOp::Delay || v.nodes[i].op == PatchOp::Comb ? 1u : 0u;
+  if (lines != 0) {
+    const auto block = delaySlots_.Pop();
+    if (block == kNone) {
+      result.endDetail = SND_END_DETAIL_VOICE_LIMIT;
+      return false;
+    }
+    v.delayBlock = block;
+    const std::uint32_t share = kPatchDelayFrames / lines;
+    std::uint32_t next = 0;
+    for (unsigned i = 0; i < v.count; ++i) {
+      const auto& n = v.nodes[i];
+      if (n.op != PatchOp::Delay && n.op != PatchOp::Comb) continue;
+      auto& s = v.state[i];
+      s.line = next;
+      s.length = share;
+      next += share;
+      if (n.op == PatchOp::Delay) {
+        const double frames = std::round(static_cast<double>(n.arg[0]) * rate_);
+        s.frames = static_cast<std::uint32_t>(std::min(frames, static_cast<double>(share - 1u)));
+      }
+    }
+  }
+  Advance(v, DelayOf(v), rq.startFrame, 1, true);
+  return true;
+}
+
+void PatchKind::Retire(PatchVoice& v) noexcept {
+  if (v.delayBlock < delaySlots_.cap) delaySlots_.Push(v.delayBlock);
+  v.delayBlock = 0xFFFFFFFFu;
+}
+
+std::size_t PatchKind::PoolBytes(const SourceLimits& limits) const noexcept {
+  Carver measure{nullptr, ResidentSynth::PoolBytes(limits), 0};
+  const std::size_t blocks = std::min<std::size_t>(kPatchDelayVoices, limits.maxVoices);
+  measure.Take<float>(blocks * kPatchDelayFrames);
+  measure.Take<SlotIndex>(blocks);
+  return measure.used;
+}
+
+bool PatchKind::Init(void* pool, std::size_t bytes, const SourceLimits& limits, const SourceServices& services) noexcept {
+  if (!ResidentSynth::Init(pool, bytes, limits, services)) return false;
+  Carver tail{static_cast<std::uint8_t*>(pool), ResidentSynth::PoolBytes(limits), bytes};
+  const auto blocks = static_cast<std::uint32_t>(std::min<std::size_t>(kPatchDelayVoices, limits.maxVoices));
+  delay_ = tail.Take<float>(std::size_t{blocks} * kPatchDelayFrames);
+  auto* slots = tail.Take<SlotIndex>(blocks);
+  if (!tail.ok || !delay_ || !slots) return false;
+  delaySlots_.Bind(slots, blocks);
   return true;
 }
 
 void PatchKind::Control(const SourceControlOp* ops, std::uint32_t count) noexcept {
   for (unsigned i = 0; i < count; ++i) {
     auto* v = Get(ops[i].sourceSlot);
-    if (v && ops[i].op == ControlOp::Seek) Advance(*v, ops[i].frame, 1, true);
+    if (v && ops[i].op == ControlOp::Seek) Advance(*v, DelayOf(*v), ops[i].frame, 1, true);
   }
 }
 void PatchKind::AdvanceVirtual(const AdvanceItem* items, std::uint32_t count,
@@ -189,7 +343,7 @@ void PatchKind::AdvanceVirtual(const AdvanceItem* items, std::uint32_t count,
       status[i].ended = 1;
       continue;
     }
-    if (a.outputFrames) Advance(*v, a.outputFrames, std::isfinite(a.pitch) ? a.pitch : 0, false);
+    if (a.outputFrames) Advance(*v, DelayOf(*v), a.outputFrames, std::isfinite(a.pitch) ? a.pitch : 0, false);
     a.playhead->frame = v->frame;
     status[i].ended = v->finiteDuration && v->frame == v->end;
   }
@@ -220,12 +374,12 @@ void PatchKind::RenderBatch(const source::RenderBatch& batch, VoiceRenderStatus*
         for (unsigned f = 0; f < frames; ++f) {
           const auto at = it.frameOffset + f;
           const double position = double(at) / std::max(1u, batch.block.frames);
-          const auto y = Evaluate(*v, values, Modulation(it.pitch, position), rate_, it.patchInputs);
+          const auto y = Evaluate(*v, values, DelayOf(*v), Modulation(it.pitch, position), rate_, it.patchInputs);
           for (unsigned c = 0; c < std::min(it.channels, kMaxChannels); ++c) it.out[c][at] = y;
         }
         scratch->used = mark;
       } else {
-        Advance(*v, frames, Modulation(it.pitch, 1), false);
+        Advance(*v, DelayOf(*v), frames, Modulation(it.pitch, 1), false);
         st.starved = 1;  // core zeroes all outputs before it calls a source
       }
     }

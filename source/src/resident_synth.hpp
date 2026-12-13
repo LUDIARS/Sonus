@@ -1,5 +1,7 @@
 // Shared fixed-capacity lifecycle for resident synthesis. Core holds every slot
 // a late worker can still touch (D-43). Only the audio thread touches the free list.
+// Thread-safety: audio-thread-only for Start / Release / the free lists; RenderBatch runs on
+// RT workers, one voice per worker; the std::atomic live count is read from any thread.
 #ifndef SND_SOURCE_RESIDENT_SYNTH_HPP
 #define SND_SOURCE_RESIDENT_SYNTH_HPP
 #include <algorithm>
@@ -63,6 +65,7 @@ class ResidentSynth : public ISourceKind {
   void Release(const SlotIndex* ids, std::uint32_t count) noexcept final {
     for (std::uint32_t i = 0; i < count; ++i) {
       if (auto* v = Get(ids[i])) {
+        static_cast<Derived*>(this)->Retire(*v);
         v->live = false;
         slots_.Push(ids[i]);
         live_.fetch_sub(1, std::memory_order_relaxed);
@@ -79,6 +82,9 @@ class ResidentSynth : public ISourceKind {
   std::uint32_t LiveInstances() const noexcept { return live_.load(std::memory_order_relaxed); }
 
  protected:
+  // Called on the audio thread when a live voice is released (a kind that holds per-voice
+  // memory outside the voice gives it back here).
+  void Retire(Voice&) noexcept {}
   Voice* Get(SlotIndex i) noexcept {
     return i < slots_.cap && voices_[i].live ? &voices_[i] : nullptr;
   }

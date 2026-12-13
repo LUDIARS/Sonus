@@ -79,3 +79,14 @@ snd_add_test(buildtool_indep_output_profile_test
   SOURCES indep_output_profile_test.cpp
   LINK sonus_buildtool sonus_bank sonus_mocks)
 set_tests_properties(buildtool_indep_output_profile_test PROPERTIES TIMEOUT 600)
+
+# Inline Patch programs with the contract 1.4 nodes (D-246, D-247, D-249).
+snd_add_test(buildtool_patch_inline_test
+  SOURCES patch_inline_test.cpp
+  LINK sonus_buildtool sonus_mocks)
+target_include_directories(buildtool_patch_inline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+# The waveform / synth data size of each built bank (D-250).
+snd_add_test(buildtool_data_size_test
+  SOURCES data_size_test.cpp
+  LINK sonus_buildtool sonus_mocks)
