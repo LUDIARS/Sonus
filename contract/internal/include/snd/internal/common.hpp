@@ -205,7 +205,10 @@ struct VoiceRenderStatus {
   std::uint8_t ended;    // source reached its end (non-looping)
   std::uint8_t starved;  // stream / callback ring ran dry this block
   std::uint8_t late;     // chunk missed the deadline (2.3)
-  std::uint8_t reserved;
+  // 1.4 (D-240), was `reserved` (always 0): with ended = 1, why the source stopped early.
+  // A snd_end_detail value (SND_END_DETAIL_STREAM_IO, SND_END_DETAIL_DECODE); 0 = it
+  // reached its end. Core ends the playback with SND_END_ERROR and this detail.
+  std::uint8_t endDetail;
   std::uint32_t framesRendered;
 };
 static_assert(sizeof(VoiceRenderStatus) == 8);

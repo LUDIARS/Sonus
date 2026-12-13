@@ -175,9 +175,9 @@ SND_TEST(IndepSourceCore, CacheDoesNotServeTheAudioOfAnUnloadedBank) {
   }
 }
 
-// Spec gap (reported, not a defect test): a stream whose reads fail after the
-// start ends; VoiceRenderStatus has no error field, so core cannot learn that
-// it was SND_END_ERROR / SND_END_DETAIL_STREAM_IO. Prints what the game sees.
+// D-240 (contract 1.4): a stream whose reads fail after the start (mid-stream,
+// or a file that cannot be opened) ends with SND_END_ERROR /
+// SND_END_DETAIL_STREAM_IO, not SND_END_COMPLETED (VoiceRenderStatus::endDetail).
 SND_TEST(IndepSourceCore, StreamIoErrorAfterTheStartEndReason) {
   AssetSpec a;
   a.name = "e";
@@ -203,6 +203,10 @@ SND_TEST(IndepSourceCore, StreamIoErrorAfterTheStartEndReason) {
   SND_REQUIRE(ee != nullptr && eg != nullptr);
   std::printf("  read error mid-stream: reason %u detail %u; missing file: reason %u detail %u\n", ee->reason, ee->detail,
               eg->reason, eg->detail);
+  SND_CHECK_EQ(ee->reason, SND_END_ERROR);
+  SND_CHECK_EQ(ee->detail, SND_END_DETAIL_STREAM_IO);
+  SND_CHECK_EQ(eg->reason, SND_END_ERROR);
+  SND_CHECK_EQ(eg->detail, SND_END_DETAIL_STREAM_IO);
 }
 
 // D1-D7 with threads: IO thread, 2 workers, 2 RT workers. Random play / stop,

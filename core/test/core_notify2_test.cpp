@@ -228,3 +228,39 @@ SND_TEST(CoreNotify2, ClipMarkersReachOnMarker) {
     SND_CHECK_MSG(d == 0, "marker %u at %+lld frames", static_cast<unsigned>(i), static_cast<long long>(d));
   }
 }
+
+// D-240 (contract 1.4): a source that stops on an error (VoiceRenderStatus::endDetail) ends the
+// playback with SND_END_ERROR and that detail, even when another voice of the same playback reached
+// its end; a playback being stopped keeps SND_END_STOPPED; the others still end COMPLETED.
+SND_TEST(CoreNotify2, SourceErrorEndsThePlaybackWithError) {
+  snd_config cfg = SmallConfig();
+  Harness h(cfg);
+  h.sample.errorAssetFrames.store(1500u);
+  h.sample.errorDetail.store(SND_END_DETAIL_DECODE);
+  TestBank b = BasicBank();
+  b.assets.push_back(TAsset{HashId("bad"), 1, 48000, Constant(1500, 0.1f), 0, 0});
+  b.assets.push_back(TAsset{HashId("good"), 1, 48000, Constant(1000, 0.1f), 0, 0});
+  b.assets.push_back(TAsset{HashId("long"), 1, 48000, Constant(400000, 0.1f), 0, 0});
+  TEvent bad = SimpleEvent("Bad", 0);
+  TEvent good = SimpleEvent("Good", 1);
+  TEvent both = SimpleEvent("Both", 0);  // two tracks: the bad asset and the good one
+  both.tracks.push_back(both.tracks[0]);
+  both.tracks[1].clips[0].target = 1;
+  TEvent stopBad = SimpleEvent("StopBad", 0);
+  stopBad.tracks.push_back(stopBad.tracks[0]);
+  stopBad.tracks[1].clips[0].target = 2;  // keeps the playback alive until the stop
+  b.events = {bad, good, both, stopBad};
+  h.Load("b", b.Build(HashId("B")));
+  const snd_playback_handle pBad = Play(h, "Bad");
+  const snd_playback_handle pGood = Play(h, "Good");
+  const snd_playback_handle pBoth = Play(h, "Both");
+  const snd_playback_handle pStop = Play(h, "StopBad");
+  h.Steps(20);
+  h.sys->Stop(pStop, 0.0f, nullptr);
+  h.Steps(10);
+  SND_CHECK(h.ends.Has(pBad, SND_END_ERROR, SND_END_DETAIL_DECODE));
+  SND_CHECK(h.ends.Has(pGood, SND_END_COMPLETED, SND_END_DETAIL_NONE));
+  SND_CHECK(h.ends.Has(pBoth, SND_END_ERROR, SND_END_DETAIL_DECODE));
+  SND_CHECK(h.ends.Has(pStop, SND_END_STOPPED, SND_END_DETAIL_NONE));
+  for (snd_playback_handle p : {pBad, pGood, pBoth, pStop}) SND_CHECK_EQ(h.ends.CountOf(p), 1u);
+}

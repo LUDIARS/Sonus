@@ -468,6 +468,7 @@ struct PlaybackPriv {
   // its actions were looked ahead with (scheduled plays), a StopEvent action's clock.
   std::uint64_t actionHorizon;
   std::uint32_t lastVoiceDetail;  // why the last contributing voice ended, before any steal fade tail
+  std::uint32_t errorDetail;      // 1.4 (D-240): first VoiceRenderStatus::endDetail of an ended voice (0 = none)
   std::uint64_t actionOnlyEnd;  // exclusive track frame of the last effective action (zero for other events)
   std::uint64_t trackTime;
   ClockSample actionStart;

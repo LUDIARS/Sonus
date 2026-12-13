@@ -65,10 +65,10 @@
 //   - Stream file header (bank-format.md 6.3): magic, version, codec, channels,
 //     sampleRate, assetId, totalFrames, dataOffset and dataBytes (the size the
 //     codec needs) are checked; a short read inside the data is an IO error.
-//   - Errors after the start (IO, decode) end the voice through `ended`: core
-//     cannot tell them from a normal end (VoiceRenderStatus has no reason; the
-//     game sees SND_END_COMPLETED). Counted in RuntimeStats::streamIoErrors /
-//     decodeErrors. Planned: an end reason in VoiceRenderStatus (contract 1.2).
+//   - Errors after the start (IO, decode) end the voice through `ended` with
+//     VoiceRenderStatus::endDetail = SND_END_DETAIL_STREAM_IO / _DECODE (1.4,
+//     D-240): the game sees SND_END_ERROR with that detail. Counted in
+//     RuntimeStats::streamIoErrors / decodeErrors.
 //   - Stream table columns (D-45): ringWrite / ringRead ARE the ring positions;
 //     readPos mirrors StreamChannel::ReadPos() (written by the decode job, the
 //     channel's consumer, as the IO side's value).

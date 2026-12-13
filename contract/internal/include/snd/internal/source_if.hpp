@@ -67,9 +67,10 @@
 // core sending no Control op to a held voice (D-43: no system touches a held
 // voice's render state), which core guarantees.
 //
-// Errors after the start (stream IO, decode) can only end a voice through
-// VoiceRenderStatus::ended: core reports such a playback as completed. An end
-// reason in VoiceRenderStatus is planned for contract 1.2 (api stage).
+// Errors after the start (stream IO, decode) end a voice through
+// VoiceRenderStatus::ended with VoiceRenderStatus::endDetail set to the
+// snd_end_detail of the error (1.4, D-240); core ends the playback with
+// SND_END_ERROR and that detail. endDetail 0 = the source reached its end.
 #ifndef SND_INTERNAL_SOURCE_IF_HPP
 #define SND_INTERNAL_SOURCE_IF_HPP
 
