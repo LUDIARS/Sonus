@@ -382,7 +382,23 @@ typedef struct snd_synth_desc {
  *   INPUT        (1.4, D-246) game value arg0 (index 0..7, an integer), glide arg1 seconds
  *                [0, 10], arg2 = the value until the game sets one [-16, 16]
  *   RANDOM       (1.4, D-247) arg0 + (arg1 - arg0) * u, u in [0, 1) fixed per voice by the
- *                play's seed; arg0, arg1 in [-16, 16] */
+ *                play's seed; arg0, arg1 in [-16, 16]
+ * 1.4 stage 2 (D-249). b (optional) on BANDPASS, HIGHPASS, PHASE_MOD and COMB adds octaves:
+ *   BANDPASS     a filtered, arg0 centre Hz [0, 192000], arg1 Q [0.1, 64]; gain 1 at the centre
+ *   HIGHPASS     a filtered, arg0 cutoff Hz [0, 192000] (one pole)
+ *   PHASE_MOD    sine at arg0 Hz [0, 192000] whose phase moves by a x arg1 cycles (FM);
+ *                arg1 index [0, 16]
+ *   RAMP         arg0 to arg1 [-16, 16] in a straight line over arg2 seconds [0, 60], then arg1
+ *                (into an oscillator's b: a pitch envelope in octaves)
+ *   SHAPER       tanh(arg0 x a) / tanh(arg0), arg0 drive [0, 64]; 0 passes a through
+ *   DELAY        a delayed by arg0 seconds [0, 1], feedback arg1 [-0.99, 0.99], wet arg2 [0, 1]
+ *   COMB         a plus its past output delayed by 1 / arg0 seconds (arg0 Hz [1, 20000]) times
+ *                feedback arg1 [-0.999, 0.999], low-passed by damping arg2 [0, 1] (a plucked
+ *                string when a is a short burst of noise)
+ *   A voice's DELAY and COMB nodes share SND_PATCH_DELAY_FRAMES frames of delay memory, split
+ *   evenly; a longer delay is held at the node's share. At most SND_PATCH_DELAY_VOICES voices
+ *   with such nodes play at once; the next one ends with SND_END_REJECTED /
+ *   SND_END_DETAIL_VOICE_LIMIT. */
 #define SND_PATCH_CONSTANT 0u
 #define SND_PATCH_OSCILLATOR 1u
 #define SND_PATCH_WHITE_NOISE 2u
@@ -396,6 +412,15 @@ typedef struct snd_synth_desc {
 #define SND_PATCH_OUTPUT 10u
 #define SND_PATCH_INPUT 11u
 #define SND_PATCH_RANDOM 12u
+#define SND_PATCH_BANDPASS 13u   /* 1.4 stage 2 (D-249) */
+#define SND_PATCH_HIGHPASS 14u
+#define SND_PATCH_PHASE_MOD 15u
+#define SND_PATCH_RAMP 16u
+#define SND_PATCH_SHAPER 17u
+#define SND_PATCH_DELAY 18u
+#define SND_PATCH_COMB 19u
+#define SND_PATCH_DELAY_FRAMES 4096u
+#define SND_PATCH_DELAY_VOICES 32u
 typedef struct snd_patch_node {
   uint8_t op;       /* SND_PATCH_* */
   uint8_t a, b;     /* inputs: indices of earlier nodes, or SND_PATCH_NO_INPUT */

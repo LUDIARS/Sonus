@@ -49,14 +49,20 @@ SND_TEST(Contract14, PatchNodeAndOpcodes) {
   const std::uint32_t ops[] = {SND_PATCH_CONSTANT, SND_PATCH_OSCILLATOR, SND_PATCH_WHITE_NOISE, SND_PATCH_ADD,
                                SND_PATCH_MULTIPLY, SND_PATCH_LOWPASS,    SND_PATCH_ADSR,        SND_PATCH_LFO,
                                SND_PATCH_RANDOM_HOLD, SND_PATCH_CLIP,    SND_PATCH_OUTPUT,      SND_PATCH_INPUT,
-                               SND_PATCH_RANDOM};
+                               SND_PATCH_RANDOM,
+                               // stage 2 (D-249)
+                               SND_PATCH_BANDPASS, SND_PATCH_HIGHPASS, SND_PATCH_PHASE_MOD, SND_PATCH_RAMP,
+                               SND_PATCH_SHAPER, SND_PATCH_DELAY, SND_PATCH_COMB};
   for (std::uint32_t i = 0; i < std::size(ops); ++i) SND_CHECK_EQ(ops[i], i);
   SND_CHECK_EQ(static_cast<std::uint32_t>(pt::PatchOp::Input), SND_PATCH_INPUT);
   SND_CHECK_EQ(static_cast<std::uint32_t>(pt::PatchOp::Random), SND_PATCH_RANDOM);
   SND_CHECK_EQ(std::size(pt::kOps), std::size(ops));
-  // The modulation input is an oscillator / lowpass feature only.
+  static_assert(SND_PATCH_DELAY_FRAMES == pt::kPatchDelayFrames &&
+                SND_PATCH_DELAY_VOICES == snd::source::kPatchDelayVoices);
+  // The modulation input: oscillator / lowpass (D-246) and the pitched stage-2 nodes (D-249).
   for (std::uint32_t i = 0; i < std::size(pt::kOps); ++i) {
-    const bool modulated = i == SND_PATCH_OSCILLATOR || i == SND_PATCH_LOWPASS;
+    const bool modulated = i == SND_PATCH_OSCILLATOR || i == SND_PATCH_LOWPASS || i == SND_PATCH_BANDPASS ||
+                           i == SND_PATCH_HIGHPASS || i == SND_PATCH_PHASE_MOD || i == SND_PATCH_COMB;
     SND_CHECK_EQ(pt::kOps[i].modulation, modulated);
   }
   // The curve targets of the eight inputs.

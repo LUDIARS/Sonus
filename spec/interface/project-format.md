@@ -211,6 +211,9 @@ Patch では名前付きグラフの `patch` 参照か、[D-06](../handoff/paral
 `output` を指定する。`gateFrames` は内部レートでのノート長（既定 0）。
 `nodes` の `op` には 2.3 で `input`（`args`: 番号 0〜7 の整数、追従の秒 0..10、既定値 −16..16）と `random`（`args`: 最小、最大。
 ボイスの種で決まる定数）を足した。`oscillator` と `lowpass` は `inputs` を 1 つ多く書くと、その最後の入力が変調（オクターブ、2^値 を掛ける）になる。
+段階 2（D-249）の `op`: `bandpass`（`args`: 中心 Hz、Q）、`highpass`（カットオフ Hz）、`phaseMod`（周波数 Hz、指数。`inputs` の最初が位相を動かす）、
+`ramp`（始め、終わり、秒）、`shaper`（drive）、`delay`（秒、帰還、ウェット）、`comb`（周波数 Hz、帰還、減衰）。`bandpass`・`highpass`・`phaseMod`・`comb` も
+変調の入力を 1 つ多く取れる。範囲は bank-format.md §6.2。
 
 **action**: `{timeMs, action: play|stop|setParameter|applySnapshot, target（Event / parameter / snapshot の参照）, value}`。
 

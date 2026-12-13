@@ -104,6 +104,11 @@ int main(int argc, char** argv) {
     for (const snd::buildtool::BuiltBank& b : r.banks) {
       std::printf("%s %s (%llu bytes, content %016llx)\n", b.written ? "wrote    " : "unchanged", b.path.c_str(),
                   static_cast<unsigned long long>(b.bytes), static_cast<unsigned long long>(b.contentHash));
+      // 1.4 stage 2 (D-250): recorded waveform data against sound as computable data.
+      std::printf("          waveform %llu bytes (%u assets, %u streamed), synth %llu bytes (%u synths), other %llu bytes\n",
+                  static_cast<unsigned long long>(b.data.waveformBytes), b.data.assets, b.data.streams,
+                  static_cast<unsigned long long>(b.data.synthBytes), b.data.synths,
+                  static_cast<unsigned long long>(b.data.otherBytes));
     }
     std::printf("assets: %u encoded, %u from cache; files: %u written, %u unchanged; %u warning(s)\n",
                 r.assetsEncoded, r.assetsFromCache, r.filesWritten, r.filesUnchanged, diag.warnings());

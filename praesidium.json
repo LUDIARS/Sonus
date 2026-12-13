@@ -5461,6 +5461,99 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "source/test/patch_stage2_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "source/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/test/patch_inline_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test/../src",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/test/data_size_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/src/data_size.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/include",
+        "buildtool/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "codec/include",
+        "base/include",
+        "dsp/include",
+        "platform/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/src/main.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/include",
+        "contract/internal/include",
+        "contract/public/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []

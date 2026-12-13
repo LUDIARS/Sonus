@@ -17,7 +17,9 @@
 #ifndef SND_BUILDTOOL_BUILD_HPP
 #define SND_BUILDTOOL_BUILD_HPP
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -58,6 +60,22 @@ struct BuildOptions {
   bool allowEditorOnlyPatches = false;  // preview: retain unrepresentable named XPCH graphs with a warning
 };
 
+// 1.4 stage 2 (D-250): how much of a bank is recorded waveform data and how much is sound as
+// computable waveform data (synth parameters and Patch programs). The bytes of the chunks named
+// at each field; otherBytes is the rest of the file (header, tables, strings). Stream file data
+// is not in the bank and is not counted (`streams` counts the stream assets).
+struct BankDataSize {
+  std::uint64_t waveformBytes = 0;  // WAVE + PREL
+  std::uint64_t synthBytes = 0;     // SYNP + PTCH
+  std::uint64_t otherBytes = 0;
+  std::uint32_t assets = 0;   // ASST rows
+  std::uint32_t streams = 0;  // STRM rows
+  std::uint32_t synths = 0;   // SYNP rows
+};
+// Reads the chunk table of a bank (bank-format.md 5). false when the bytes are not a bank
+// whose header and chunk table lie inside them.
+bool MeasureBankData(std::span<const std::uint8_t> bank, BankDataSize* out);
+
 struct BuiltBank {
   std::string name;       // bank name
   std::string language;   // "" for normal banks
@@ -66,6 +84,7 @@ struct BuiltBank {
   std::uint64_t contentHash = 0;
   std::uint64_t bytes = 0;
   bool written = false;   // false: identical file already present
+  BankDataSize data;      // 1.4 stage 2 (D-250)
 };
 
 struct BuildResult {

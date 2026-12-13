@@ -288,6 +288,7 @@ bool Builder::Run() {
     bb.bankId = b.bankId;
     bb.contentHash = b.contentHash;
     bb.bytes = bytes.size();
+    MeasureBankData(bytes, &bb.data);
     res_->banks.push_back(bb);
     // Self-check: every bank the build writes must pass the runtime's validation.
     std::string why;

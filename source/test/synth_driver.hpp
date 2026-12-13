@@ -108,6 +108,7 @@ class Driver {
     return res.sourceSlot != snd::kInvalidSlot;
   }
   void Release(Voice& v) {
+    if (!kind_) return;
     {
       snd::rt::RtScope rt;
       kind_->Release(&v.slot, 1);
@@ -115,6 +116,7 @@ class Driver {
     v.slot = snd::kInvalidSlot;
   }
   void Control(Voice& v, src::ControlOp op, std::uint64_t frame = 0) {
+    if (!kind_) return;
     src::SourceControlOp c{};
     c.sourceSlot = v.slot;
     c.op = op;
@@ -126,6 +128,7 @@ class Driver {
   // kinds: from frameOffset to the block's end) or source frames (source-rate kinds).
   void Block(std::vector<Voice*> vs, const Mod& m = {}, std::uint32_t frames = 0, std::uint32_t frameOffset = 0,
              std::uint32_t blockFrames = 0) {
+    if (!kind_) return;
     const std::uint32_t bf = blockFrames != 0u ? blockFrames : opt_.blockFrames;
     const std::uint32_t n = frames != 0u ? frames : bf - frameOffset;
     const bool outRate = kind_->RendersAtOutputRate();
@@ -192,6 +195,7 @@ class Driver {
     }
   }
   void Advance(Voice& v, std::uint32_t frames, float pitch = 1.0f) {
+    if (!kind_) return;
     src::AdvanceItem a{0, v.slot, frames, pitch, &v.ph};
     snd::VoiceRenderStatus st{};
     snd::rt::RtScope rt;
