@@ -27,7 +27,7 @@ endforeach()
 set(_tool_live_link sonus_tool_preview ${_tool_core_test_link})
 foreach(_t live_preview_test live_sync_test live_revert_test profiler_streams_test replay_test
         live_concurrency_test live_v10_test output_profile_editor_test output_profile_router_test
-        output_profile_values_test)
+        output_profile_values_test material_contact_test)
   _snd_tool_test(${_t} "${_tool_live_link}")
 endforeach()
 # The 1.0 game of live_v10_test is the live link tests' hand-driven game (livelink/test).

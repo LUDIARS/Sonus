@@ -34,6 +34,7 @@
 
 #include "snd/core/output_profile.hpp"
 #include "snd/id.hpp"
+#include "snd/tool/material_editor.hpp"
 #include "snd/tool/music_editor.hpp"
 #include "snd/types.h"
 #include "snd/tool/spatial_preview.hpp"
@@ -63,6 +64,38 @@ struct PreviewStatus {
   std::uint32_t activePlaybacks = 0;     // auditions started by the engine and not stopped
   std::uint32_t underruns = 0;           // Device / Silent
   std::string error;                     // last error (device, bank loading)
+};
+
+// Material contact audition (D-255, the material table screen's preview dialog): what a game's
+// physics would play for one Impact / Break of two materials of a table, with these masses and
+// impulse. The sound comes from the materials' own parameters in the bank (no event per pair is
+// needed): the engine resolves the contact from the loaded bank's PHYS table as the physics module
+// does (pair override -> the materials' modal sound -> singles -> default; snd/physics/contact_modal.hpp)
+// and plays the result 2D, with the volume and pitch a game's physics records. Physics parameters (Phys/Velocity ...) are not set on the playbacks.
+struct ContactAudition {
+  Id table = 0;                                // the material table's runtime id (HashId of its name)
+  ContactKind kind = ContactKind::Impact;      // Impact or Break
+  std::uint32_t materialA = 0, materialB = 0;  // material numbers (position in "materials")
+  float massA = 1.0f, massB = 1.0f;            // kg (0 = unknown)
+  float impulse = 1.0f;                        // N*s
+  // The PHYS chunk to compute from: the tool's latest build of the document (LiveSync::current,
+  // unsaved edits included), so the dialog sounds the values on screen. Empty: the PHYS chunk of
+  // the engine's loaded banks. Events and the modal template always play from the loaded banks.
+  std::vector<std::uint8_t> phys;
+};
+enum class ContactStage : std::uint8_t { Pair = 0, Modal = 1, Single = 2, Default = 3, Nothing = 4 };
+const char* ContactStageName(ContactStage s);
+struct ContactOutcome {
+  ContactStage stage = ContactStage::Nothing;
+  std::vector<Id> events;            // Pair / Single / Default: the events played
+  Id modalTemplate = 0;              // Modal: the template it plays with
+  std::uint32_t modes = 0;           // Modal: the modes of the sound
+  float brightnessHz = 0.0f;         // Modal: the strike's brightness
+  float volume = 1.0f;               // the lighter side's impulse_to_volume
+  float velocity = 0.0f;             // the lighter side's impulse_to_velocity
+  bool belowThreshold = false;       // a game drops it (below the table's first layer threshold)
+  std::vector<std::uint64_t> playbacks;
+  std::string error;
 };
 
 class IPreviewEngine {
@@ -132,6 +165,16 @@ class IPreviewEngine {
     (void)out;
     return false;
   }
+
+  // --- material contacts (D-255; owner) ------------------------------------------------------
+  // Resolves and plays a contact (ContactAudition). false + out->error when the engine cannot
+  // (no loaded bank has the table, a kind other than Impact / Break) or does not implement it.
+  virtual bool SupportsContacts() const { return false; }
+  virtual bool PlayContact(const ContactAudition& contact, ContactOutcome* out) {
+    (void)contact;
+    if (out != nullptr) out->error = "this preview engine does not play material contacts";
+    return false;
+  }
 };
 
 // The settings MusicEditor computes with (MinimumLookahead, Preview) for this engine: its rate,
@@ -181,6 +224,10 @@ class AuditionRouter {
   AuditionResult Update3D(const ListenerPose& listener, const EmitterPose& emitter);
   // Music transition audition.
   AuditionResult PlayTransition(const TransitionAudition& t);
+  // Material contact audition (D-255): the preview engine only. A game plays contacts from its own
+  // physics (the live link has no contact request): ok = false with that reason. `outcome` (may be
+  // null) says what the contact resolved to.
+  AuditionResult PlayContact(const ContactAudition& c, ContactOutcome* outcome = nullptr);
   // Parameter and state while auditioning (global parameter override / music state override).
   AuditionResult SetParam(Id param, float value);
   AuditionResult ReleaseParam(Id param);

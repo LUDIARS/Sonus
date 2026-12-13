@@ -88,6 +88,7 @@ tool/
     music_editor     音楽: テンポマップ、タップテンポとグリッド、Segment / Playlist / State / Stinger、遷移ルール表、
                      最小先読み時間、遷移の試聴の計算
     material_editor  マテリアル表: 材質と番号、単体音・組・足音・既定、代替の解決と一覧、強さのカーブ
+    material_modal   マテリアル表: 材質の modal の性質（モード / 解析する WAV、硬さ、基準の質量ほか）と modal テンプレート（D-253、D-255）
     patch_editor     波形生成パッチ: ノード、接続の規則、検査と依存順の配列（表は buildtool の patch.hpp）
   ui/                sonus_tool_ui: Tela の宣言を作る層（OS 非依存）
     app              Tela の Runtime、画面の宣言、ポインタの振り分け
@@ -216,6 +217,7 @@ Connect / Disconnect。**フッタ**: 最新のメッセージ、プロジェク
 | `tool_spatial_preview_test` | 3D: 逆距離と maxDistance、コーン、距離カーブ、方位とパン、外挿、2D、表示の変換、試聴の要求 |
 | `tool_music_editor_test` | 音楽: テンポマップ（解析値）、タップテンポとグリッド、Segment / Playlist の編集と規則、State・ルール・Stinger（照合、到達できない行がビルドの警告と一致、自動の並べ替え）、最小先読み、遷移の試聴、保存の往復 |
 | `tool_material_editor_test` | マテリアル表: 番号の付け替え、対称な組、9.3 の代替順と代替の一覧、強さのカーブ、`PHYS` の中身 |
+| `tool_material_contact_test` | 材質の modal（設定と読み戻し、範囲、解析の項目を残す、名前の変更・削除に追う、解決の `modal`）、衝突のプレビュー（プレビューエンジンが組の解決どおりに鳴らす、最新のビルドの PHYS からも同じ結果、質量 8 倍で 1 オクターブ下、しきい値の表示、ゲームの試聴先は理由付きで断る） |
 | `tool_patch_editor_test` | パッチ: ノードと接続の規則、上限、ビルドと同じ検査、依存順、`XPCH` の中身、位置はバンクに届かない |
 | `tool_decisions_test` | 差し戻しの決定（D-176〜D-180 と 2 回目の追記: 別の綴りの同じディレクトリ、SaveTo の宛先の規則、明示した既定値と同じ位置への移動）: 負のゼロ、非有限の拒否、値が変わらない設定は成功、GUID の諦め、予約名、保存の失敗と保留・やり直し、名前を付けて保存、スキーマの全メンバの分類、LocateField と DiffBuilds の一致（無い列は live でない）、ビルド結果を複数スレッドで読む、最後の材質、stem の範囲、拍子は小節線、AutoSort の拒否、近似の位置、効かない compose、強さの有限性 |
 | `tool_runtime_compare_test` | ランタイムとの一致: カーブの評価（core の `EvaluateCurve` とビット一致）、3D のプレビューとパラメータの合成（本物の core の出力と比べる）、テンポマップ（music の `Timeline`）、ルールの照合（music の `FindRule`） |
@@ -324,7 +326,7 @@ s.Connect(desc);                                        // Hello のハッシュ
 | Params（`params`） | `params_view` | パラメータ（種類・スコープ・範囲・既定値・追従速度と軌跡）、カーブの図（点のドラッグ・ダブルクリックで追加・Delete で削除、shape、対象・合成・入力）、合成の規則の確認（値とスコープ、距離 → 対象ごとの結果と内訳、警告） |
 | 3D（`spatial`） | `spatial_view` | 上から見た図（リスナー・エミッタ・向きの取っ手のドラッグ、背景のドラッグで移動・ホイールで拡大）、maxDistance の円とコーン、計算の値、出力の利得、距離カーブと今の距離、試聴（動かすと追従。宛先が無ければ理由つきで無効） |
 | Music（`music`） | `music_view` | Segments（素材・小節・入口と出口、拍子と小節のタイムライン、マーカーのドラッグ、テンポ点・マーカー・Stem の表、タップとグリッド）、Playlists、States & rules（State の表、遷移ルール表の編集・並べ替え・自動の並べ替え・到達できない行の印、遷移の試聴の計算をタイムラインに、試聴の要求、最小先読み）、Stingers |
-| Material（`material`） | `material_view` | 表、材質と番号（付け替えの表示）、単体音・足音、強さのカーブと入力の結果、組の表（8×8 の窓をスクロール）、既定、接触の解決、代替の一覧 |
+| Material（`material`） | `material_view`、`material_sound_view` | 表、材質と番号（付け替えの表示）、単体音・足音、強さのカーブと入力の結果、材質の Sound のタブ（modal の性質）、組の表（8×8 の窓をスクロール）、既定、modal テンプレート、接触の解決、代替の一覧、衝突のプレビューのダイアログ（材質 A・B と質量、衝撃量、種類 → プレビューエンジンで鳴らす。計算はランタイムの physics と同じ） |
 | Patch（`patch`） | `patch_view` | ノードの図（ドラッグで移動、出力の端子から入力の端子へドラッグで接続、または端子を選んでつなぐ、つながった入力を押すと切断、背景のドラッグでスクロール）、ノードの追加・削除・名前・パラメータ、接続の一覧、検査と依存順 |
 | Profiler（`profiler`） | `profiler_view` | Overview（段階2）、CPU（負荷のグラフと BlockDetail の表）、Memory、Streams（スロットとストール）、LOD（段と履歴）、Event log（絞り込みと取りこぼしの数）。タブを開くとその View を購読する |
 | Replay（`replay`） | `replay_view` | 記録・保存・読み込み（ファイル名は入力）、記録の要約、2 回の再生と比較、記録した実行との比較、WAV と試聴、不具合報告の書き出しと読み込み・再生（`ReplayService`） |
@@ -410,7 +412,7 @@ WM_KEYDOWN と WM_CHAR、macOS は NSEvent のローカルモニタ）、ツー�
 | `tool_ui_params_screen_test` | パラメータの項目と軌跡、点のドラッグ（値の単位）・追加・削除、対象と合成、合成の確認が `ComposeEvent` と一致、点の画素 |
 | `tool_ui_spatial_screen_test` | エミッタと向きのドラッグ、拡大、値が `Compute` と一致、プレビューエンジンへの試聴と追従、宛先が無いときの無効、円と点の画素 |
 | `tool_ui_music_screen_test` | Segment のマーカーのドラッグ、テンポ・マーカー・Stem、グリッド、Playlist、ルール表（到達できない行、自動の並べ替えの拒否と実行）、試聴の計算が `Preview` と一致、Stinger |
-| `tool_ui_material_screen_test` | 材質と番号の付け替え、単体音・足音・組（対称）・既定、解決、強さ、64 材質の窓 |
+| `tool_ui_material_screen_test` | 材質と番号の付け替え、単体音・足音・組（対称）・既定、解決、強さ、64 材質の窓、Sound のタブの編集、衝突のプレビューのダイアログ（開く・選ぶ・鳴らす・ゲームでは理由・閉じる） |
 | `tool_ui_patch_screen_test` | ノードの追加・移動（取り消し 1 回）・パラメータ・削除、ドラッグとクリックでの接続、切断、検査と順、上限 |
 | `tool_ui_live_screens_test` | プレビューエンジンをゲームにして: Link（照合、不一致の質問をヘッダと画面から）、プロファイラのタブ、記録 → 保存 → 読み込み → 2 回の再生 → WAV → 不具合報告 |
 | `tool_ui_editor_limits_test` | 大きなプロジェクト（Event 300、40 トラック × 30 クリップ、ルール 100 行、ノード上限、64 材質、バス 60）の全画面を DPI 0.25・1・2・4 で: 要素の数、ID の重複なし、図形の上限、画像。ページ送り |

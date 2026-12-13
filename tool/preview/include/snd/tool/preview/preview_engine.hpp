@@ -94,6 +94,8 @@ class PreviewEngine final : public IPreviewEngine {
   bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) override;
   bool ReleaseOutputDevice() override;
   bool OutputState(snd_output_profile_state* out) const override;
+  bool SupportsContacts() const override { return true; }
+  bool PlayContact(const ContactAudition& contact, ContactOutcome* out) override;
 
   // --- more (owner) --------------------------------------------------------------------------
   // Device / Silent: the last `blocks` blocks rendered (any thread).

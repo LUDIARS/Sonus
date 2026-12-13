@@ -29,6 +29,7 @@ snd_add_module(tool
     src/spatial_preview.cpp
     src/music_editor.cpp
     src/material_editor.cpp
+    src/material_modal.cpp
     src/patch_editor.cpp
     src/profiler_streams.cpp
     src/recording_report.cpp
@@ -76,6 +77,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/spatial_view.cpp
   ui/src/music_view.cpp
   ui/src/material_view.cpp
+  ui/src/material_sound_view.cpp
   ui/src/patch_view.cpp
   ui/src/replay_view.cpp
   ui/src/link_view.cpp

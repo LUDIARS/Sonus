@@ -118,7 +118,7 @@ bool MaterialEditor::RemoveMaterial(const std::string& name, Renumbering* r) {
   const bool ok = doc_.Modify(guid_, [&](Value& d) {
     Value* m = Member(d, "materials");
     m->items.erase(m->items.begin() + i);
-    for (const char* k : {"single", "footsteps", "curves"}) RekeyObject(Member(d, k), name, std::string());
+    for (const char* k : {"single", "footsteps", "curves", "modal"}) RekeyObject(Member(d, k), name, std::string());
     if (Value* pairs = Member(d, "pairs"); pairs != nullptr && pairs->IsArray()) {
       for (std::size_t p = pairs->items.size(); p-- > 0;) {
         if (StringAt(pairs->items[p], "a") == name || StringAt(pairs->items[p], "b") == name) {
@@ -143,7 +143,7 @@ bool MaterialEditor::RenameMaterial(const std::string& from, const std::string& 
   if (i < 0 || to.empty() || to == "notes" || IndexOf(to) >= 0) return false;
   return doc_.Modify(guid_, [&](Value& d) {
     Member(d, "materials")->items[static_cast<std::size_t>(i)] = String(to);
-    for (const char* k : {"single", "footsteps", "curves"}) RekeyObject(Member(d, k), from, to);
+    for (const char* k : {"single", "footsteps", "curves", "modal"}) RekeyObject(Member(d, k), from, to);
     if (Value* pairs = Member(d, "pairs"); pairs != nullptr && pairs->IsArray()) {
       for (Value& p : pairs->items) {
         for (const char* k : {"a", "b"}) {
@@ -348,6 +348,12 @@ MaterialResolution MaterialEditor::Resolve(std::uint32_t a, std::uint32_t b, Con
     r.source = "pair";
     return r;
   }
+  if ((k == ContactKind::Impact || k == ContactKind::Break) && (Modal(m[r.a]).Rings() || Modal(m[r.b]).Rings())) {
+    const std::string t = ModalTemplate();
+    if (!t.empty()) r.events.push_back(t);
+    r.source = "modal";
+    return r;
+  }
   const std::string def = Default(k);
   bool usedDefault = false, usedSingle = false;
   for (std::uint32_t x : {r.a, r.b}) {
@@ -372,7 +378,7 @@ std::vector<MaterialResolution> MaterialEditor::Fallbacks() const {
     for (std::uint32_t b = a; b < n; ++b) {
       for (int k = 0; k < 4; ++k) {
         MaterialResolution r = Resolve(a, b, static_cast<ContactKind>(k));
-        if (r.source != "pair" && r.source != "single") out.push_back(std::move(r));
+        if (r.source != "pair" && r.source != "modal" && r.source != "single") out.push_back(std::move(r));
       }
     }
   }
