@@ -384,10 +384,13 @@ SND_TEST(IndepResolve, CurveFallbackAndLighterObject) {
   SND_CHECK_EQ(f.rec.Of(SND_PHYSICS_RECORD_PLAY)[0].r.mass, 2.0f);
   SND_CHECK_EQ(f.Submit({Imp(0, 2, 1.0f, 3.0f, 3.0f)}), SND_OK);  // equal: A (material 0)
   SND_CHECK_NEAR(f.rec.Of(SND_PHYSICS_RECORD_PLAY)[0].r.pitch, 4.0f, 1e-6);
-  // A NaN mass counts as 0 (lighter) and must not reach the parameters as NaN.
+  // A NaN mass is an immovable object (the heaviest): A (material 0, 8 kg) is heard, and the
+  // NaN must not reach the parameters.
   SND_CHECK_EQ(f.Submit({Imp(0, 2, 1.0f, 8.0f, kNaN)}), SND_OK);
   SND_REQUIRE_EQ(f.rec.Count(SND_PHYSICS_RECORD_PLAY), 1u);
   const Rec r = f.rec.Of(SND_PHYSICS_RECORD_PLAY)[0];
+  SND_CHECK_EQ(r.r.mass, 8.0f);
+  SND_CHECK_NEAR(r.r.pitch, 4.0f, 1e-6);
   SND_CHECK(std::isfinite(r.r.pitch));
   SND_CHECK(std::isfinite(r.r.mass));
   for (const snd_physics_param& p : r.params) SND_CHECK(std::isfinite(p.value));

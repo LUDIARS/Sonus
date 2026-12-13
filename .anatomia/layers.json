@@ -310,12 +310,20 @@
       "layer": "infrastructure"
     },
     {
+      "glob": "platform/src/web/*",
+      "layer": "infrastructure"
+    },
+    {
       "glob": "platform/src/windows/*",
       "layer": "infrastructure"
     },
     {
       "glob": "platform/test/*",
       "layer": "infrastructure"
+    },
+    {
+      "glob": "scripts/*",
+      "layer": "shared"
     },
     {
       "glob": "source/*",
@@ -335,6 +343,10 @@
     },
     {
       "glob": "tests/*",
+      "layer": "shared"
+    },
+    {
+      "glob": "tests/ci/*",
       "layer": "shared"
     },
     {

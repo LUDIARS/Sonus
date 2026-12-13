@@ -62,8 +62,11 @@ function(_snd_build config targets)
     endif()
     set(_args -S "${_root}" -B "${_bin}" -DSND_BUILD_TESTS=ON -DSND_BUILD_TOOL_CORE=ON
               "-DCMAKE_BUILD_TYPE=${config}")
-    if(CMAKE_HOST_WIN32)
-      list(APPEND _args -G "Visual Studio 18 2026" -A x64)
+    # Windows: CMake's default generator, the newest Visual Studio installed (a fixed
+    # version fails on a host that has another one). -A only applies to Visual Studio,
+    # so it is left out when CMAKE_GENERATOR names another generator.
+    if(CMAKE_HOST_WIN32 AND ("$ENV{CMAKE_GENERATOR}" STREQUAL "" OR "$ENV{CMAKE_GENERATOR}" MATCHES "^Visual Studio"))
+      list(APPEND _args -A x64)
     endif()
     _snd_run(${CMAKE_COMMAND} ${_args})
     file(TOUCH "${_stamp}")

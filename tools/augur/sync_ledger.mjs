@@ -65,8 +65,12 @@ const query = path.join(BIN, '.cmake', 'api', 'v1', 'query', 'codemodel-v2');
 fs.mkdirSync(path.dirname(query), { recursive: true });
 fs.writeFileSync(query, '');
 const configure = ['-S', ROOT, '-B', BIN, '-DSND_BUILD_TESTS=ON', '-DSND_BUILD_TOOL_CORE=ON', '-DCMAKE_BUILD_TYPE=Debug'];
-if (process.platform === 'win32' && !fs.existsSync(path.join(BIN, 'CMakeCache.txt'))) {
-  configure.push('-G', 'Visual Studio 18 2026', '-A', 'x64');
+// Windows: CMake's default generator, the newest Visual Studio installed (as run_test.cmake;
+// a fixed version fails on a host that has another one). -A only applies to Visual Studio.
+const generator = process.env.CMAKE_GENERATOR ?? '';
+if (process.platform === 'win32' && !fs.existsSync(path.join(BIN, 'CMakeCache.txt'))
+    && (generator === '' || generator.startsWith('Visual Studio'))) {
+  configure.push('-A', 'x64');
 }
 run('cmake', configure);
 

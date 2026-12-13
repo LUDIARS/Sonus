@@ -55,15 +55,17 @@ snd_surface_weight W(std::uint16_t m, float w) { return snd_surface_weight{m, 0,
 SND_TEST(PhysicsFootstep, TwoLargestWeightsMappedToVolume) {
   Recorder rec;
   Fixture f(OpenConfig(&rec));
-  // 0.5, 0.2, 0.3: the two largest are 0.5 and 0.3 -> 0.625 and 0.375.
+  // 0.5, 0.2, 0.3: the two largest are 0.5 and 0.3 -> weights 0.625 and 0.375, volumes their
+  // square roots (built-in curve: equal power, the squares add to 1).
   SND_CHECK_EQ(f.Step({W(0, 0.5f), W(1, 0.2f), W(2, 0.3f)}), SND_OK);
   std::vector<Rec> p = rec.Of(SND_PHYSICS_RECORD_PLAY);
   SND_REQUIRE_EQ(p.size(), 2u);
   SND_CHECK_EQ(p[0].r.game_material_a, 0u);
-  SND_CHECK_EQ(p[0].r.volume, 0.5f / 0.8f);
+  SND_CHECK_NEAR(p[0].r.volume, std::sqrt(0.5f / 0.8f), 1e-6f);
   SND_CHECK_EQ(p[0].Param(P(SND_PHYSICS_PARAM_SURFACE_WEIGHT_NAME)), 0.5f / 0.8f);
   SND_CHECK_EQ(p[1].r.game_material_a, 2u);
-  SND_CHECK_EQ(p[1].r.volume, 0.3f / 0.8f);
+  SND_CHECK_NEAR(p[1].r.volume, std::sqrt(0.3f / 0.8f), 1e-6f);
+  SND_CHECK_NEAR(p[0].r.volume * p[0].r.volume + p[1].r.volume * p[1].r.volume, 1.0f, 1e-6f);
   SND_CHECK_EQ(p[0].r.source, SND_PHYSICS_SOURCE_FOOTSTEP);
   SND_CHECK_EQ(Stats(f.phys).footstep_surfaces_ignored, 1u);
   // One surface: volume 1 whatever its weight.
@@ -79,8 +81,8 @@ SND_TEST(PhysicsFootstep, TwoLargestWeightsMappedToVolume) {
   SND_REQUIRE_EQ(p.size(), 2u);
   SND_CHECK_EQ(p[0].r.game_material_a, 0u);
   SND_CHECK_EQ(p[1].r.game_material_a, 2u);
-  SND_CHECK_EQ(p[0].r.volume, 0.5f);
-  SND_CHECK_EQ(p[1].r.volume, 0.5f);
+  SND_CHECK_NEAR(p[0].r.volume, std::sqrt(0.5f), 1e-6f);
+  SND_CHECK_NEAR(p[1].r.volume, std::sqrt(0.5f), 1e-6f);
   SND_CHECK_EQ(Stats(f.phys).footstep_surfaces_ignored, 1u + 5u);
   // No usable surface: nothing, SND_OK.
   rec.Clear();
@@ -161,7 +163,7 @@ SND_TEST(PhysicsFootstep, EventChainAndParameters) {
   SND_CHECK_EQ(p[0].r.event, Foot(0, SND_MOTION_WALK));
   SND_CHECK(!p[0].Has(footId));
   SND_CHECK_EQ(p[0].r.material_b, SND_PHYSICS_UNMAPPED);
-  SND_CHECK_NEAR(p[0].r.volume, 1.0f / 3.0f, 1e-6f);
+  SND_CHECK_NEAR(p[0].r.volume, std::sqrt(1.0f / 3.0f), 1e-6f);
   SND_CHECK_EQ(Stats(f.phys).footstep_fallback_none, 1u);
   // Setters of the chain.
   SND_CHECK_EQ(snd_physics_set_footstep_event(f.phys, 3, SND_MOTION_JUMP, 0x2333u), SND_OK);

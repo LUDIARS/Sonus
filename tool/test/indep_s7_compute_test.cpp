@@ -225,11 +225,18 @@ SND_TEST(IndepS7Calc, F6_DistanceAndInverseDistance) {
   SND_CHECK(r.beyondMaxDistance);
   SND_CHECK_EQ(r.distanceGain, 0.0f);
   SND_CHECK_EQ(r.linearGain, 0.0f);
-  // Exactly at maxDistance: not beyond, 1/50.
+  // Exactly at maxDistance: not beyond, but faded out to 0.
   sp.MoveEmitter(0, 50);
   r = sp.Compute();
   SND_CHECK(!r.beyondMaxDistance);
-  SND_CHECK_NEAR(r.distanceGain, 0.02f, 1e-6f);
+  SND_CHECK_NEAR(r.distanceGain, 0.0f, 1e-6f);
+  // The fade over [0.8, 1] x maxDistance: 1/40 at 40 m, half of 1/45 at 45 m.
+  sp.MoveEmitter(0, 40);
+  r = sp.Compute();
+  SND_CHECK_NEAR(r.distanceGain, 1.0f / 40.0f, 1e-6f);
+  sp.MoveEmitter(0, 45);
+  r = sp.Compute();
+  SND_CHECK_NEAR(r.distanceGain, 0.5f / 45.0f, 1e-6f);
   // Velocity extrapolation.
   sp.MoveEmitter(0, 5);
   sp.SetEmitterVelocity(0, 10);
