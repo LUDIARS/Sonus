@@ -439,3 +439,34 @@ SND_TEST(IndepLivelinkCommandCheck, DirectSynthPlaysReplay) {
   SND_CHECK_EQ(i.skippedCommands, 0u);
   SND_CHECK(i.commands >= 5u);
 }
+
+// 1.4 stage 3 (D-251): snd_play_modal records a MODL program in cmd::PlayPatch; the replay
+// accepts what the API accepted, up to SND_MODAL_PLAY_MAX_MODES modes and every bound.
+SND_TEST(IndepLivelinkCommandCheck, ModalPlaysReplay) {
+  const std::vector<std::uint8_t> rec = RecordApiCalls([](Fixture& f) {
+    snd_modal_mode modes[SND_MODAL_PLAY_MAX_MODES];
+    for (unsigned i = 0; i < SND_MODAL_PLAY_MAX_MODES; ++i)
+      modes[i] = {i == 0 ? 1.0f : 192000.0f, i == 0 ? 0.001f : 60.0f, i % 2 ? 16.0f : -16.0f};
+    snd_modal_desc d{};
+    d.struct_size = sizeof(d);
+    d.mode_count = SND_MODAL_PLAY_MAX_MODES;
+    d.modes = modes;
+    d.excitation = SND_MODAL_NOISE;
+    d.burst_seconds = 0.1f;
+    d.brightness_hz = 192000.0f;
+    d.jitter_cents = 100.0f;
+    d.decay_scale = 100.0f;
+    d.volume = SND_ENTRY_MAX_VOLUME;
+    d.seed = 9u;
+    SND_CHECK(f.sys->PlayModal(&d, snd_emitter_handle{0}, nullptr).value != 0u);
+    d.mode_count = 1u;
+    d.excitation = SND_MODAL_IMPULSE;
+    d.decay_scale = 0.01f;
+    SND_CHECK(f.sys->PlayModal(&d, snd_emitter_handle{0}, nullptr).value != 0u);
+  });
+  SND_REQUIRE(!rec.empty());
+  const ll::ReplayInfo i = ReplayInfoOf(rec);
+  SND_CHECK_MSG(i.invalidCommands == 0u, "accepted by the API, left out of the replay: %s", Invalid(i).c_str());
+  SND_CHECK_EQ(i.skippedCommands, 0u);
+  SND_CHECK(i.commands >= 2u);
+}

@@ -462,6 +462,38 @@ typedef struct snd_granular_desc {
   float volume;             /* linear, [0, SND_ENTRY_MAX_VOLUME] */
 } snd_granular_desc;
 
+/* 1.4 stage 3 (D-251): a sound as a set of decaying sinusoids (modal synthesis: a struck or
+ * plucked object). Each mode rings at frequency_hz and falls by 60 dB in decay_seconds; the
+ * excitation (an impulse, or a burst of noise) starts every mode at once. A bank Patch synth
+ * may hold the same data (the MODL program, bank-format.md), up to SND_MODAL_MAX_MODES modes;
+ * snd_play_modal takes up to SND_MODAL_PLAY_MAX_MODES (the program travels in the command). */
+#define SND_MODAL_MAX_MODES 32u
+#define SND_MODAL_PLAY_MAX_MODES 25u
+#define SND_MODAL_IMPULSE 0u
+#define SND_MODAL_NOISE 1u
+typedef struct snd_modal_mode {
+  float frequency_hz;  /* [1, 192000]; a mode at or above half the output rate is silent */
+  float decay_seconds; /* time to -60 dB, [0.001, 60] */
+  float amplitude;     /* [-16, 16]; the output is limited to [-1, 1] */
+} snd_modal_mode;
+SND_STATIC_ASSERT(sizeof(snd_modal_mode) == 12, "snd_modal_mode must be 12 bytes");
+typedef struct snd_modal_desc {
+  uint32_t struct_size;        /* sizeof(snd_modal_desc) */
+  uint32_t mode_count;         /* 1..SND_MODAL_PLAY_MAX_MODES */
+  const snd_modal_mode* modes; /* copied by the call */
+  uint32_t excitation;         /* SND_MODAL_IMPULSE or SND_MODAL_NOISE */
+  float burst_seconds;         /* noise burst length, [0, 0.1] (impulse: ignored, any value in range) */
+  float brightness_hz;         /* one-pole lowpass on the excitation, [0, 192000]; 0 = none (brightest) */
+  float jitter_cents;          /* each mode detuned per play by up to +- this, [0, 100] (from the seed) */
+  float decay_scale;           /* multiplies every decay time, [0.01, 100] */
+  uint32_t seed;               /* jitter and noise; 0 = a new seed for each play */
+  uint32_t priority;           /* voice priority (0 = event template / default) */
+  snd_id bus;                  /* output bus; SND_ID_NONE = master */
+  snd_id event_template;       /* optional event providing routing, 3D and limits */
+  float volume;                /* linear, [0, SND_ENTRY_MAX_VOLUME] */
+  uint32_t reserved[2];        /* 0 */
+} snd_modal_desc;
+
 typedef struct snd_user_buffer_desc {
   float* const* channels;      /* game-owned memory, non-interleaved, valid until the buffer is released */
   uint32_t channel_count;      /* 1..SND_MAX_CHANNELS */

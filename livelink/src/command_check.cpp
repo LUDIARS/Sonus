@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "snd/core/core.hpp"
+#include "snd/format/modal_program.hpp"
 #include "snd/format/patch_program.hpp"
 #include "snd/id.h"
 #include "snd/livelink/wire.hpp"
@@ -375,7 +376,8 @@ constexpr CommandRule kCommandRules[] = {
        if (!When(c.when) || !Volume(c.volume) || c.priority > 255u || c.reserved != 0u ||
            !std::isfinite(c.gateSeconds) || c.gateSeconds < 0.0 || c.gateSeconds > SND_ENTRY_MAX_SECONDS ||
            c.programBytes > cmd::kPlayPatchProgramBytes ||
-           !bank_format::patch::ValidatePatchProgram(c.program, c.programBytes)) {
+           !(bank_format::patch::ValidatePatchProgram(c.program, c.programBytes) ||
+             bank_format::modal::Decode({c.program, c.programBytes}, nullptr))) {
          return false;
        }
        for (std::uint32_t i = c.programBytes; i < cmd::kPlayPatchProgramBytes; ++i) {
@@ -384,7 +386,8 @@ constexpr CommandRule kCommandRules[] = {
        return true;
      },
      [](const std::uint8_t* p, const L& k) noexcept { return Handle(Load<cmd::PlayPatch>(p).playback, k.playbacks); },
-     "api: When, volume, gate in [0, SND_ENTRY_MAX_SECONDS], priority <= 255, a valid PTCH program (zero after it); "
+     "api: When, volume, gate in [0, SND_ENTRY_MAX_SECONDS], priority <= 255, a valid PTCH or MODL program (zero "
+     "after it); "
      "shape: playback handle"},
     {CT::PlayGranular, true,
      [](const std::uint8_t* p, const L&) noexcept {

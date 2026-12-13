@@ -22,6 +22,7 @@
 #include "output_profile_emit.hpp"
 #include "snd/buildtool/bank_writer.hpp"
 #include "snd/buildtool/json.hpp"
+#include "modal_analysis.hpp"
 #include "patch_runtime.hpp"
 #include "snd/codec/codec.hpp"
 #include "snd/codec/encode.hpp"
@@ -62,7 +63,10 @@ const char* const kCompose[] = {"addDb", "addCents", "min", "max", "multiply", "
 const char* const kParamKind[] = {"continuous", "switch", nullptr};
 const char* const kSteal[] = {"oldest", "quietest", "lowestPriority", "never", nullptr};
 const char* const kDuckKind[] = {"sidechain", "rule", nullptr};
-const char* const kSynthKind[] = {"oscillator", "noise", "granular", "patch", "wavetable", nullptr};
+// "modal" (1.4 stage 3, D-251): a Patch synth (SYNP kind 3) whose program is MODL.
+const char* const kSynthKind[] = {"oscillator", "noise", "granular", "patch", "wavetable", "modal", nullptr};
+constexpr std::uint32_t kSynthModal = 5;
+const char* const kExcitation[] = {"impulse", "noise", nullptr};
 const char* const kWaveform[] = {"sine", "saw", "square", "triangle", "pulse", nullptr};
 const char* const kNoise[] = {"white", "pink", "brown", nullptr};
 const char* const kPlaylistMode[] = {"sequential", "random", "shuffle", nullptr};
@@ -192,6 +196,7 @@ class Builder {
   // Every patch object: graph checks (patch.hpp), problems reported at their members.
   void CheckPatches();
   void WritePatch(BankTables&, std::uint32_t, const Object&, const Value&);
+  void WriteModal(BankTables&, std::uint32_t, const Object&, const Value&);
   void WriteGrains(BankTables&, std::uint32_t, const Object&, const Value&);
   bool CompilePatch(const Object& patchObj, Diagnostics& d, patch::Program* out);
   // Kahn order: `before` must precede everything it points to; ties by name.
@@ -434,6 +439,81 @@ void Builder::WritePatch(BankTables& t, std::uint32_t row, const Object& e, cons
   t.ptch.insert(t.ptch.end(), bytes.begin(), bytes.end());
   t.synp.U32(col::SYNP_programOffset, row, offset);
   t.synp.U32(col::SYNP_programBytes, row, size);
+}
+
+// 1.4 stage 3 (D-251, D-252): "modes" ([[hz, decaySeconds, amplitude], ...]) or "analyze"
+// ({file, modes, floorDb}: the modes of a recording, modal_analysis.hpp) -> a MODL program in PTCH.
+void Builder::WriteModal(BankTables& t, std::uint32_t row, const Object& e, const Value& synth) {
+  namespace md = bank_format::modal;
+  md::Program program;
+  const Value* modes = synth.Find("modes");
+  const Value* analyze = synth.Find("analyze");
+  if ((modes != nullptr) == (analyze != nullptr)) {
+    p_.ErrorAt(e, synth, "a modal synth needs exactly one of \"modes\" and \"analyze\"", d_);
+    return;
+  }
+  if (modes != nullptr) {
+    if (!modes->IsArray() || modes->items.empty() || modes->items.size() > md::kModalMaxModes) {
+      p_.ErrorAt(e, *modes, "\"modes\" must hold 1.." + std::to_string(md::kModalMaxModes) + " modes", d_);
+      return;
+    }
+    for (const Value& m : modes->items) {
+      double v[3] = {};
+      if (!m.IsArray() || m.items.size() != 3 || !m.items[0].AsDouble(&v[0]) || !m.items[1].AsDouble(&v[1]) ||
+          !m.items[2].AsDouble(&v[2])) {
+        p_.ErrorAt(e, m, "a mode is [frequencyHz, decaySeconds, amplitude]", d_);
+        return;
+      }
+      program.modes[program.count++] = {static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])};
+    }
+  } else {
+    const Value* file = analyze->Find("file");
+    std::vector<std::uint8_t> wav;
+    if (file == nullptr || !file->IsString() || !p_.ReadProjectFile(file->text, &wav)) {
+      p_.ErrorAt(e, file != nullptr ? *file : *analyze, "\"analyze\" needs a readable \"file\" (a WAV)", d_);
+      return;
+    }
+    PcmData pcm;
+    std::string why;
+    if (!ReadWav(wav, &pcm, &why)) {
+      p_.ErrorAt(e, *file, "cannot read " + file->text + ": " + why, d_);
+      return;
+    }
+    ModalAnalysisOptions options;
+    options.maxModes = static_cast<unsigned>(p_.U64(e, *analyze, "modes", 24, d_));
+    options.floorDb = p_.Num(e, *analyze, "floorDb", -60, d_);
+    if (options.maxModes < 1 || options.maxModes > md::kModalMaxModes || options.floorDb < -120 || options.floorDb > -6) {
+      p_.ErrorAt(e, *analyze, "\"modes\" must be 1.." + std::to_string(md::kModalMaxModes) +
+                                  " and \"floorDb\" -120..-6", d_);
+      return;
+    }
+    std::vector<md::Mode> found;
+    if (!AnalyzeModes(pcm, options, &found, &why)) {
+      p_.ErrorAt(e, *file, "cannot analyse " + file->text + ": " + why, d_);
+      return;
+    }
+    for (const auto& m : found) program.modes[program.count++] = m;
+  }
+  program.excitation = static_cast<md::Excitation>(p_.Enum(e, synth, "excitation", kExcitation, 0, d_));
+  program.burstSeconds = static_cast<float>(p_.Num(e, synth, "burstMs", 0, d_) / 1000);
+  program.brightnessHz = static_cast<float>(p_.Num(e, synth, "brightnessHz", 0, d_));
+  program.jitterCents = static_cast<float>(p_.Num(e, synth, "jitterCents", 0, d_));
+  program.decayScale = static_cast<float>(p_.Num(e, synth, "decayScale", 1, d_));
+  std::vector<std::uint8_t> bytes(md::ModalProgramBytes(program.count));
+  if (md::Encode(program, bytes.data(), bytes.size()) == 0) {
+    p_.ErrorAt(e, synth, "modal synth value outside its range (frequencyHz 1..192000, decaySeconds 0.001..60, "
+                         "amplitude -16..16, burstMs 0..100, brightnessHz 0..192000, jitterCents 0..100, "
+                         "decayScale 0.01..100)", d_);
+    return;
+  }
+  const std::uint64_t offset = t.ptch.size(), size = bytes.size();
+  if (offset + size > UINT32_MAX) {
+    p_.ErrorAt(e, synth, "PTCH exceeds the 32-bit program offset range", d_);
+    return;
+  }
+  t.synp.U32(col::SYNP_programOffset, row, static_cast<std::uint32_t>(offset));  // checked just above
+  t.synp.U32(col::SYNP_programBytes, row, static_cast<std::uint32_t>(size));
+  t.ptch.insert(t.ptch.end(), bytes.begin(), bytes.end());
 }
 
 void Builder::CheckPatches() {
@@ -1835,10 +1915,13 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
             t.clip.U32(col::CLIP_target, cr, eventRow[n]);
           }
         } else {
-          const std::uint32_t kind = p_.Enum(*e, *sv, "kind", kSynthKind, 0, d_);
+          const std::uint32_t named = p_.Enum(*e, *sv, "kind", kSynthKind, 0, d_);
+          const std::uint32_t kind = named == kSynthModal ? 3u : named;  // modal: a Patch with a MODL program
           const std::uint32_t sr = t.synp.AddRow();
           t.synp.U32(col::SYNP_kind, sr, kind);
-          if (kind == 3) {
+          if (named == kSynthModal) {
+            WriteModal(t, sr, *e, *sv);
+          } else if (kind == 3) {
             WritePatch(t, sr, *e, *sv);
             t.synp.U64(col::SYNP_gateFrames, sr, p_.U64(*e, *sv, "gateFrames", 0, d_));
           } else if (sv->Find("patch") != nullptr) {

@@ -114,3 +114,4 @@ snd_add_test(indep_patch_test SOURCES indep_patch_test.cpp LINK sonus_source son
 snd_add_test(source_patch_stage2_test SOURCES patch_stage2_test.cpp LINK sonus_source sonus_base sonus_mocks)
 snd_add_test(indep_src2_parallel_test SOURCES indep_src2_parallel_test.cpp LINK sonus_source sonus_base sonus_mocks)
 snd_add_test(indep_src2_load_test SOURCES indep_src2_load_test.cpp LINK sonus_source sonus_base sonus_mocks)
+snd_add_test(source_modal_test SOURCES modal_test.cpp LINK sonus_source sonus_base sonus_mocks)

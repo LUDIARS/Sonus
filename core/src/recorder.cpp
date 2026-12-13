@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "core_impl.hpp"
+#include "snd/format/modal_program.hpp"
 #include "snd/format/patch_program.hpp"
 #include "snd/internal/rt_check.hpp"
 
@@ -870,6 +871,46 @@ snd_playback_handle System::PlayPatch(const snd_patch_desc* desc, snd_emitter_ha
   c.seed = desc->seed;
   c.programBytes = static_cast<std::uint32_t>(bytes);
   c.gateSeconds = desc->gate_seconds;
+  RecordPlay(im, *pr, c, desc->event_template, false);
+  return snd_playback_handle{h.Value()};
+}
+// 1.4 stage 3 (D-251): the modes become a MODL program in a cmd::PlayPatch (no gate).
+snd_playback_handle System::PlayModal(const snd_modal_desc* desc, snd_emitter_handle emitter,
+                                      const snd_when* when) noexcept {
+  SND_PRODUCER_OR(snd_playback_handle{0})
+  namespace md = bank_format::modal;
+  static_assert(md::ModalProgramBytes(SND_MODAL_PLAY_MAX_MODES) <= cmd::kPlayPatchProgramBytes &&
+                md::ModalProgramBytes(SND_MODAL_PLAY_MAX_MODES + 1u) > cmd::kPlayPatchProgramBytes);
+  static_assert(SND_MODAL_MAX_MODES == md::kModalMaxModes);
+  if (desc == nullptr || desc->struct_size != sizeof(snd_modal_desc) || desc->modes == nullptr ||
+      desc->mode_count < 1u || desc->mode_count > SND_MODAL_PLAY_MAX_MODES || desc->excitation > 1u ||
+      desc->reserved[0] != 0u || desc->reserved[1] != 0u || !EntryVolume(desc->volume) || desc->priority > 255u ||
+      !ValidWhen(when)) {
+    return snd_playback_handle{0};
+  }
+  md::Program program;
+  program.count = desc->mode_count;
+  program.excitation = static_cast<md::Excitation>(desc->excitation);
+  program.burstSeconds = desc->burst_seconds;
+  program.brightnessHz = desc->brightness_hz;
+  program.jitterCents = desc->jitter_cents;
+  program.decayScale = desc->decay_scale;
+  for (std::uint32_t i = 0; i < desc->mode_count; ++i)
+    program.modes[i] = {desc->modes[i].frequency_hz, desc->modes[i].decay_seconds, desc->modes[i].amplitude};
+  cmd::PlayPatch c{};
+  const std::size_t bytes = md::Encode(program, c.program, sizeof(c.program));
+  if (bytes == 0u) return snd_playback_handle{0};
+  const HandleRef h = im.playbackSlots.Acquire();
+  if (h.generation == 0u) return snd_playback_handle{0};
+  c.playback = h;
+  c.emitter = Ref(emitter.value);
+  c.when = WhenOf(when);
+  c.bus = desc->bus;
+  c.eventTemplate = desc->event_template;
+  c.volume = desc->volume;
+  c.priority = desc->priority;
+  c.seed = desc->seed;
+  c.programBytes = static_cast<std::uint32_t>(bytes);
   RecordPlay(im, *pr, c, desc->event_template, false);
   return snd_playback_handle{h.Value()};
 }

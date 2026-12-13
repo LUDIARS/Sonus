@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "snd/format/bank_format.hpp"
+#include "snd/format/modal_program.hpp"
 #include "snd/format/patch_program.hpp"
 #include "snd/internal/commands.hpp"
 #include "snd/internal/source_if.hpp"
@@ -97,4 +98,30 @@ SND_TEST(Contract14, CommandsAreAppended) {
   SND_CHECK(cmd::CommandTraits<cmd::PlayGranular>::kDelivery == cmd::Delivery::Play);
   SND_CHECK_EQ(cmd::kPlayPatchProgramBytes, static_cast<std::uint32_t>(pt::PatchProgramBytes(pt::kPatchMaxNodes)));
   SND_CHECK_EQ(cmd::kParamVariantPatchInput, 4u);
+}
+
+// 1.4 stage 3 (D-251): the modal desc, and the MODL program that carries it.
+SND_TEST(Contract14, ModalDescAndProgram) {
+  namespace md = snd::bank_format::modal;
+  static_assert(sizeof(snd_modal_mode) == 12u && offsetof(snd_modal_mode, decay_seconds) == 4u &&
+                offsetof(snd_modal_mode, amplitude) == 8u);
+  static_assert(std::is_trivially_copyable_v<snd_modal_desc>);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+  static_assert(sizeof(snd_modal_desc) == 64u);
+  static_assert(offsetof(snd_modal_desc, modes) == 8u && offsetof(snd_modal_desc, excitation) == 16u &&
+                offsetof(snd_modal_desc, seed) == 36u && offsetof(snd_modal_desc, volume) == 52u &&
+                offsetof(snd_modal_desc, reserved) == 56u);
+#endif
+  static_assert(SND_MODAL_MAX_MODES == md::kModalMaxModes);
+  static_assert(md::ModalProgramBytes(SND_MODAL_PLAY_MAX_MODES) <= snd::cmd::kPlayPatchProgramBytes);
+  static_assert(SND_MODAL_IMPULSE == static_cast<unsigned>(md::Excitation::Impulse) &&
+                SND_MODAL_NOISE == static_cast<unsigned>(md::Excitation::Noise));
+  // A MODL program is not a PTCH program and the other way round.
+  md::Program p;
+  p.count = 1;
+  p.modes[0] = {440, 1, 0.5f};
+  std::uint8_t bytes[md::ModalProgramBytes(1)];
+  SND_REQUIRE_EQ(md::Encode(p, bytes, sizeof(bytes)), sizeof(bytes));
+  SND_CHECK(md::Decode(bytes, nullptr));
+  SND_CHECK(!pt::ValidatePatchProgram(bytes, sizeof(bytes)));
 }

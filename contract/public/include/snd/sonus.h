@@ -382,6 +382,15 @@ SND_API snd_playback_handle SND_CALL snd_play_patch(snd_system* sys, const snd_p
 SND_API snd_playback_handle SND_CALL snd_play_granular(snd_system* sys, const snd_granular_desc* desc,
                                                        snd_emitter_handle emitter,
                                                        const snd_when* when);
+/* 1.4 stage 3 (D-251): play a set of decaying sinusoids (snd_modal_desc) without an event. The
+ * modes are checked and copied into the command (as a MODL program carried like
+ * snd_play_patch's), so the play replays. The playback ends by itself once every mode is below
+ * -100 dB. Invalid handle (0) for a bad desc (struct_size, mode_count outside
+ * 1..SND_MODAL_PLAY_MAX_MODES, a value out of range, reserved != 0, volume), bad when, or no
+ * free playback. Thread: registered. Must-deliver like every play. */
+SND_API snd_playback_handle SND_CALL snd_play_modal(snd_system* sys, const snd_modal_desc* desc,
+                                                    snd_emitter_handle emitter,
+                                                    const snd_when* when);
 /* 1.4 (D-246): set game value `index` (< SND_PATCH_INPUTS) of a playback, read by the
  * SND_PATCH_INPUT nodes of its Patch voices (snd_play_patch or a bank Patch; the event's
  * Parameter curves aimed at patchInput<index> add to it). It holds for the playback's life

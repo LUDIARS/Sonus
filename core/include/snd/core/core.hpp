@@ -322,6 +322,9 @@ class System {
                                 const snd_when* when) noexcept;
   snd_playback_handle PlayGranular(const snd_granular_desc* desc, snd_emitter_handle emitter,
                                    const snd_when* when) noexcept;
+  // 1.4 stage 3 (D-251): a MODL program in cmd::PlayPatch.
+  snd_playback_handle PlayModal(const snd_modal_desc* desc, snd_emitter_handle emitter,
+                                const snd_when* when) noexcept;
   snd_result SetPlaybackInput(snd_playback_handle playback, std::uint32_t index, float value) noexcept;
   // Live link (11.2, dev builds): records the command with Origin::LiveLink semantics
   // from the calling registered thread (the live link thread registers itself).

@@ -90,3 +90,9 @@ target_include_directories(buildtool_patch_inline_test PRIVATE ${CMAKE_CURRENT_S
 snd_add_test(buildtool_data_size_test
   SOURCES data_size_test.cpp
   LINK sonus_buildtool sonus_mocks)
+
+# Modal synths and the analysis for resynthesis (D-251, D-252).
+snd_add_test(buildtool_modal_analysis_test
+  SOURCES modal_analysis_test.cpp
+  LINK sonus_buildtool sonus_mocks)
+target_include_directories(buildtool_modal_analysis_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)

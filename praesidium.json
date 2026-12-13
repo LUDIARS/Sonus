@@ -5554,6 +5554,117 @@
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
+    },
+    {
+      "file": "source/src/modal_voice.cpp",
+      "standard": "c++20",
+      "includes": [
+        "source/include",
+        "source/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "codec/include",
+        "io/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "source/test/modal_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "source/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/src/modal_analysis.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/include",
+        "buildtool/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "codec/include",
+        "base/include",
+        "dsp/include",
+        "platform/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/test/modal_analysis_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test/../src",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "api/test/api_play_modal_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "api/compose",
+        "buildtool/test",
+        "tests/integration",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "music/include",
+        "source/include",
+        "livelink/include",
+        "platform/include",
+        "io/include",
+        "jobs/include",
+        "buildtool/include",
+        "codec/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
     }
   ],
   "web": []
