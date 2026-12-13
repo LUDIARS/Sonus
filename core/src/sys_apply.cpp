@@ -398,6 +398,7 @@ void CreatePlayback(Impl& im, HandleRef h, HandleRef emitter, Id event, EventRef
   ResetChain(im, im.ap.playbackChain[h.slot], true);
   im.ap.playbackVolume[h.slot] = 1.0f;  // D-104: a new playback starts at its own 1 / 1
   im.ap.playbackPitch[h.slot] = 1.0f;
+  im.ap.playbackInput[h.slot] = source::PatchInputs{};  // 1.4 (D-246): no game value set yet
   // D-146: snd_play_fade's fade-in (Play.flags bits 16..31, milliseconds).
   im.ap.playbackFadeIn[h.slot] = static_cast<float>((flags & cmd::kPlayFadeInMsMask) >> cmd::kPlayFadeInMsShift) * 0.001f;
 }
@@ -692,6 +693,62 @@ void ApplyOne(Impl& im, const cmd::CommandHeader& h, const std::uint8_t* p) noex
                      nullptr, 0u, DynamicSourceRef{SourceKind::Callback, {0, 0, 0}, c.playback.slot});
       break;
     }
+    case CT::PlayPatch: {  // 1.4 (D-248)
+      const auto c = Load<cmd::PlayPatch>(p);
+      if (c.playback.slot >= im.cfg.maxPlaybacks) break;
+      DynamicDesc& dd = im.ap.dynamic[c.playback.slot];
+      dd = DynamicDesc{};
+      static_assert(sizeof(dd.program) == cmd::kPlayPatchProgramBytes);
+      const std::uint32_t bytes = c.programBytes <= sizeof(dd.program) ? c.programBytes : 0u;
+      std::memcpy(dd.program, c.program, bytes);
+      const double gate = std::isfinite(c.gateSeconds) && c.gateSeconds > 0.0 ? c.gateSeconds : 0.0;
+      dd.patch = source::PatchParams{dd.program, bytes, 0u,
+                                     static_cast<std::uint64_t>(gate * im.cfg.sampleRate + 0.5)};
+      dd.bus = c.bus;
+      dd.volume = SaneVolume(c.volume);
+      dd.priority = c.priority;
+      dd.seed = c.seed;
+      dd.kind = static_cast<std::uint32_t>(SourceKind::Patch);
+      CreatePlayback(im, c.playback, c.emitter, c.eventTemplate, EventRef{kNoBank, kEventRefDynamic, 0u}, c.when,
+                     nullptr, 0u, DynamicSourceRef{SourceKind::Patch, {0, 0, 0}, c.playback.slot});
+      if (c.seed != 0u) {
+        if (const auto d = base::rows::DenseOf(t.Playback.rows, c.playback); d != kNoSlot) SND_W(Playback_seed)[d] = c.seed;
+      }
+      break;
+    }
+    case CT::PlayGranular: {  // 1.4 (D-248)
+      const auto c = Load<cmd::PlayGranular>(p);
+      if (c.playback.slot >= im.cfg.maxPlaybacks) break;
+      DynamicDesc& dd = im.ap.dynamic[c.playback.slot];
+      dd = DynamicDesc{};
+      const source::SourceAsset* asset = nullptr;
+      for (std::uint32_t s = 0; s < im.cfg.maxBanks && asset == nullptr; ++s) {
+        const BankRecord* br = im.ap.banks[s].state == BankAudioState::Registered ? RegisteredBank(im, s) : nullptr;
+        for (std::uint32_t a = 0; br != nullptr && a < br->assetCount; ++a) {
+          const source::SourceAsset& sa = br->assets[a];
+          if (sa.assetId == c.asset && sa.form == source::LoadForm::PcmResident &&
+              (sa.codec.codec == SND_CODEC_PCM_F32 || sa.codec.codec == SND_CODEC_PCM_S16)) {
+            asset = &sa;
+            dd.assetBank = s;
+            break;
+          }
+        }
+      }
+      dd.granular = source::GranularParams{asset, c.density, c.lengthMs, c.position, c.pitchJitterCents,
+                                           static_cast<source::GrainWindow>(c.window <= 2u ? c.window : 0u),
+                                           c.positionJitter, c.pitchCents};
+      dd.bus = c.bus;
+      dd.volume = SaneVolume(c.volume);
+      dd.priority = c.priority;
+      dd.seed = c.seed;
+      dd.kind = static_cast<std::uint32_t>(SourceKind::Granular);
+      CreatePlayback(im, c.playback, c.emitter, c.eventTemplate, EventRef{kNoBank, kEventRefDynamic, 0u}, c.when,
+                     nullptr, 0u, DynamicSourceRef{SourceKind::Granular, {0, 0, 0}, c.playback.slot});
+      if (c.seed != 0u) {
+        if (const auto d = base::rows::DenseOf(t.Playback.rows, c.playback); d != kNoSlot) SND_W(Playback_seed)[d] = c.seed;
+      }
+      break;
+    }
     case CT::PlayUserBuffer: {
       const auto c = Load<cmd::PlayUserBuffer>(p);
       if (c.playback.slot >= im.cfg.maxPlaybacks) break;
@@ -835,6 +892,17 @@ void ApplyOne(Impl& im, const cmd::CommandHeader& h, const std::uint8_t* p) noex
       }
       if (c.reserved[0] == kParamVariantVoiceEffect) {  // stage 3 (D-132): voice effect parameter
         ApplyVoiceFxParam(im, c);
+        break;
+      }
+      if (c.reserved[0] == cmd::kParamVariantPatchInput) {  // 1.4 (D-246): snd_set_playback_input
+        if (c.scope != static_cast<std::uint8_t>(ParamScope::Playback) || c.param >= source::kPatchInputCount ||
+            !std::isfinite(c.value) || c.target.slot >= im.cfg.maxPlaybacks ||
+            !base::rows::IsCurrent(t.Playback.rows, c.target)) {
+          break;
+        }
+        source::PatchInputs& in = im.ap.playbackInput[c.target.slot];
+        in.value[c.param] = c.value;
+        in.set |= 1u << c.param;
         break;
       }
       if (c.reserved[0] != 0u) break;  // unknown variant: dropped
@@ -1101,8 +1169,16 @@ void ProcessBanks(Impl& im) noexcept {
       const schema::TableRows& rows = t.Playback.rows;
       const EventRef* refs = SND_W(Playback_eventRef);
       bool referenced = false;
+      // 1.4 (D-248): a snd_play_granular playback references the bank of its asset.
+      const DynamicSourceRef* dyn = SND_R(Playback_dynamicSource);
+      auto references = [&](std::uint32_t d) noexcept {
+        if (refs[d].bankSlot == s) return true;
+        const SlotIndex slot = base::rows::SlotAt(rows, d);
+        return dyn[d].kind == SourceKind::Granular && slot < im.cfg.maxPlaybacks &&
+               im.ap.dynamic[slot].assetBank == s;
+      };
       for (std::uint32_t d = 0; d < rows.count; ++d) {
-        if (refs[d].bankSlot == s) {
+        if (references(d)) {
           referenced = true;
           break;
         }
@@ -1116,7 +1192,7 @@ void ProcessBanks(Impl& im) noexcept {
         if (b.unloadMode == SND_UNLOAD_STOP_AND_UNLOAD && b.discardSent == 0u) {
           PlaybackRequest* req = SND_W(Playback_request);
           for (std::uint32_t d = 0; d < rows.count; ++d) {
-            if (refs[d].bankSlot == s) {
+            if (references(d)) {
               req[d].flags |= kRequestDiscard;
               ++req[d].seq;
             }

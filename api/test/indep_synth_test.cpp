@@ -146,13 +146,15 @@ SND_TEST(IndepSynth, NextBarStartIsOnTheBarLine) {
   SND_CHECK(beatAtBar);
 }
 
-// C3: the pitch multiplies the slope and is clamped to [1/16, 16].
+// C3: the pitch multiplies the slope; it is in [1/16, 16]. Before 1.4 a pitch outside was
+// accepted and clamped (100 -> 16, 1e-4 -> 1/16); 1.4 (D-245) refuses it at the entry, so the
+// cases are the bounds and the refusal is checked below.
 SND_TEST(IndepSynth, TransportPitchIsClamped) {
   struct Case {
     float pitch;
     double factor;
   };
-  const Case cases[] = {{100.0f, 16.0}, {16.0f, 16.0}, {0.5f, 0.5}, {1e-4f, 1.0 / 16.0}};
+  const Case cases[] = {{SND_ENTRY_MAX_PITCH, 16.0}, {16.0f, 16.0}, {0.5f, 0.5}, {SND_ENTRY_MIN_PITCH, 1.0 / 16.0}};
   for (const Case& k : cases) {
     indep::Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
@@ -171,6 +173,12 @@ SND_TEST(IndepSynth, TransportPitchIsClamped) {
     SND_CHECK_MSG(std::fabs(slope - Qps(120.0) * k.factor) < 1e-12, "pitch %g: slope %g, want %g",
                   static_cast<double>(k.pitch), slope, Qps(120.0) * k.factor);
   }
+  indep::Rig r;
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  const snd_transport_desc td{120.0f, 4, 4, 1, 0};
+  const snd_transport_handle t = snd_create_transport(r.sys, &td);
+  SND_CHECK_EQ(snd_set_transport_pitch(r.sys, t, 100.0f, nullptr), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_set_transport_pitch(r.sys, t, 1e-4f, nullptr), SND_ERR_INVALID_ARGUMENT);
 }
 
 // C3': a stopped transport is at 0 and stays there; after PLAYING it advances from 0.

@@ -316,6 +316,13 @@ class System {
                                      const snd_when* when) noexcept;
   snd_playback_handle PlayInput(const snd_input_desc* desc, snd_emitter_handle emitter,
                                 const snd_when* when) noexcept;
+  // 1.4 (D-246, D-248): cmd::PlayPatch / cmd::PlayGranular; cmd::SetParam variant
+  // kParamVariantPatchInput (commands.hpp).
+  snd_playback_handle PlayPatch(const snd_patch_desc* desc, snd_emitter_handle emitter,
+                                const snd_when* when) noexcept;
+  snd_playback_handle PlayGranular(const snd_granular_desc* desc, snd_emitter_handle emitter,
+                                   const snd_when* when) noexcept;
+  snd_result SetPlaybackInput(snd_playback_handle playback, std::uint32_t index, float value) noexcept;
   // Live link (11.2, dev builds): records the command with Origin::LiveLink semantics
   // from the calling registered thread (the live link thread registers itself).
   snd_result RecordLive(cmd::CommandType type, const void* payload, std::uint32_t payloadBytes) noexcept;

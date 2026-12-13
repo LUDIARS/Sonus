@@ -44,9 +44,10 @@ snd_when WhenOf(const snd_when* w) noexcept {
 
 HandleRef Ref(std::uint64_t v) noexcept { return HandleRef::FromValue(v); }
 
-// D-104: what snd_set_playback_volume / _pitch accept (stricter than SetParam's rule).
-bool VolumeOk(float v) noexcept { return std::isfinite(v) && v >= 0.0f; }
-bool PitchOk(float p) noexcept { return std::isfinite(p) && p > 0.0f; }
+// D-104: what snd_set_playback_volume / _pitch accept (stricter than SetParam's rule);
+// 1.4 (D-245): within the entry ranges of snd/types.h (SND_ENTRY_*), like the rule table.
+bool VolumeOk(float v) noexcept { return std::isfinite(v) && v >= 0.0f && v <= SND_ENTRY_MAX_VOLUME; }
+bool PitchOk(float p) noexcept { return std::isfinite(p) && p >= SND_ENTRY_MIN_PITCH && p <= SND_ENTRY_MAX_PITCH; }
 // D-104: the reserved ids are the runtime's; snd_set_param_* refuse them (the rule table's
 // definition, shared with the replay).
 bool ReservedParam(snd_id id) noexcept { return snd::livelink::IsReservedId(id); }
@@ -364,6 +365,14 @@ snd_result snd_set_playback_pitch(snd_system* sys, snd_playback_handle playback,
   if (!PitchOk(pitch)) return SND_ERR_INVALID_ARGUMENT;
   return sys->core->SetParamPlayback(playback, snd::core::kParamPlaybackPitch, pitch);
 }
+// 1.4 (D-246): playback-scope SetParam variant kParamVariantPatchInput (handle 0 first, then
+// the index / value, then core's staleness check; D-93).
+snd_result snd_set_playback_input(snd_system* sys, snd_playback_handle playback, uint32_t index, float value) {
+  if (sys == nullptr) return SND_ERR_INVALID_ARGUMENT;
+  if (playback.value == SND_HANDLE_INVALID_VALUE) return SND_ERR_INVALID_HANDLE;
+  if (index >= SND_PATCH_INPUTS || !std::isfinite(value)) return SND_ERR_INVALID_ARGUMENT;
+  return sys->core->SetPlaybackInput(playback, index, value);
+}
 snd_result snd_set_switch_global(snd_system* sys, snd_id group, snd_id value) {
   return sys ? sys->core->SetSwitchGlobal(group, value) : SND_ERR_INVALID_ARGUMENT;
 }
@@ -526,6 +535,15 @@ snd_playback_handle snd_play_user_buffer_ex(snd_system* sys, snd_user_buffer_han
 snd_playback_handle snd_play_input(snd_system* sys, const snd_input_desc* desc, snd_emitter_handle emitter,
                                    const snd_when* when) {
   return sys ? sys->core->PlayInput(desc, emitter, when) : snd_playback_handle{0};
+}
+// 1.4 (D-248): replayable direct synth plays; core checks what the command table checks.
+snd_playback_handle snd_play_patch(snd_system* sys, const snd_patch_desc* desc, snd_emitter_handle emitter,
+                                   const snd_when* when) {
+  return sys ? sys->core->PlayPatch(desc, emitter, when) : snd_playback_handle{0};
+}
+snd_playback_handle snd_play_granular(snd_system* sys, const snd_granular_desc* desc, snd_emitter_handle emitter,
+                                      const snd_when* when) {
+  return sys ? sys->core->PlayGranular(desc, emitter, when) : snd_playback_handle{0};
 }
 
 // ---------------------------------------------------------------------------------------

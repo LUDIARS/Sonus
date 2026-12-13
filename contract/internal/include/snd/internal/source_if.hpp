@@ -1,6 +1,9 @@
 // core <-> source internal interface (design.md 5, 5.1, 5.2, 6, 12.2-2).
 // FROZEN CONTRACT.
 //
+// Thread-safety: thread-compatible. The calls below name their thread; the
+// std::atomic members of the user-buffer ring are the game / audio handoff.
+//
 // One ISourceKind object per SourceKind. Core never calls a source per voice:
 //   - RunEventLogic (audio thread, serial) calls Start / Release / Control /
 //     QueryReady with arrays.
@@ -67,9 +70,10 @@
 // core sending no Control op to a held voice (D-43: no system touches a held
 // voice's render state), which core guarantees.
 //
-// Errors after the start (stream IO, decode) can only end a voice through
-// VoiceRenderStatus::ended: core reports such a playback as completed. An end
-// reason in VoiceRenderStatus is planned for contract 1.2 (api stage).
+// Errors after the start (stream IO, decode) end a voice through
+// VoiceRenderStatus::ended with VoiceRenderStatus::endDetail set to the
+// snd_end_detail of the error (1.4, D-240); core ends the playback with
+// SND_END_ERROR and that detail. endDetail 0 = the source reached its end.
 #ifndef SND_INTERNAL_SOURCE_IF_HPP
 #define SND_INTERNAL_SOURCE_IF_HPP
 
@@ -243,6 +247,16 @@ struct SourceControlOp {
   std::uint64_t frame2;
 };
 
+// 1.4 (D-246): the game values a Patch voice reads with its Input nodes (patch_program.hpp,
+// kPatchInputs = 8): the playback's values (snd_set_playback_input) plus the event's Parameter
+// curves aimed at PatchInput0..7 (bank 2.3). Bit i of `set` = value[i] holds a value; a clear
+// bit leaves the Input node at its own default.
+inline constexpr std::uint32_t kPatchInputCount = 8;  // = patch_program.hpp kPatchInputs
+struct PatchInputs {
+  float value[kPatchInputCount]{};
+  std::uint32_t set = 0;
+};
+
 struct RenderItem {
   SlotIndex voiceSlot;
   SlotIndex sourceSlot;
@@ -279,6 +293,9 @@ struct RenderItem {
   Ramp grainPositionOffset{};
   Ramp grainPitchJitterCentsOffset{};
   bool grainResampled{};  // core owns fractional phase and supplies the next PCM read position
+  // 1.4 (D-246), appended: the Patch kind's game values, as of this block (copied in the
+  // serial part like `pitch`; the Input node smooths toward them).
+  PatchInputs patchInputs{};
 };
 
 struct RenderBatch {

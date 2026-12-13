@@ -105,8 +105,8 @@ SND_TEST(IndepPatch, InvalidByteSlicesAreRejectedByValidatorAndStart) {
       case 0:
         blob[53] = static_cast<std::uint8_t>(2 + (state % 254));
         break;
-      case 1:
-        blob[32] = static_cast<std::uint8_t>(11 + (state % 245));
+      case 1:  // an unknown opcode: past Random (12) since 1.4 (D-246, D-247); 11.. before
+        blob[32] = static_cast<std::uint8_t>(13 + (state % 243));
         break;
       case 2: {  // infinity or NaN in a used arg
         const auto bits = 0x7f800000u | (state & 0x7fffffu);
@@ -286,4 +286,104 @@ SND_TEST(IndepPatch, ScratchShortageSeekAndFilterVirtualResidual) {
   const auto continued = Item(d, ref, 128);
   for (unsigned i = 0; i < after.size(); ++i)
     SND_CHECK_NEAR(continued[i] - after[i], old * std::exp(-tau * 375 * (i + 1) / 48000), 1.3e-7);
+}
+
+// --- contract 1.4 (D-246, D-247): Input, Random and the modulation input ------------------------
+namespace {
+PatchNode Op(PatchOp op, std::uint8_t a = src::kPatchNoInput, std::uint8_t b = src::kPatchNoInput, float a0 = 0,
+             float a1 = 0, float a2 = 0) {
+  PatchNode n{op, a, b};
+  n.arg[0] = a0;
+  n.arg[1] = a1;
+  n.arg[2] = a2;
+  return n;
+}
+}  // namespace
+
+SND_TEST(IndepPatch, InputRandomAndModulationValidation) {
+  // Input: an integer index 0..7, glide [0, 10] s, default [-16, 16].
+  SND_CHECK(!Program({Op(PatchOp::Input, 255, 255, 7, 10, -16), {PatchOp::Output, 0}}).empty());
+  for (float index : {8.0f, 1.5f, -1.0f, std::numeric_limits<float>::quiet_NaN()})
+    SND_CHECK(Program({Op(PatchOp::Input, 255, 255, index), {PatchOp::Output, 0}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Input, 255, 255, 0, 10.5f), {PatchOp::Output, 0}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Input, 0, 255, 0), {PatchOp::Output, 0}}).empty());  // no inputs
+  // Random: both bounds in [-16, 16], no inputs.
+  SND_CHECK(!Program({Op(PatchOp::Random, 255, 255, -16, 16), {PatchOp::Output, 0}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Random, 255, 255, -17, 0), {PatchOp::Output, 0}}).empty());
+  // The modulation input: oscillator and lowpass take an earlier node as b, other ops do not.
+  SND_CHECK(!Program({Op(PatchOp::Constant), Op(PatchOp::Oscillator, 255, 0, 440), {PatchOp::Output, 1}}).empty());
+  SND_CHECK(!Program({Op(PatchOp::Constant), Op(PatchOp::Lowpass, 0, 0, 440), {PatchOp::Output, 1}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Oscillator, 255, 1, 440), {PatchOp::Output, 1}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Clip, 0, 0, 1), {PatchOp::Output, 1}}).empty());
+  SND_CHECK(Program({Op(PatchOp::Constant), Op(PatchOp::Constant, 255, 0), {PatchOp::Output, 1}}).empty());
+  // An op past Random is not one.
+  SND_CHECK(Program({Op(static_cast<PatchOp>(13)), {PatchOp::Output, 0}}).empty());
+}
+
+SND_TEST(IndepPatch, InputTakesTheFirstValueThenGlides) {
+  const float glide = 0.01f;  // seconds
+  auto bytes = Program({Op(PatchOp::Input, 255, 255, 5, glide, 0.25f), {PatchOp::Output, 0}});
+  const auto p = Patch(bytes);
+  Driver d(snd::SourceKind::Patch, {});
+  Driver::Voice v;
+  SND_REQUIRE(d.Start(v, &p, 1));
+  src::RenderItem it{};
+  it.pitch = {1, 1};
+  SND_CHECK(Item(d, v, 4, it) == std::vector<float>(4, 0.25f));  // nothing set: the default
+  it.patchInputs.set = 1u << 4;  // another index
+  it.patchInputs.value[4] = 0.9f;
+  SND_CHECK(Item(d, v, 4, it) == std::vector<float>(4, 0.25f));
+  it.patchInputs.set = 1u << 5;
+  it.patchInputs.value[5] = -0.5f;
+  SND_CHECK(Item(d, v, 4, it) == std::vector<float>(4, -0.5f));  // the first value: no glide
+  it.patchInputs.value[5] = 0.5f;
+  const auto y = Item(d, v, 64, it);
+  const double k = -std::expm1(-1.0 / (static_cast<double>(glide) * 48000.0));
+  double x = -0.5;
+  for (unsigned i = 0; i < y.size(); ++i) {
+    x += k * (0.5 - x);
+    SND_CHECK_NEAR(y[i], x, 1e-6);
+  }
+}
+
+SND_TEST(IndepPatch, RandomIsFixedPerSeed) {
+  auto bytes = Program({Op(PatchOp::Random, 255, 255, -0.5f, 0.75f), {PatchOp::Output, 0}});
+  const auto p = Patch(bytes);
+  Driver d(snd::SourceKind::Patch, {});
+  auto value = [&](unsigned seed) {
+    Driver::Voice v;
+    if (!d.Start(v, &p, 1, seed)) return std::vector<float>{};
+    src::RenderItem it{};
+    it.pitch = {1, 1};
+    auto y = Item(d, v, 32, it);
+    d.Release(v);
+    return y;
+  };
+  const auto a = value(3), b = value(3);
+  SND_REQUIRE(a.size() == 32u);
+  SND_CHECK(a == b);
+  SND_CHECK(std::all_of(a.begin(), a.end(), [&](float x) { return x == a[0]; }));  // constant
+  unsigned differ = 0;
+  for (unsigned seed = 4; seed < 20; ++seed) {
+    const auto c = value(seed);
+    SND_REQUIRE(c.size() == 32u);
+    SND_CHECK(c[0] >= -0.5f && c[0] < 0.75f);
+    differ += c[0] != a[0] ? 1u : 0u;
+  }
+  SND_CHECK(differ >= 15u);
+}
+
+SND_TEST(IndepPatch, ModulationZeroIsTheUnmodulatedSignal) {
+  // b = 0 octaves: bit-identical to no modulation input, for the oscillator and the lowpass.
+  const auto plain = Run({Op(PatchOp::Oscillator, 255, 255, 375), Op(PatchOp::Lowpass, 0, 255, 900),
+                          {PatchOp::Output, 1}}, 300, 64);
+  const auto modulated = Run({Op(PatchOp::Constant), Op(PatchOp::Oscillator, 255, 0, 375),
+                              Op(PatchOp::Lowpass, 1, 0, 900), {PatchOp::Output, 2}}, 300, 64);
+  SND_REQUIRE(plain.size() == modulated.size() && !plain.empty());
+  SND_CHECK(plain == modulated);
+  // b = 1 octave doubles the oscillator frequency.
+  const auto up = Run({Op(PatchOp::Constant, 255, 255, 1), Op(PatchOp::Oscillator, 255, 0, 375), {PatchOp::Output, 1}},
+                      256, 64);
+  SND_REQUIRE(up.size() >= 128u);
+  for (unsigned i = 0; i < 128; ++i) SND_CHECK_NEAR(up[i], std::sin(tau * 750 * i / 48000), 2e-6);
 }

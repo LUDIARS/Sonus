@@ -1080,7 +1080,10 @@ void StreamKind::RenderOne(StreamInst& s, const RenderItem& it, VoiceRenderStatu
   if (n < req) {
     if (final) {
       if (err != 0u && n != 0u) FadeOutTail(it.out, it.channels, it.frameOffset, n, fadeFrames_);
-      if (n == 0u) st.ended = 1;
+      if (n == 0u) {
+        st.ended = 1;
+        st.endDetail = static_cast<std::uint8_t>(err);  // D-240: 0 at the end, else STREAM_IO / DECODE
+      }
     } else if (err != 0u) {
       st.starved = 1;  // IO error: the decode job of what is still in memory has not caught up
     } else {

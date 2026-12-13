@@ -152,7 +152,7 @@ SND_TEST(LiveLink, MessagesAreKnownAndSized) {
 // Bank format 2.2 (D-233): the OPRF chunk as bank-format.md §6 / FINAL §1.5 define it.
 SND_TEST(BankFormat, Format22OutputProfiles) {
   SND_CHECK_EQ(bf::kFormatMajor, 2u);
-  SND_CHECK_EQ(bf::kFormatMinor, 2u);
+  SND_CHECK(bf::kFormatMinor >= 2u);  // 2.3 (D-246) keeps OPRF as the last chunk
   SND_CHECK_EQ(bf::chunk::OPRF, snd::Fourcc('O', 'P', 'R', 'F'));
   // Appended after ALIS: the last chunk, existing indices unchanged.
   constexpr std::size_t n = sizeof(bf::kChunks) / sizeof(bf::kChunks[0]);

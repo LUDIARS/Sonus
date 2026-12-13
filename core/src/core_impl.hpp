@@ -1,6 +1,10 @@
 // core internals: the state of one System (tables, queues, system-private
 // state) and the declarations shared by the system implementations.
 //
+// Thread-safety: thread-compatible. Each field is written by the system (and
+// thread) named at it; the std::atomic members are the documented
+// cross-thread handoffs (owner thread <-> audio thread <-> any thread).
+//
 // Ownership inside core follows the schema (3.2): every table column is
 // written by one system only, through schema::WriteColumn<System, Column> /
 // ReadColumn (see access.hpp). Data that is not a table column is grouped by
@@ -338,6 +342,16 @@ struct DynamicDesc {  // what a dynamic playback plays (Playback.dynamicSource.d
   Id bus;
   std::uint32_t kind;  // SourceKind
   HandleRef followTransport;  // 1.2 (D-90): Transport row (slot, generation) of the start When, or none
+  // 1.4 (D-248): snd_play_patch / snd_play_granular. `patch.program` points at `program`;
+  // `granular.asset` at an asset of bank slot `assetBank` (kNoSlot: none found), which then
+  // waits to unload while the playback lives (ProcessBanks). seed != 0: the play's own seed.
+  source::PatchParams patch{};
+  source::GranularParams granular{};
+  float volume = 1.0f;
+  std::uint32_t priority = 0;
+  std::uint32_t seed = 0;
+  std::uint32_t assetBank = 0xFFFFFFFFu;
+  std::uint8_t program[332]{};
 };
 struct LiveOverride {
   std::uint32_t kind;
@@ -373,6 +387,9 @@ struct ApplyPriv {
   // created; written by ApplyCommands (kParamPlaybackVolume / Pitch), read by EvaluateDspParams.
   float* playbackVolume = nullptr;
   float* playbackPitch = nullptr;
+  // [maxPlaybacks] 1.4 (D-246): the playback's game values for Patch Input nodes, none set when
+  // created; written by ApplyCommands (snd_set_playback_input), read by EvaluateDspParams.
+  source::PatchInputs* playbackInput = nullptr;
   PlaybackEmitter* playbackEmitter = nullptr;  // [maxPlaybacks], initialized on row creation
   std::uint32_t* implicitEmitter = nullptr;  // [maxPlaybacks] PlayAt emitter slot
   std::uint32_t* implicitOwnerGen = nullptr; // [maxEmitters] playback generation owning an implicit emitter, 0 none
@@ -468,6 +485,7 @@ struct PlaybackPriv {
   // its actions were looked ahead with (scheduled plays), a StopEvent action's clock.
   std::uint64_t actionHorizon;
   std::uint32_t lastVoiceDetail;  // why the last contributing voice ended, before any steal fade tail
+  std::uint32_t errorDetail;      // 1.4 (D-240): first VoiceRenderStatus::endDetail of an ended voice (0 = none)
   std::uint64_t actionOnlyEnd;  // exclusive track frame of the last effective action (zero for other events)
   std::uint64_t trackTime;
   ClockSample actionStart;
@@ -511,6 +529,7 @@ struct VoiceStatic {
   float lowpassHz;           // random filter (lowpass target), 0 = none
   float linearGain;          // synth / user buffer volume
   source::GrainOffsets grain{};  // DSP parameter endpoints, copied into the render list
+  source::PatchInputs patchInputs{};  // 1.4 (D-246): Patch game values, copied into the render list
   float sourceRate;          // source-rate kinds: frames per second of the source
   float musicGain;           // music SetGain target (1 default)
   float musicGainStep;       // per block, until musicGainTarget

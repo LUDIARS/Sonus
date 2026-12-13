@@ -295,6 +295,9 @@ struct StartContext {
   std::uint32_t virtualReturn;  // D-140: EVNT.virtualReturn of the event whose clips start
   float gainOffsetDb;           // D-144: volume of the nested-event clips above (dB, added)
   float pitchOffsetCents;       // D-144: pitch of the nested-event clips above (cents, added)
+  // 1.4 (D-248): the play's own seed: a voice's seed follows its index in the playback, not
+  // its slot, so the same seed gives the same sound.
+  bool fixedSeed;
 };
 
 std::uint32_t BusSlotOf(const Impl& im, const BankRecord& r, std::uint32_t busRow) noexcept {
@@ -483,7 +486,7 @@ bool CreateVoice(Ctx& c, StartContext& sc, SourceKind kind, const void* params, 
   rq.asset = asset;
   rq.params = params;
   rq.channels = vs.channels;
-  rq.seed = Priv(im, sc.playback).rng ^ (v * 0x9E3779B9u);
+  rq.seed = Priv(im, sc.playback).rng ^ ((sc.fixedSeed ? sc.created : v) * 0x9E3779B9u);
   rq.syncGroup = syncGroup;
   rq.flags = startFlags;
   ++sc.created;
@@ -831,6 +834,20 @@ bool StartPlayback(Ctx& c, std::uint32_t d, ClockSample startClock) noexcept {
       case SourceKind::Input:
         params = &dd.input;  // InputParams = { snd_input_desc }
         ch = dd.input.channels;
+        break;
+      case SourceKind::Patch:  // 1.4 (D-248)
+        params = &dd.patch;
+        lin = dd.volume;
+        if (dd.priority != 0u) sc.priority = dd.priority;
+        sc.fixedSeed = dd.seed != 0u;
+        break;
+      case SourceKind::Granular:  // 1.4 (D-248): an asset no loaded bank had ends NOT_LOADED
+        if (dd.granular.asset == nullptr) return EndPlayback(c, d, SND_END_NOT_LOADED, SND_END_DETAIL_NONE), false;
+        params = &dd.granular;
+        ch = dd.granular.asset->codec.channels;
+        lin = dd.volume;
+        if (dd.priority != 0u) sc.priority = dd.priority;
+        sc.fixedSeed = dd.seed != 0u;
         break;
       default:
         break;
@@ -1606,6 +1623,10 @@ void RunEventLogic(Impl& im) noexcept {
       }
       if ((ended || released || dropped) && !VoiceHeld(c, d)) {
         const auto detail = dropped && !ended && !released ? SND_END_DETAIL_VOICE_LIMIT : SND_END_DETAIL_NONE;
+        // D-240: a source that stopped on an error (stream IO, decode) left its reason.
+        const std::uint32_t error = ended ? SND_R(Voice_renderStatus)[d].endDetail : 0u;
+        const SlotIndex epb = SND_W(Voice_playbackSlot)[d];
+        if (error != 0u && epb < im.cfg.maxPlaybacks && Priv(im, epb).errorDetail == 0u) Priv(im, epb).errorDetail = error;
         DestroyVoice(c, v, detail);  // the swapped-in row is now at d
         continue;
       }
@@ -1662,7 +1683,6 @@ void RunEventLogic(Impl& im) noexcept {
       }
       if (req.startReservation != kNoSlot) {
         SND_W(Playback_state)[d] = PlaybackStateId::Pending;
-        state = PlaybackStateId::Pending;
       } else if (!StartPlayback(c, d, im.clock)) {
         continue;
       } else {
@@ -1720,7 +1740,6 @@ void RunEventLogic(Impl& im) noexcept {
     // Scheduled stop that fires later inside the lookahead.
     if (pp.stopClock != 0u && pp.stopClock < blockEnd && (pp.flags & kPbStopping) == 0u) {
       BeginStop(c, d, pp.stopFadeSeconds, false, pp.stopClock);
-      state = SND_W(Playback_state)[d];
     }
     // Category / global pause (4.6, D-30), unless the category or event ignores pause.
     const EventRef ref = SND_R(Playback_eventRef)[d];
@@ -1806,6 +1825,10 @@ void RunEventLogic(Impl& im) noexcept {
       const bool refused = !stopping && pp.endDetail != SND_END_DETAIL_NONE && (pp.flags & kPbSourceStarted) == 0u;
       std::uint32_t reason = pp.lastVoiceDetail == SND_END_DETAIL_NONE ? SND_END_COMPLETED : SND_END_STOLEN;
       std::uint32_t detail = pp.lastVoiceDetail;
+      if (pp.errorDetail != 0u) {  // D-240: a voice stopped on an error: part of the sound is missing
+        reason = SND_END_ERROR;
+        detail = pp.errorDetail;
+      }
       if (stopping || refused) {
         reason = stopping ? pp.endReason : SND_END_REJECTED;
         detail = pp.endDetail;

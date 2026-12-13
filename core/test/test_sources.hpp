@@ -1,3 +1,7 @@
+// Thread-safety: thread-compatible. The kinds are called the way core calls a
+// source (their thread is named at each call); the std::atomic members are the
+// test gates and counters read from the test thread.
+//
 // Source kinds for the core tests (the real Sample / Stream kinds are the
 // source module's, stage 2 next group). Analytic output:
 //   TestSampleKind (SourceKind::Sample, source rate): plays the asset's
@@ -118,6 +122,9 @@ class TestSampleKind final : public snd::source::ISourceKind {
         ++written;
       }
       if (s.loop == 0u && pos >= total) st[i].ended = 1;
+      if (st[i].ended != 0u && total == errorAssetFrames.load(std::memory_order_relaxed)) {
+        st[i].endDetail = static_cast<std::uint8_t>(errorDetail.load(std::memory_order_relaxed));
+      }
       it.playhead->frame = pos;
       st[i].framesRendered = written;
     }
@@ -146,6 +153,10 @@ class TestSampleKind final : public snd::source::ISourceKind {
 
   std::atomic<std::uint32_t> starts{0}, releases{0}, releaseCalls{0}, controls{0}, batches{0}, advances{0};
   std::atomic<std::uint64_t> slowNs{0};
+  // D-240: the end of an asset of this many frames is reported as an error with this
+  // VoiceRenderStatus::endDetail (0 = never: every end is the normal end).
+  std::atomic<std::uint64_t> errorAssetFrames{0};
+  std::atomic<std::uint32_t> errorDetail{0};
   std::atomic<std::uint32_t> gateClosed{0};
   std::atomic<std::uint32_t> gateEpoch{0};          // moved on by OpenGate()
   std::atomic<std::uint32_t> workerGeneration{0};   // newest parallel batch a worker entered while gated

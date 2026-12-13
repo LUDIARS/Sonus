@@ -170,12 +170,23 @@ SND_TEST(IndepEntry, TempoPitchAndStingerValues) {
     SND_CHECK_MSG(snd_set_transport_pitch(r.sys, t, v, nullptr) == SND_ERR_INVALID_ARGUMENT, "pitch %g",
                   static_cast<double>(v));
   }
-  // Positive finite values are accepted, however extreme (clamped later, D-85 / D-88).
-  const float accepted[] = {std::numeric_limits<float>::denorm_min(), 1e-6f, 1.0f / 16.0f, 16.0f, 1e6f,
-                            std::numeric_limits<float>::max()};
-  for (const float v : accepted) {
+  // 1.4 (D-245): the entry ranges. Pitch in [1/16, 16], bpm in [1, 1000], both bounds included;
+  // before 1.4 any positive finite value was accepted and clamped later (D-85 / D-88).
+  const float pitchAccepted[] = {SND_ENTRY_MIN_PITCH, 1.0f, SND_ENTRY_MAX_PITCH};
+  for (const float v : pitchAccepted) {
     SND_CHECK_MSG(snd_set_transport_pitch(r.sys, t, v, nullptr) == SND_OK, "pitch %g", static_cast<double>(v));
+  }
+  const float bpmAccepted[] = {SND_ENTRY_MIN_BPM, 120.0f, SND_ENTRY_MAX_BPM};
+  for (const float v : bpmAccepted) {
     SND_CHECK_MSG(snd_set_tempo(r.sys, t, v, nullptr) == SND_OK, "bpm %g", static_cast<double>(v));
+  }
+  const float outOfRange[] = {std::numeric_limits<float>::denorm_min(), 1e-6f, 1e6f,
+                              std::numeric_limits<float>::max()};
+  for (const float v : outOfRange) {
+    SND_CHECK_MSG(snd_set_transport_pitch(r.sys, t, v, nullptr) == SND_ERR_INVALID_ARGUMENT, "pitch %g",
+                  static_cast<double>(v));
+    SND_CHECK_MSG(snd_set_tempo(r.sys, t, v, nullptr) == SND_ERR_INVALID_ARGUMENT, "bpm %g",
+                  static_cast<double>(v));
   }
   snd_when w{};
   w.kind = SND_WHEN_DELAY_US + 1u;

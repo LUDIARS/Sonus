@@ -28,8 +28,9 @@ namespace snd::bank_format {
 // ---------------------------------------------------------------------------
 inline constexpr std::uint32_t kMagic = Fourcc('S', 'N', 'D', 'B');
 inline constexpr std::uint16_t kFormatMajor = 2;  // incompatible change (2.0: header checksum over [0,128))
-inline constexpr std::uint16_t kFormatMinor = 2;  // additive change (new chunk / column / enum value); 2.1: SYNP 9-16, grain CurveTargets, AddLinear
+inline constexpr std::uint16_t kFormatMinor = 3;  // additive change (new chunk / column / enum value); 2.1: SYNP 9-16, grain CurveTargets, AddLinear
                                                   // 2.2: OPRF output profiles (D-233)
+                                                  // 2.3: PTCH Input / Random / modulation, PatchInput CurveTargets (D-246, D-247)
 inline constexpr std::uint8_t kLittleEndian = 1;
 inline constexpr std::uint8_t kAlignLog2 = 6;  // 64 bytes
 inline constexpr std::uint32_t kAlignment = 1u << kAlignLog2;
@@ -536,6 +537,9 @@ enum class CurveTarget : std::uint32_t {
   Volume = 0, Pitch = 1, Lowpass = 2, Highpass = 3, Pan = 4, Send = 5, EffectParam = 6, Spread = 7,
   ReverbSend = 8, Blend3D = 9,  // 10 and 11 reserved for D-01
   GrainDensity = 12, GrainLengthMs = 13, GrainPosition = 14, GrainPitchJitterCents = 15,
+  // 2.3 (D-246): the Patch game value of Input node index (target - PatchInput0), added to the
+  // playback's own value (snd_set_playback_input); a Patch voice only.
+  PatchInput0 = 16, PatchInput7 = 23,
 };
 enum class CurveCompose : std::uint32_t { AddDb = 0, AddCents = 1, Min = 2, Max = 3, Multiply = 4, AddLinear = 5 };
 inline constexpr std::uint32_t kInputDistance = 0xFFFFFFFEu;  // CURV.input special value

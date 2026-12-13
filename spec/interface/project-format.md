@@ -206,8 +206,11 @@ Granular の `asset` は常駐 PCMF / PC16。追加属性は `density`（0..3840
 `lengthMs`（0..1000）、`position`, `positionJitter`（0..1）、`pitchCents`（±4800）、
 `pitchJitterCents`（0..4800）、`window`（hann / triangle / rectangle または 0..2）。省略時は SYNP の既定値。
 イベント曲線 `grainDensity`, `grainLengthMs`, `grainPosition`, `grainPitchJitterCents` は同じ単位の加算。
+イベント曲線 `patchInput0`〜`patchInput7`（2.3、D-246）は Patch の `input` ノードの値に足す（`snd_set_playback_input` の値との和）。
 Patch では名前付きグラフの `patch` 参照か、[D-06](../handoff/parallel/requests/D-06-patch-format.md) の `nodes` と
 `output` を指定する。`gateFrames` は内部レートでのノート長（既定 0）。
+`nodes` の `op` には 2.3 で `input`（`args`: 番号 0〜7 の整数、追従の秒 0..10、既定値 −16..16）と `random`（`args`: 最小、最大。
+ボイスの種で決まる定数）を足した。`oscillator` と `lowpass` は `inputs` を 1 つ多く書くと、その最後の入力が変調（オクターブ、2^値 を掛ける）になる。
 
 **action**: `{timeMs, action: play|stop|setParameter|applySnapshot, target（Event / parameter / snapshot の参照）, value}`。
 

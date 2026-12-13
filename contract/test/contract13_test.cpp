@@ -22,9 +22,10 @@ constexpr std::uint32_t U(E e) noexcept {
 
 }  // namespace
 
-SND_TEST(Contract13, VersionIsOnePointThree) {
-  static_assert(SND_CONTRACT_VERSION_MAJOR == 1 && SND_CONTRACT_VERSION_MINOR == 3);
-  SND_CHECK_EQ(snd::kContractVersion, (1u << 16) | 3u);
+// 1.4 (D-245 .. D-248) is additive: 1.3 or later (contract14_test.cpp checks the exact version).
+SND_TEST(Contract13, VersionIsAtLeastOnePointThree) {
+  static_assert(SND_CONTRACT_VERSION_MAJOR == 1 && SND_CONTRACT_VERSION_MINOR >= 3);
+  SND_CHECK(snd::kContractVersion >= ((1u << 16) | 3u));
 }
 
 // D-221: every C++ enumerator carries its C value; the "unknown / inherit / auto" values are 0.

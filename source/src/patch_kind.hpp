@@ -9,6 +9,12 @@ struct PatchState {
   double baseDt = 0, filter = 0, coefficient = 0;
   float modStart = 0, modEnd = 0;
   std::uint64_t key = 0;
+  // 1.4 (D-246): Input: the smoothed game value (`primed` once a value has arrived; the
+  // first one is taken without a glide). Lowpass with a modulation input: the octave offset
+  // its `coefficient` was computed for.
+  double input = 0;
+  float modulation = 0;
+  bool primed = false;
 };
 struct PatchVoice {
   bool live = false, finiteDuration = false;

@@ -142,6 +142,39 @@ struct PlayInput {
   snd_input_desc desc;
   snd_when when;
 };
+// 1.4 (D-248): snd_play_patch. The PTCH program travels in the command (at most 16 nodes,
+// PatchProgramBytes(16) = 332 bytes), so a recording replays it. seed 0 = the playback's own
+// seed (Playback.seed, a new value per play).
+inline constexpr std::uint32_t kPlayPatchProgramBytes = 332u;
+struct PlayPatch {
+  HandleRef playback;
+  HandleRef emitter;
+  snd_when when;
+  Id bus;
+  Id eventTemplate;
+  float volume;
+  std::uint32_t priority;
+  std::uint32_t seed;
+  std::uint32_t programBytes;  // PatchProgramBytes(nodes), <= kPlayPatchProgramBytes
+  double gateSeconds;          // > 0: ADSR release after this many seconds; 0 = held
+  std::uint8_t program[kPlayPatchProgramBytes];  // PTCH; bytes past programBytes are 0
+  std::uint32_t reserved;
+};
+// 1.4 (D-248): snd_play_granular. The asset is found by id when the command is applied.
+struct PlayGranular {
+  HandleRef playback;
+  HandleRef emitter;
+  snd_when when;
+  Id bus;
+  Id eventTemplate;
+  float volume;
+  std::uint32_t priority;
+  std::uint32_t seed;
+  Id asset;
+  float density, lengthMs, position, positionJitter, pitchCents, pitchJitterCents;
+  std::uint32_t window;  // GrainWindow
+  std::uint32_t reserved;
+};
 struct Stop {
   HandleRef playback;
   float fadeSeconds;  // < 0 = event default
@@ -377,7 +410,10 @@ struct DeclareLanguage {
   X(LiveOverride, LiveOverride, MustDeliver, LiveLink)           \
   X(LiveClearOverrides, LiveClearOverrides, MustDeliver, LiveLink) \
   /* contract 1.1 */                                             \
-  X(DeclareLanguage, DeclareLanguage, MustDeliver, Game)
+  X(DeclareLanguage, DeclareLanguage, MustDeliver, Game)         \
+  /* contract 1.4 (D-248) */                                     \
+  X(PlayPatch, PlayPatch, Play, Game)                            \
+  X(PlayGranular, PlayGranular, Play, Game)
 
 enum class CommandType : std::uint16_t {
   Invalid = 0,
@@ -457,6 +493,8 @@ static_assert(kWireSize<CreateUserBuffer> == 48);
 static_assert(kWireSize<LiveSetValue> == 32);
 static_assert(kWireSize<LiveOverride> == 32);
 static_assert(kWireSize<DeclareLanguage> == 48);  // 1.1
+static_assert(kWireSize<PlayPatch> == 424);        // 1.4
+static_assert(kWireSize<PlayGranular> == 112);     // 1.4
 #endif
 
 // ---------------------------------------------------------------------------
@@ -559,6 +597,9 @@ constexpr std::uint32_t BusEffectParamReserved(std::uint32_t effect, std::uint32
 // in value/param/reserved2. Variant 3 holds zone amount/value and fade/reserved2.
 inline constexpr std::uint8_t kParamVariantShape = 2u;
 inline constexpr std::uint8_t kParamVariantZone = 3u;
+// 1.4 (D-246): Playback SetParam variant 4 (snd_set_playback_input): `param` = the Patch input
+// index (< 8), `value` (finite) = the game value. Recorded must-deliver, never coalesced.
+inline constexpr std::uint8_t kParamVariantPatchInput = 4u;
 // Emitter SetSwitch variant 2: value = zone bus. Zero removes in one record;
 // a nonzero value is immediately followed by SetParam variant 3.
 inline constexpr std::uint8_t kSwitchVariantZone = 2u;

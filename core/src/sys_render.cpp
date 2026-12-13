@@ -57,7 +57,10 @@ std::uint8_t* ResamplerState(const Impl& im, SlotIndex real) noexcept {
 // Identity-ish routing for channel counts the dsp layouts do not cover.
 void PlainMatrix(std::uint32_t in, std::uint32_t out, PanMatrix* m) noexcept {
   dsp::ClearPanMatrix(m);
-  for (std::uint32_t i = 0; i < in; ++i) m->gain[i][i < out ? i : out - 1u] = 1.0f;
+  if (out == 0u) return;
+  const std::uint32_t inCount = in < kMaxChannels ? in : kMaxChannels;
+  const std::uint32_t last = (out < kMaxChannels ? out : kMaxChannels) - 1u;
+  for (std::uint32_t i = 0; i < inCount; ++i) m->gain[i][i < last ? i : last] = 1.0f;
 }
 
 void PanFor(const Impl& im, const VoiceStatic& vs, float pan, std::uint32_t outChannels, const float* azimuth, float spread,
@@ -753,6 +756,7 @@ void Render(Impl& im) noexcept {
     it.grainLengthMsOffset = vs.grain.lengthMs;
     it.grainPositionOffset = vs.grain.position;
     it.grainPitchJitterCentsOffset = vs.grain.pitchJitterCents;
+    it.patchInputs = vs.patchInputs;  // 1.4 (D-246)
     it.pitch = Ramp{in.ratio0, in.ratio1};
     // 1.2 (D-90): followed transport (synth voices), as of this block's first frame.
     it.transportBeats = vs.followTransport.generation != 0u ? vs.transportBeats : -1.0;

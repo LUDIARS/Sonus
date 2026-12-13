@@ -515,8 +515,9 @@ void SampleKind::RenderDirect(SampleInst& in, const RenderItem& it, VoiceRenderS
 void SampleKind::RenderCache(SampleInst& in, const RenderItem& it, VoiceRenderStatus& st) noexcept {
   const std::uint32_t e = in.entry;
   const std::uint64_t total = in.a.h.total_frames;
-  if (cache_.Error(e) != 0u) {
+  if (const std::uint32_t err = cache_.Error(e); err != 0u) {
     st.ended = 1;
+    st.endDetail = static_cast<std::uint8_t>(err);  // D-240: SND_END_DETAIL_STREAM_IO / _DECODE
     return;
   }
   const std::uint64_t filled = cache_.Filled(e);
@@ -689,6 +690,7 @@ void SampleKind::RenderRing(SampleInst& in, const RenderItem& it, VoiceRenderSta
   if (n < it.framesRequested) {
     if (err != 0u) {
       st.ended = n == 0u ? 1u : 0u;
+      if (n == 0u) st.endDetail = static_cast<std::uint8_t>(err);  // D-240
     } else if (ended != 0u) {
       if (n == 0u) st.ended = 1;
     } else {

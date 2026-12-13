@@ -236,7 +236,8 @@ SND_API snd_result SND_CALL snd_play_one_shot(snd_system* sys, snd_id event,
 SND_API snd_result SND_CALL snd_play_at(snd_system* sys, snd_id event, const snd_vec3* position,
                                         const snd_when* when);
 
-/* Stop with a fade (seconds, < 0 = the event's default). Thread: registered. Must-deliver. */
+/* Stop with a fade (seconds, < 0 = the event's default; NaN or > SND_ENTRY_MAX_SECONDS ->
+ * SND_ERR_INVALID_ARGUMENT, 1.4 D-245). Thread: registered. Must-deliver. */
 SND_API snd_result SND_CALL snd_stop(snd_system* sys, snd_playback_handle playback,
                                      float fade_seconds, const snd_when* when);
 
@@ -252,16 +253,17 @@ SND_API snd_result SND_CALL snd_set_scheduled_stop(snd_system* sys, snd_playback
 
 /* 1.2 (D-104): volume and pitch of one playback, for any kind of playback (events, synths,
  * user buffers). volume is a linear gain (>= 0, at most 1000) that multiplies the gain of
- * every voice of the playback; pitch is a rate ratio (> 0, 1 = normal; clamped to
- * [1/16, 16], and with the other pitches of the voice to Config.max_pitch_ratio) that
+ * every voice of the playback; pitch is a rate ratio (in [1/16, 16], 1 = normal; with the
+ * other pitches of the voice limited to Config.max_pitch_ratio) that
  * multiplies their pitch. Synth voices ignore pitch (D-94). Both start at 1 for a new
  * playback, keep their value for its life and apply from the block that applies the
  * command, ramped over that block (no click). A pending playback (start `when` in the
  * future) starts with the value. Thread: registered. Must-deliver (recorded as a
  * playback-scope parameter with a reserved id, so the reserve and the coalescing fallback
  * keep the last value; D-11).
- * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (volume NaN / infinite / < 0,
- * pitch NaN / infinite / <= 0), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (volume NaN / infinite / < 0 /
+ * > SND_ENTRY_MAX_VOLUME, pitch NaN / infinite / outside [SND_ENTRY_MIN_PITCH,
+ * SND_ENTRY_MAX_PITCH]; 1.4, D-245), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
 SND_API snd_result SND_CALL snd_set_playback_volume(snd_system* sys, snd_playback_handle playback,
                                                     float volume);
 SND_API snd_result SND_CALL snd_set_playback_pitch(snd_system* sys, snd_playback_handle playback,
@@ -329,6 +331,7 @@ SND_API snd_transport_handle SND_CALL snd_create_transport(snd_system* sys,
 SND_API snd_result SND_CALL snd_destroy_transport(snd_system* sys, snd_transport_handle transport);
 SND_API snd_result SND_CALL snd_set_transport_state(snd_system* sys, snd_transport_handle transport,
                                                     snd_transport_state state, const snd_when* when);
+/* bpm in [SND_ENTRY_MIN_BPM, SND_ENTRY_MAX_BPM], else SND_ERR_INVALID_ARGUMENT (1.4, D-245). */
 SND_API snd_result SND_CALL snd_set_tempo(snd_system* sys, snd_transport_handle transport,
                                           float bpm, const snd_when* when);
 SND_API snd_result SND_CALL snd_seek_transport(snd_system* sys, snd_transport_handle transport,
@@ -339,10 +342,10 @@ SND_API snd_result SND_CALL snd_seek_transport(snd_system* sys, snd_transport_ha
  * and the voices of the music playback that owns the transport play at that pitch too
  * (tempo and pitch change together; time-stretching is stage 6). Standalone transports
  * only change their tick rate. Takes effect at `when` like snd_set_tempo; reservations
- * follow the new time line. Values are clamped to [1/16, 16]; the voice pitch is also
- * limited by Config.max_pitch_ratio. Thread: registered. Must-deliver.
- * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (pitch not finite or <= 0,
- * bad when). */
+ * follow the new time line. The voice pitch is also limited by Config.max_pitch_ratio.
+ * Thread: registered. Must-deliver.
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (pitch not finite or outside
+ * [SND_ENTRY_MIN_PITCH, SND_ENTRY_MAX_PITCH] (1.4, D-245; clamped before 1.4), bad when). */
 SND_API snd_result SND_CALL snd_set_transport_pitch(snd_system* sys, snd_transport_handle transport,
                                                     float pitch, const snd_when* when);
 /* 1.2 (D-89): play a stinger (8.3, 8.6) of a music playback: `stinger` is the id of an entry
@@ -363,6 +366,31 @@ SND_API snd_result SND_CALL snd_play_stinger(snd_system* sys, snd_playback_handl
 SND_API snd_playback_handle SND_CALL snd_play_synth(snd_system* sys, const snd_synth_desc* desc,
                                                     snd_emitter_handle emitter,
                                                     const snd_when* when);
+/* 1.4 (D-248): play a Patch graph (snd_patch_desc) without an event. The nodes are checked
+ * and copied into the command, so the play replays. Invalid handle (0) for a bad desc
+ * (struct_size, node graph or argument out of range, volume, reserved != 0), bad when, or no
+ * free playback. Thread: registered. Must-deliver like every play. */
+SND_API snd_playback_handle SND_CALL snd_play_patch(snd_system* sys, const snd_patch_desc* desc,
+                                                    snd_emitter_handle emitter,
+                                                    const snd_when* when);
+/* 1.4 (D-248): play grains of an asset of a loaded bank without an event. The asset is
+ * looked up when the command is applied; an asset no loaded bank has (or not a PCM asset)
+ * ends the playback with SND_END_NOT_LOADED. While it plays the asset's bank waits to unload
+ * (SND_UNLOAD_STOP_AND_UNLOAD stops it). Invalid handle (0) for a bad desc (struct_size,
+ * asset 0, a value outside its range, volume), bad when, or no free playback.
+ * Thread: registered. */
+SND_API snd_playback_handle SND_CALL snd_play_granular(snd_system* sys, const snd_granular_desc* desc,
+                                                       snd_emitter_handle emitter,
+                                                       const snd_when* when);
+/* 1.4 (D-246): set game value `index` (< SND_PATCH_INPUTS) of a playback, read by the
+ * SND_PATCH_INPUT nodes of its Patch voices (snd_play_patch or a bank Patch; the event's
+ * Parameter curves aimed at patchInput<index> add to it). It holds for the playback's life
+ * and applies from the block that applies the command, the node gliding toward it.
+ * Thread: registered. Must-deliver (not coalesced).
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (index >= SND_PATCH_INPUTS, value
+ * not finite), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
+SND_API snd_result SND_CALL snd_set_playback_input(snd_system* sys, snd_playback_handle playback,
+                                                   uint32_t index, float value);
 /* Thread: registered. The sample memory in desc stays owned by the game; it must stay
  * valid until snd_get_user_buffer_released() returns 1 after snd_destroy_user_buffer(). */
 SND_API snd_user_buffer_handle SND_CALL snd_create_user_buffer(snd_system* sys,

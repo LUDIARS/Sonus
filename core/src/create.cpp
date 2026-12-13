@@ -421,7 +421,9 @@ snd_result CreateImpl(Impl& im) noexcept {
   ap.playbackVolume = Arr<float>(im, g.maxPlaybacks, MemTag::Tables);
   ap.playbackPitch = Arr<float>(im, g.maxPlaybacks, MemTag::Tables);
   ap.playbackEmitter = Arr<PlaybackEmitter>(im, g.maxPlaybacks, MemTag::Tables);
-  if (ap.playbackVolume == nullptr || ap.playbackPitch == nullptr || ap.playbackEmitter == nullptr)
+  ap.playbackInput = Arr<source::PatchInputs>(im, g.maxPlaybacks, MemTag::Tables);
+  if (ap.playbackVolume == nullptr || ap.playbackPitch == nullptr || ap.playbackEmitter == nullptr ||
+      ap.playbackInput == nullptr)
     return SND_ERR_OUT_OF_BUDGET;
   ap.implicitEmitter = Arr<std::uint32_t>(im, g.maxPlaybacks, MemTag::Tables);
   ap.implicitOwnerGen = Arr<std::uint32_t>(im, g.maxEmitters, MemTag::Tables);
@@ -448,6 +450,7 @@ snd_result CreateImpl(Impl& im) noexcept {
     ap.playbackChain[i] = ParamChain{};
     ap.playbackVolume[i] = 1.0f;
     ap.playbackPitch[i] = 1.0f;
+    ap.playbackInput[i] = source::PatchInputs{};
   }
   for (std::uint32_t i = 0; i < g.maxEmitters; ++i) ap.emitterChain[i] = ParamChain{};
   // RunEventLogic.

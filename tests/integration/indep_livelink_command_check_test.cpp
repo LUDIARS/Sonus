@@ -101,7 +101,9 @@ SND_TEST(IndepLivelinkCommandCheck, BoundariesOfEveryCheckedCommand) {
   s.fadeSeconds = 3600.0f;
   SND_CHECK(Ok(Cmd(CT::Stop, s), k));
   s.fadeSeconds = kInf;
-  SND_CHECK(Ok(Cmd(CT::Stop, s), k));  // the API accepts it (decision R2)
+  SND_CHECK(!Ok(Cmd(CT::Stop, s), k));  // 1.4 (D-245): over SND_ENTRY_MAX_SECONDS (accepted before 1.4)
+  s.fadeSeconds = 3600.5f;
+  SND_CHECK(!Ok(Cmd(CT::Stop, s), k));
   // Listener.
   cmd::SetListener l{};
   l.index = cfg.max_listeners - 1u;
@@ -354,20 +356,86 @@ SND_TEST(IndepLivelinkCommandCheck, OrdinaryApiCommandsAreKept) {
 SND_TEST(IndepLivelinkCommandCheck, ReplayKeepsWhatTheApiAccepts) {
   const std::vector<std::uint8_t> rec = RecordApiCalls([](Fixture& f) {
     const snd_playback_handle a = f.sys->Play(HashId("Tone"), snd_emitter_handle{0}, nullptr);
-    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.5f, 0.0f), SND_OK);         // weight > 1
-    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, 5000.0f), SND_OK);       // fade > 1 h
-    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), 2.0e6f, 0.0f), SND_OK);   // volume > 1e6
+    // 1.4 (D-245): the API takes the SND_ENTRY_* bounds and refuses past them; before 1.4 it
+    // took weight 1.5, fade 5000 s, volume 2e6, bpm 20000 / 12000 and fade +Inf, and this test
+    // recorded those. Now the bounds are recorded and the old values are refused at the entry.
+    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.5f, 0.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->ApplySnapshot(HashId("Snap"), 1.0f, 0.0f), SND_OK);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, 5000.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetBusVolume(HashId("Sfx"), 0.5f, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), 2.0e6f, 0.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetCategoryVolume(HashId("Cat"), SND_ENTRY_MAX_VOLUME, 0.0f), SND_OK);
     snd_transport_desc td{};
-    td.bpm = 20000.0f;  // > 10000
+    td.bpm = 20000.0f;
     td.beats_per_bar = 100;  // > 64
     td.beat_unit = 4;
+    SND_CHECK(f.sys->CreateTransport(&td).value == 0u);
+    td.bpm = SND_ENTRY_MAX_BPM;
     const snd_transport_handle t = f.sys->CreateTransport(&td);
     SND_CHECK(t.value != 0u);
-    SND_CHECK_EQ(f.sys->SetTempo(t, 12000.0f, nullptr), SND_OK);
-    SND_CHECK_EQ(f.sys->Pause(a, 5000.0f), SND_OK);  // fade > 1 h
-    SND_CHECK_EQ(f.sys->Stop(a, kInf, nullptr), SND_OK);  // API refuses NaN only
+    SND_CHECK_EQ(f.sys->SetTempo(t, 12000.0f, nullptr), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->SetTempo(t, SND_ENTRY_MAX_BPM, nullptr), SND_OK);
+    SND_CHECK_EQ(f.sys->Pause(a, 5000.0f), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->Pause(a, SND_ENTRY_MAX_SECONDS), SND_OK);
+    SND_CHECK_EQ(f.sys->Stop(a, kInf, nullptr), SND_ERR_INVALID_ARGUMENT);
+    SND_CHECK_EQ(f.sys->Stop(a, SND_ENTRY_MAX_SECONDS, nullptr), SND_OK);
   });
   SND_REQUIRE(!rec.empty());
   const ll::ReplayInfo i = ReplayInfoOf(rec);
   SND_CHECK_MSG(i.invalidCommands == 0u, "accepted by the API, left out of the replay: %s", Invalid(i).c_str());
+}
+
+// 1.4 (D-246, D-248): the direct synth plays and the Patch input are replayable: a recording
+// of them keeps every command (the shared table accepts what the API accepted, D-84).
+SND_TEST(IndepLivelinkCommandCheck, DirectSynthPlaysReplay) {
+  const std::vector<std::uint8_t> rec = RecordApiCalls([](Fixture& f) {
+    snd_patch_node nodes[5]{};
+    nodes[0].op = SND_PATCH_INPUT;
+    nodes[0].a = nodes[0].b = SND_PATCH_NO_INPUT;
+    nodes[0].arg[0] = 1.0f;
+    nodes[1].op = SND_PATCH_OSCILLATOR;
+    nodes[1].a = SND_PATCH_NO_INPUT;
+    nodes[1].b = 0;  // modulation
+    nodes[1].arg[0] = 440.0f;
+    nodes[2].op = SND_PATCH_RANDOM;
+    nodes[2].a = nodes[2].b = SND_PATCH_NO_INPUT;
+    nodes[2].arg[0] = 0.1f;
+    nodes[2].arg[1] = 0.2f;
+    nodes[3].op = SND_PATCH_MULTIPLY;
+    nodes[3].a = 1;
+    nodes[3].b = 2;
+    nodes[4].op = SND_PATCH_OUTPUT;
+    nodes[4].a = 3;
+    nodes[4].b = SND_PATCH_NO_INPUT;
+    snd_patch_desc d{};
+    d.struct_size = sizeof(d);
+    d.node_count = 5u;
+    d.nodes = nodes;
+    d.volume = SND_ENTRY_MAX_VOLUME;
+    d.gate_seconds = SND_ENTRY_MAX_SECONDS;
+    d.seed = 5u;
+    const snd_playback_handle p = f.sys->PlayPatch(&d, snd_emitter_handle{0}, nullptr);
+    SND_CHECK(p.value != 0u);
+    SND_CHECK_EQ(f.sys->SetPlaybackInput(p, 1u, -3.5f), SND_OK);
+    SND_CHECK_EQ(f.sys->SetPlaybackInput(p, SND_PATCH_INPUTS - 1u, 16.0f), SND_OK);
+    snd_granular_desc g{};
+    g.struct_size = sizeof(g);
+    g.asset = HashId("dc");
+    g.density = 384000.0f;
+    g.length_ms = 1000.0f;
+    g.position = 1.0f;
+    g.position_jitter = 1.0f;
+    g.pitch_cents = -4800.0f;
+    g.pitch_jitter_cents = 4800.0f;
+    g.window = 2u;
+    g.volume = 0.0f;
+    SND_CHECK(f.sys->PlayGranular(&g, snd_emitter_handle{0}, nullptr).value != 0u);
+    g.asset = HashId("missing");
+    SND_CHECK(f.sys->PlayGranular(&g, snd_emitter_handle{0}, nullptr).value != 0u);  // ends NOT_LOADED
+  });
+  SND_REQUIRE(!rec.empty());
+  const ll::ReplayInfo i = ReplayInfoOf(rec);
+  SND_CHECK_MSG(i.invalidCommands == 0u, "accepted by the API, left out of the replay: %s", Invalid(i).c_str());
+  SND_CHECK_EQ(i.skippedCommands, 0u);
+  SND_CHECK(i.commands >= 5u);
 }

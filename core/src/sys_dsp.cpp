@@ -304,6 +304,7 @@ void EvaluateDspParams(Impl& im) noexcept {
     const SlotIndex v = base::rows::SlotAt(vr, d);
     VoiceStatic& vs = im.ev.vs[v];
     source::GrainOffsets offsets{};
+    const bool patchVoice = vs.sourceKind == static_cast<unsigned>(SourceKind::Patch);
     const SlotIndex pb = vpb[d];
     const std::uint32_t pd = base::rows::DenseOf(t.Playback.rows, pb);
     float gainDb = vs.gainDb;
@@ -314,6 +315,8 @@ void EvaluateDspParams(Impl& im) noexcept {
     float linear = vs.linearGain * vs.musicGain;
     const bool ownPb = pb < im.cfg.maxPlaybacks;  // 1.2 (D-104): the playback's own volume / pitch
     if (ownPb) linear *= im.ap.playbackVolume[pb];
+    // 1.4 (D-246): the playback's game values, plus the PatchInput curves below.
+    source::PatchInputs patchInputs = patchVoice && ownPb ? im.ap.playbackInput[pb] : source::PatchInputs{};
     float fadeEnd = 1.0f;
     if (pd != kNoSlot) fadeEnd = SND_R(Playback_logic)[pd].fadeGain;
     const BankRecord* br = RegisteredBank(im, vclip[d].bankSlot);
@@ -342,7 +345,9 @@ void EvaluateDspParams(Impl& im) noexcept {
         const bool grain = destination >= bf::CurveTarget::GrainDensity &&
                            destination <= bf::CurveTarget::GrainPitchJitterCents &&
                            vs.sourceKind == static_cast<unsigned>(SourceKind::Granular);
-        if (destination > bf::CurveTarget::Pan && !grain) continue;
+        const bool patchInput = patchVoice && destination >= bf::CurveTarget::PatchInput0 &&
+                                destination <= bf::CurveTarget::PatchInput7;
+        if (destination > bf::CurveTarget::Pan && !grain && !patchInput) continue;
         const Id input = view->Column<bk::col::CURV_input>()[cv];
         float x = 0.0f;
         if (input == bf::kInputDistance) {
@@ -351,6 +356,13 @@ void EvaluateDspParams(Impl& im) noexcept {
           x = ParamValueOf<kSys>(im, input, pb, emitter);
         }
         float y = EvaluateCurve(*view, cv, x);
+        if (patchInput) {
+          const auto index = static_cast<std::uint32_t>(destination) - static_cast<std::uint32_t>(bf::CurveTarget::PatchInput0);
+          const bool had = ((patchInputs.set >> index) & 1u) != 0u;
+          patchInputs.value[index] = had ? patchInputs.value[index] + y : y;
+          patchInputs.set |= 1u << index;
+          continue;
+        }
         if (grain) {
           if (input == bf::kInputDistance && mix.count) y *= spatial.blend;
           switch (destination) {
@@ -471,6 +483,10 @@ void EvaluateDspParams(Impl& im) noexcept {
       step(vs.grain.lengthMs, offsets.lengthMs.end);
       step(vs.grain.position, offsets.position.end);
       step(vs.grain.pitchJitterCents, offsets.pitchJitterCents.end);
+    }
+    if (patchVoice) {
+      for (float& x : patchInputs.value) x = std::isfinite(x) ? x : 0.0f;
+      vs.patchInputs = patchInputs;
     }
     vgain[d] = Ramp{fresh ? gEnd : vgain[d].end, gEnd};
     vpitch[d] = Ramp{fresh ? pEnd : vpitch[d].end, pEnd};
