@@ -106,6 +106,7 @@ std::uint32_t BankView::PhysTableCount() const noexcept {
 bool BankView::PhysTable(std::uint32_t index, PhysTableView* out) const noexcept {
   if (out == nullptr || index >= PhysTableCount()) return false;
   const ByteSpan s = Chunk(bf::chunk::PHYS);
+  if (s.data == nullptr || s.bytes < sizeof(bf::PhysChunkHeader)) return false;  // PhysTableCount saw it; stated for the analyzer
   bf::PhysChunkHeader h;
   std::memcpy(&h, s.data, sizeof(h));
   bf::PhysTable t;
