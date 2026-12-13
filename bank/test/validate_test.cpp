@@ -1,5 +1,6 @@
 // ParseBank: the valid path, typed accessors and one test per §8 check.
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstring>
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
@@ -425,7 +426,7 @@ SND_TEST(BankValidate, BlobAndStringReferences) {
 // Bank format 2.3 (D-253): PhysTable.extOffset -> PhysTableExt -> PhysModal[N].
 namespace {
 // RichBank's PHYS (N = 2) with an extension appended; `edit` changes it before it is written.
-template <class F>
+template <std::invocable<bf::PhysTableExt&, std::vector<bf::PhysModal>&, std::uint64_t&> F>
 Bank WithPhysExt(F&& edit) {
   Bank b = fixture::RichBank();
   std::vector<std::uint8_t>& p = b.Find(ch::PHYS)->blob;

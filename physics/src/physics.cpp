@@ -1148,6 +1148,7 @@ snd_result Create(snd_system* sys, const snd_physics_config& cfg, const snd_allo
   p->footMotion = reinterpret_cast<snd_id*>(b + oFootMotion);
   p->footAny = reinterpret_cast<snd_id*>(b + oFootAny);
   p->curves = reinterpret_cast<Curves*>(b + oCurves);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a typed array carved from the byte block taken once at creation, 64-aligned by Layout (§C2.5)
   p->modal = reinterpret_cast<snd_physics_modal*>(b + oModal);
   p->mapCap = cfg.max_game_materials;
   p->map = reinterpret_cast<Entry*>(b + oMap);

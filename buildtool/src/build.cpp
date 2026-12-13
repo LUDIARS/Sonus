@@ -540,7 +540,9 @@ void Builder::WritePhysModal(const Object& m, const Value& v, bf::PhysModal* out
   std::vector<bank_format::modal::Mode> modes;
   if (!ReadModalModes(m, v, bf::kPhysModalMaxModes, bf::kPhysModalMaxModes, false, &modes)) return;
   bf::PhysModal pm{};
-  pm.modeCount = static_cast<std::uint32_t>(modes.size());  // <= kPhysModalMaxModes (checked)
+  const std::size_t count = modes.size();
+  if (count > bf::kPhysModalMaxModes) return;  // ReadModalModes keeps this bound
+  pm.modeCount = static_cast<std::uint32_t>(count);
   for (std::size_t i = 0; i < modes.size(); ++i) {
     pm.modes[i][0] = modes[i].hz;
     pm.modes[i][1] = modes[i].decaySeconds;
