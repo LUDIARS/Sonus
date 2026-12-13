@@ -18,7 +18,7 @@ foreach(_t model_test live_mixer_test live_profiler_test indep_sync_test core_ho
         event_editor_test mixer_editor_test curve_editor_test
         spatial_preview_test runtime_compare_test music_editor_test
         material_editor_test patch_editor_test decisions_test model_fix_test model_fix3_test
-        file_open_test)
+        file_open_test suggest_test)
   _snd_tool_test(${_t} "${_tool_core_test_link}")
 endforeach()
 
@@ -26,7 +26,7 @@ endforeach()
 # The preview engine and the replay host are in Sonus::tool_preview (tool/preview).
 set(_tool_live_link sonus_tool_preview ${_tool_core_test_link})
 foreach(_t live_preview_test live_sync_test live_revert_test profiler_streams_test replay_test
-        live_concurrency_test live_v10_test)
+        live_concurrency_test live_v10_test suggest_render_test)
   _snd_tool_test(${_t} "${_tool_live_link}")
 endforeach()
 # The 1.0 game of live_v10_test is the live link tests' hand-driven game (livelink/test).
@@ -131,7 +131,8 @@ endforeach()
 # replay and preview screens use the real replay service and preview engine (Sonus::tool_preview).
 set(_tool_ui_screen_link sonus_tool_ui_replay sonus_tool_preview ${_tool_test_link})
 foreach(_t ui_event_screen_test ui_buses_screen_test ui_params_screen_test ui_spatial_screen_test ui_music_screen_test ui_material_screen_test ui_patch_screen_test ui_live_screens_test ui_editor_limits_test ui_editor_input_test ui_editor_concurrency_test ui_editor_raster_test
-        ui_editor_fix_test ui_editor_fix2_test ui_editor_fix3_test ui_editor_fix4_test ui_editor_window_test)
+        ui_editor_fix_test ui_editor_fix2_test ui_editor_fix3_test ui_editor_fix4_test ui_editor_window_test
+        ui_suggest_screen_test)
   _snd_tool_test(${_t} "${_tool_ui_screen_link}")
 endforeach()
 
@@ -144,14 +145,14 @@ add_test(NAME tool_app_headless
                  --snapshot ${CMAKE_CURRENT_BINARY_DIR}/headless-mixer.ppm)
 # The limits per screen, each in its own process (a Tela exception would end the process: the
 # test's name says which screen), down to 320 x 240 logical pixels.
-foreach(_screen mixer buses event params spatial music material patch profiler replay link problems)
+foreach(_screen mixer buses event params spatial music material patch suggest profiler replay link problems)
   add_test(NAME tool_ui_editor_limits_${_screen}
            COMMAND tool_ui_editor_limits_test --filter EveryScreenOfALargeProjectAtEveryDpi)
   set_tests_properties(tool_ui_editor_limits_${_screen} PROPERTIES ENVIRONMENT "SND_UI_LIMITS_SCREEN=${_screen}" TIMEOUT 1200)
 endforeach()
 
 # Every screen, headless, on the sample project (group U): each writes its image.
-foreach(_screen mixer buses event params spatial music material patch profiler replay link problems)
+foreach(_screen mixer buses event params spatial music material patch suggest profiler replay link problems)
   add_test(NAME tool_app_screen_${_screen}
            COMMAND sonus-tool --headless --no-connect --frames 2 --frame-ms 1 --text-placeholders --screen ${_screen}
                    --project ${PROJECT_SOURCE_DIR}/buildtool/test/data/sample
@@ -195,7 +196,7 @@ endforeach()
 add_test(NAME tool_indep_s7_ui_write_projects COMMAND tool_indep_s7_ui_limits_test --filter WriteLargeProjectForHeadless)
 set_tests_properties(tool_indep_s7_ui_write_projects PROPERTIES FIXTURES_SETUP tool_indep_s7_ui_projects
                      ENVIRONMENT "SND_INDEP_LARGE_DIR=${CMAKE_CURRENT_BINARY_DIR}/indep-ui-large")
-foreach(_screen mixer buses event params spatial music material patch profiler replay link problems)
+foreach(_screen mixer buses event params spatial music material patch suggest profiler replay link problems)
   foreach(_proj large empty)
     if(_proj STREQUAL "large")
       set(_dir ${CMAKE_CURRENT_BINARY_DIR}/indep-ui-large)

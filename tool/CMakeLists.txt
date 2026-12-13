@@ -33,7 +33,20 @@ snd_add_module(tool
     src/profiler_streams.cpp
     src/recording_report.cpp
     src/preview.cpp
-    src/live_sync.cpp)
+    src/live_sync.cpp
+    # The sound-effect suggester (snd/tool/suggest/*): recipes, words, features, fitting.
+    src/suggest/patch_spec.cpp
+    src/suggest/recipe.cpp
+    src/suggest/recipes_noise.cpp
+    src/suggest/recipes_tonal.cpp
+    src/suggest/recipes_texture.cpp
+    src/suggest/text_query.cpp
+    src/suggest/knob_tools.cpp
+    src/suggest/text_suggest.cpp
+    src/suggest/features.cpp
+    src/suggest/audio_fit.cpp
+    src/suggest/project_insert.cpp
+    src/suggest/suggest_session.cpp)
 # The public headers use C++20 (defaulted operator== in edit_history / project /
 # recording_file.hpp): a C++17 host gets cxx_std_20 for the files that include them.
 target_compile_features(sonus_tool INTERFACE cxx_std_20)
@@ -73,6 +86,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/music_view.cpp
   ui/src/material_view.cpp
   ui/src/patch_view.cpp
+  ui/src/suggest_view.cpp
   ui/src/replay_view.cpp
   ui/src/link_view.cpp
   ui/src/app.cpp
@@ -85,7 +99,7 @@ target_link_libraries(sonus_tool_ui PUBLIC sonus_tool sonus_buildtool sonus_cont
 
 # --- sonus_tool_ui_replay: the replay screen's ReplayService over Sonus::tool_preview (the preview
 # library composes the runtime; the UI library itself stays on the tool's core).
-add_library(sonus_tool_ui_replay STATIC ui/src/replay_service.cpp)
+add_library(sonus_tool_ui_replay STATIC ui/src/replay_service.cpp ui/src/suggest_service.cpp)
 snd_apply_options(sonus_tool_ui_replay)
 target_link_libraries(sonus_tool_ui_replay PUBLIC sonus_tool_ui PRIVATE sonus_tool_preview)
 

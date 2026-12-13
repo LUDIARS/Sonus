@@ -7,7 +7,8 @@ add_library(sonus_tool_preview STATIC
   src/memory_fs.cpp
   src/runtime_host.cpp
   src/preview_engine.cpp
-  src/replay_host.cpp)
+  src/replay_host.cpp
+  src/patch_renderer.cpp)
 add_library(sonus::tool_preview ALIAS sonus_tool_preview)
 add_library(Sonus::tool_preview ALIAS sonus_tool_preview)
 target_include_directories(sonus_tool_preview
@@ -27,3 +28,12 @@ target_include_directories(sonus_tool_preview PUBLIC
 add_executable(sonus-replay cli/sonus_replay.cpp)
 snd_apply_options(sonus-replay)
 target_link_libraries(sonus-replay PRIVATE sonus_tool_preview sonus_tool sonus_livelink sonus_buildtool)
+
+# sonus-suggest: the sound-effect suggester (words or a WAV -> runtime patches), rendered by the
+# preview engine (patch_renderer.hpp).
+add_executable(sonus-suggest cli/sonus_suggest.cpp cli/suggest_io.cpp cli/suggest_report.cpp)
+snd_apply_options(sonus-suggest)
+target_link_libraries(sonus-suggest PRIVATE sonus_tool_preview sonus_tool sonus_buildtool)
+if(WIN32)
+  target_link_libraries(sonus-suggest PRIVATE shell32)
+endif()
