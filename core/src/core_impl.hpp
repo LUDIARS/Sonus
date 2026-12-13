@@ -1,6 +1,10 @@
 // core internals: the state of one System (tables, queues, system-private
 // state) and the declarations shared by the system implementations.
 //
+// Thread-safety: thread-compatible. Each field is written by the system (and
+// thread) named at it; the std::atomic members are the documented
+// cross-thread handoffs (owner thread <-> audio thread <-> any thread).
+//
 // Ownership inside core follows the schema (3.2): every table column is
 // written by one system only, through schema::WriteColumn<System, Column> /
 // ReadColumn (see access.hpp). Data that is not a table column is grouped by

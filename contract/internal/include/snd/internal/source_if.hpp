@@ -1,6 +1,9 @@
 // core <-> source internal interface (design.md 5, 5.1, 5.2, 6, 12.2-2).
 // FROZEN CONTRACT.
 //
+// Thread-safety: thread-compatible. The calls below name their thread; the
+// std::atomic members of the user-buffer ring are the game / audio handoff.
+//
 // One ISourceKind object per SourceKind. Core never calls a source per voice:
 //   - RunEventLogic (audio thread, serial) calls Start / Release / Control /
 //     QueryReady with arrays.

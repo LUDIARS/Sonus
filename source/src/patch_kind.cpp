@@ -76,7 +76,7 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const 
       case PatchOp::Oscillator: {
         // 1.4: `b` adds octaves to the frequency.
         const auto increment =
-            Increment(s, n.b == kPatchNoInput ? pitch : pitch * std::exp2(double(values[n.b])));
+            Increment(s, n.b == kPatchNoInput ? pitch : pitch * std::exp2(static_cast<double>(values[n.b])));
         if (increment != 0)
           value = static_cast<float>(
               Waveform(n.waveform, s.phase / kScale, increment / kScale, n.arg[1]));
@@ -95,7 +95,7 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const 
       case PatchOp::Lowpass:
         if (n.b != kPatchNoInput && values[n.b] != s.modulation) {  // 1.4: cutoff x 2^b
           s.modulation = values[n.b];
-          s.coefficient = LowpassCoefficient(double(n.arg[0]) * std::exp2(double(s.modulation)), rate);
+          s.coefficient = LowpassCoefficient(static_cast<double>(n.arg[0]) * std::exp2(static_cast<double>(s.modulation)), rate);
         }
         s.filter += s.coefficient * (values[n.a] - s.filter);
         value = static_cast<float>(s.filter);
@@ -155,14 +155,14 @@ bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStart
       if (n.waveform == static_cast<unsigned>(bank_format::Waveform::Triangle))
         s.initialPhase = 0x40000000u;
     } else if (n.op == PatchOp::Lowpass) {
-      s.coefficient = LowpassCoefficient(double(n.arg[0]), rate_);
+      s.coefficient = LowpassCoefficient(static_cast<double>(n.arg[0]), rate_);
     } else if (n.op == PatchOp::Input) {
       // One-pole glide reaching 1 - 1/e of a step in arg1 seconds; 0 = no glide.
       s.input = n.arg[2];
-      s.coefficient = n.arg[1] > 0 ? -std::expm1(-1.0 / (double(n.arg[1]) * rate_)) : 1.0;
+      s.coefficient = n.arg[1] > 0 ? -std::expm1(-1.0 / (static_cast<double>(n.arg[1]) * rate_)) : 1.0;
     } else if (n.op == PatchOp::Random) {
-      const double u = (double(NoiseKind::White(s.key, 0)) + 1.0) * 0.5;
-      s.modStart = static_cast<float>(double(n.arg[0]) + (double(n.arg[1]) - double(n.arg[0])) * u);
+      const double u = (static_cast<double>(NoiseKind::White(s.key, 0)) + 1.0) * 0.5;
+      s.modStart = static_cast<float>(static_cast<double>(n.arg[0]) + (static_cast<double>(n.arg[1]) - static_cast<double>(n.arg[0])) * u);
     } else if (n.op == PatchOp::Adsr && v.gate) {
       v.finiteDuration = true;
       const auto end = Plus(v.gate, Duration(n.arg[3], rate_));

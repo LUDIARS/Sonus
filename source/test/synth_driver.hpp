@@ -95,6 +95,7 @@ class Driver {
     rq.seed = seed;
     rq.startFrame = startFrame;
     src::SourceStartResult res{};
+    if (!kind_) return false;
     {
       snd::rt::RtScope rt;
       kind_->Start(&rq, 1, &res);
@@ -269,7 +270,8 @@ inline double Tone(const std::vector<float>& x, std::size_t from, std::size_t n,
 // k f0 below Nyquist: what aliasing folded back. Bin 0..2 (DC) excluded.
 inline double AliasDb(const std::vector<double>& p, double f0, double rate, std::size_t n, std::size_t guard = 6) {
   std::vector<bool> harm(p.size(), false);
-  for (double f = f0; f < rate / 2; f += f0) {
+  for (std::size_t h = 1; static_cast<double>(h) * f0 < rate / 2; ++h) {
+    const double f = static_cast<double>(h) * f0;
     const std::size_t c = static_cast<std::size_t>(std::llround(f * static_cast<double>(n) / rate));
     for (std::size_t k = c > guard ? c - guard : 0; k <= c + guard && k < p.size(); ++k) harm[k] = true;
   }

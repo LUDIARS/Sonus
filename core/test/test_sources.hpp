@@ -1,3 +1,7 @@
+// Thread-safety: thread-compatible. The kinds are called the way core calls a
+// source (their thread is named at each call); the std::atomic members are the
+// test gates and counters read from the test thread.
+//
 // Source kinds for the core tests (the real Sample / Stream kinds are the
 // source module's, stage 2 next group). Analytic output:
 //   TestSampleKind (SourceKind::Sample, source rate): plays the asset's

@@ -338,7 +338,7 @@ SND_TEST(IndepPatch, InputTakesTheFirstValueThenGlides) {
   SND_CHECK(Item(d, v, 4, it) == std::vector<float>(4, -0.5f));  // the first value: no glide
   it.patchInputs.value[5] = 0.5f;
   const auto y = Item(d, v, 64, it);
-  const double k = -std::expm1(-1.0 / (double(glide) * 48000.0));
+  const double k = -std::expm1(-1.0 / (static_cast<double>(glide) * 48000.0));
   double x = -0.5;
   for (unsigned i = 0; i < y.size(); ++i) {
     x += k * (0.5 - x);

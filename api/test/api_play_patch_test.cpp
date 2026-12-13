@@ -30,7 +30,9 @@ snd_patch_node Node(std::uint8_t op, std::uint8_t a = SND_PATCH_NO_INPUT, std::u
 snd_patch_desc Desc(const std::vector<snd_patch_node>& nodes) {
   snd_patch_desc d{};
   d.struct_size = sizeof(d);
-  d.node_count = static_cast<std::uint32_t>(nodes.size());
+  // A list longer than the limit still reaches the API as "too many nodes".
+  const std::size_t count = nodes.size();
+  d.node_count = count > SND_PATCH_MAX_NODES ? SND_PATCH_MAX_NODES + 1u : static_cast<std::uint32_t>(count);
   d.nodes = nodes.data();
   d.volume = 1.0f;
   return d;

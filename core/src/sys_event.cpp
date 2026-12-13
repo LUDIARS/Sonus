@@ -1683,7 +1683,6 @@ void RunEventLogic(Impl& im) noexcept {
       }
       if (req.startReservation != kNoSlot) {
         SND_W(Playback_state)[d] = PlaybackStateId::Pending;
-        state = PlaybackStateId::Pending;
       } else if (!StartPlayback(c, d, im.clock)) {
         continue;
       } else {
@@ -1741,7 +1740,6 @@ void RunEventLogic(Impl& im) noexcept {
     // Scheduled stop that fires later inside the lookahead.
     if (pp.stopClock != 0u && pp.stopClock < blockEnd && (pp.flags & kPbStopping) == 0u) {
       BeginStop(c, d, pp.stopFadeSeconds, false, pp.stopClock);
-      state = SND_W(Playback_state)[d];
     }
     // Category / global pause (4.6, D-30), unless the category or event ignores pause.
     const EventRef ref = SND_R(Playback_eventRef)[d];
