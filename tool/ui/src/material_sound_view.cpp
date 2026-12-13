@@ -4,6 +4,7 @@
 #include "material_sound_view.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 
 #include "editor_util.hpp"
@@ -145,7 +146,9 @@ void MaterialSound(Kit& kit, const std::string& g, float x, float y, float w, fl
     }, x + w - 64, y, 64, 22, md.modes.size() < MaterialModal::kMaxModes);
     y += 24.0f;
     const std::uint32_t per = static_cast<std::uint32_t>(std::max(1.0f, (h - y - 5.0f * kRow) / kRow));
-    const std::uint32_t first = kit.Pager("ma.s.pager", static_cast<std::uint32_t>(md.modes.size()), per, &mv->modePage, x, y, w);
+    const std::size_t modeCount = md.modes.size();
+    if (modeCount > 0xFFFFu) return;  // a document no build takes (at most 12 modes)
+    const std::uint32_t first = kit.Pager("ma.s.pager", static_cast<std::uint32_t>(modeCount), per, &mv->modePage, x, y, w);
     if (md.modes.size() > per) y += 22.0f;
     const float cw = (w - 30.0f) / 3.0f;
     for (std::uint32_t i = first; i < md.modes.size() && i < first + per; ++i) {
@@ -217,11 +220,12 @@ void ContactPreviewDialog(Kit& kit, const std::string& g, float width, float hei
   ProjectDocument* d = app->document();
   MaterialEditor me(*d, g);
   const std::vector<std::string> mats = me.Materials();
-  if (mats.empty()) {
+  const std::size_t count = mats.size();
+  if (count == 0u || count > 0xFFFFu) {  // PHYS numbers materials with 16 bits
     mv->contactOpen = false;
     return;
   }
-  const std::uint32_t n = static_cast<std::uint32_t>(mats.size());
+  const std::uint32_t n = static_cast<std::uint32_t>(count);
   if (mv->contactA >= n) mv->contactA = 0;
   if (mv->contactB >= n) mv->contactB = 0;
   // The screen under the dialog takes no clicks (an exclusive button under it); Close closes.
@@ -245,7 +249,7 @@ void ContactPreviewDialog(Kit& kit, const std::string& g, float width, float hei
       const std::string sid = side == 0 ? "a" : "b";
       kit.PickField("ma.cp.mat" + sid, side == 0 ? "object A" : "object B", mats[*mat], "Material",
                     [mats] { return MaterialItems(mats); },
-                    [mat](const std::string& v) { *mat = static_cast<std::uint32_t>(std::atoi(v.c_str())); }, cx, y, half, 70);
+                    [mat](const std::string& v) { (void)std::from_chars(v.data(), v.data() + v.size(), *mat); }, cx, y, half, 70);
       mass.value = *kg;
       mass.step = std::max(0.01, *kg * 0.1);
       kit.NumberField("ma.cp.mass" + sid, "mass", mass, [kg](double v, std::uint32_t) {
