@@ -338,6 +338,16 @@ struct DynamicDesc {  // what a dynamic playback plays (Playback.dynamicSource.d
   Id bus;
   std::uint32_t kind;  // SourceKind
   HandleRef followTransport;  // 1.2 (D-90): Transport row (slot, generation) of the start When, or none
+  // 1.4 (D-248): snd_play_patch / snd_play_granular. `patch.program` points at `program`;
+  // `granular.asset` at an asset of bank slot `assetBank` (kNoSlot: none found), which then
+  // waits to unload while the playback lives (ProcessBanks). seed != 0: the play's own seed.
+  source::PatchParams patch{};
+  source::GranularParams granular{};
+  float volume = 1.0f;
+  std::uint32_t priority = 0;
+  std::uint32_t seed = 0;
+  std::uint32_t assetBank = 0xFFFFFFFFu;
+  std::uint8_t program[332]{};
 };
 struct LiveOverride {
   std::uint32_t kind;
@@ -373,6 +383,9 @@ struct ApplyPriv {
   // created; written by ApplyCommands (kParamPlaybackVolume / Pitch), read by EvaluateDspParams.
   float* playbackVolume = nullptr;
   float* playbackPitch = nullptr;
+  // [maxPlaybacks] 1.4 (D-246): the playback's game values for Patch Input nodes, none set when
+  // created; written by ApplyCommands (snd_set_playback_input), read by EvaluateDspParams.
+  source::PatchInputs* playbackInput = nullptr;
   PlaybackEmitter* playbackEmitter = nullptr;  // [maxPlaybacks], initialized on row creation
   std::uint32_t* implicitEmitter = nullptr;  // [maxPlaybacks] PlayAt emitter slot
   std::uint32_t* implicitOwnerGen = nullptr; // [maxEmitters] playback generation owning an implicit emitter, 0 none
@@ -512,6 +525,7 @@ struct VoiceStatic {
   float lowpassHz;           // random filter (lowpass target), 0 = none
   float linearGain;          // synth / user buffer volume
   source::GrainOffsets grain{};  // DSP parameter endpoints, copied into the render list
+  source::PatchInputs patchInputs{};  // 1.4 (D-246): Patch game values, copied into the render list
   float sourceRate;          // source-rate kinds: frames per second of the source
   float musicGain;           // music SetGain target (1 default)
   float musicGainStep;       // per block, until musicGainTarget

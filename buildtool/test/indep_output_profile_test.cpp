@@ -815,7 +815,7 @@ SND_TEST(IndepOutputProfileBuild, ProjectWithoutProfilesHasNoOprfChunk) {
   SND_REQUIRE(b != nullptr);
   std::uint16_t minor;
   std::memcpy(&minor, b->data() + 6, 2);
-  SND_CHECK_EQ(minor, 2u);
+  SND_CHECK_EQ(minor, bf::kFormatMinor);  // the current minor: 2 for 2.2, 3 since 1.4 (D-246)
   std::uint32_t chunkCount;
   std::uint64_t table;
   std::memcpy(&chunkCount, b->data() + 60, 4);
@@ -965,7 +965,7 @@ SND_TEST(IndepOutputProfileBuild, ProjectWithoutProfilesMatchesThe979a121Build) 
     if (e.bank) {
       std::uint16_t minor = 0;
       std::memcpy(&minor, f->bytes.data() + 6, 2);
-      SND_CHECK_EQ(minor, 2u);
+      SND_CHECK_EQ(minor, bf::kFormatMinor);  // the current minor (2.2 when written; 2.3 since 1.4, D-246)
       SND_CHECK(ReadBank(&f->bytes).ok);  // the new header checksum is valid
     }
   }

@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "snd/core/core.hpp"
+#include "snd/format/patch_program.hpp"
 #include "snd/id.h"
 #include "snd/livelink/wire.hpp"
 #include "snd/types.h"
@@ -60,8 +61,12 @@ bool Bpm(float b) noexcept { return Fin(b) && b >= SND_ENTRY_MIN_BPM && b <= SND
 // A fade or time: not NaN and at most SND_ENTRY_MAX_SECONDS (+Inf refused). A negative value
 // keeps its meaning where the function gives one (the event default, or clamped to 0).
 bool Seconds(float s) noexcept { return !std::isnan(s) && s <= SND_ENTRY_MAX_SECONDS; }
-bool ParamOk(std::uint8_t scope, Id id, float value) noexcept {
+bool ParamOk(std::uint8_t scope, Id id, float value, std::uint8_t variant = 0u) noexcept {
   if (!Fin(value)) return false;
+  // 1.4 (D-246): snd_set_playback_input, `id` = the Patch input index.
+  if (variant == cmd::kParamVariantPatchInput) {
+    return static_cast<ParamScope>(scope) == ParamScope::Playback && id < SND_PATCH_INPUTS;
+  }
   if (!IsReservedId(id)) return true;
   if (static_cast<ParamScope>(scope) != ParamScope::Playback) return false;
   if (id == core::kParamPlaybackVolume) return Volume(value);
@@ -216,7 +221,7 @@ constexpr CommandRule kCommandRules[] = {
     {CT::SetParam, true,
      [](const std::uint8_t* p, const L&) noexcept {
        const auto c = Load<cmd::SetParam>(p);
-       return ParamOk(c.scope, c.param, c.value);
+       return ParamOk(c.scope, c.param, c.value, c.reserved[0]);
      },
      [](const std::uint8_t* p, const L& k) noexcept {
        const auto c = Load<cmd::SetParam>(p);
@@ -363,6 +368,36 @@ constexpr CommandRule kCommandRules[] = {
        return true;
      },
      &True, "api: 1..31 bytes, no '/', '.', '\\'"},
+    // 1.4 (D-248): direct synth plays (recorder.cpp System::PlayPatch / PlayGranular).
+    {CT::PlayPatch, true,
+     [](const std::uint8_t* p, const L&) noexcept {
+       const auto c = Load<cmd::PlayPatch>(p);
+       if (!When(c.when) || !Volume(c.volume) || c.priority > 255u || c.reserved != 0u ||
+           !std::isfinite(c.gateSeconds) || c.gateSeconds < 0.0 || c.gateSeconds > SND_ENTRY_MAX_SECONDS ||
+           c.programBytes > cmd::kPlayPatchProgramBytes ||
+           !bank_format::patch::ValidatePatchProgram(c.program, c.programBytes)) {
+         return false;
+       }
+       for (std::uint32_t i = c.programBytes; i < cmd::kPlayPatchProgramBytes; ++i) {
+         if (c.program[i] != 0u) return false;
+       }
+       return true;
+     },
+     [](const std::uint8_t* p, const L& k) noexcept { return Handle(Load<cmd::PlayPatch>(p).playback, k.playbacks); },
+     "api: When, volume, gate in [0, SND_ENTRY_MAX_SECONDS], priority <= 255, a valid PTCH program (zero after it); "
+     "shape: playback handle"},
+    {CT::PlayGranular, true,
+     [](const std::uint8_t* p, const L&) noexcept {
+       const auto c = Load<cmd::PlayGranular>(p);
+       auto in = [](float v, float lo, float hi) noexcept { return Fin(v) && v >= lo && v <= hi; };
+       return When(c.when) && Volume(c.volume) && c.priority <= 255u && c.reserved == 0u && c.asset != 0u &&
+              in(c.density, 0.0f, 384000.0f) && in(c.lengthMs, 0.0f, 1000.0f) && in(c.position, 0.0f, 1.0f) &&
+              in(c.positionJitter, 0.0f, 1.0f) && in(c.pitchCents, -4800.0f, 4800.0f) &&
+              in(c.pitchJitterCents, 0.0f, 4800.0f) && c.window <= 2u;
+     },
+     [](const std::uint8_t* p, const L& k) noexcept { return Handle(Load<cmd::PlayGranular>(p).playback, k.playbacks); },
+     "api: When, volume, priority <= 255, asset != 0, the granular ranges of a bank synth, window <= 2; "
+     "shape: playback handle"},
 };
 static_assert(sizeof(kCommandRules) / sizeof(kCommandRules[0]) == static_cast<std::size_t>(CT::Count) - 1u,
               "one rule per command type");

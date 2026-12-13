@@ -295,6 +295,9 @@ struct StartContext {
   std::uint32_t virtualReturn;  // D-140: EVNT.virtualReturn of the event whose clips start
   float gainOffsetDb;           // D-144: volume of the nested-event clips above (dB, added)
   float pitchOffsetCents;       // D-144: pitch of the nested-event clips above (cents, added)
+  // 1.4 (D-248): the play's own seed: a voice's seed follows its index in the playback, not
+  // its slot, so the same seed gives the same sound.
+  bool fixedSeed;
 };
 
 std::uint32_t BusSlotOf(const Impl& im, const BankRecord& r, std::uint32_t busRow) noexcept {
@@ -483,7 +486,7 @@ bool CreateVoice(Ctx& c, StartContext& sc, SourceKind kind, const void* params, 
   rq.asset = asset;
   rq.params = params;
   rq.channels = vs.channels;
-  rq.seed = Priv(im, sc.playback).rng ^ (v * 0x9E3779B9u);
+  rq.seed = Priv(im, sc.playback).rng ^ ((sc.fixedSeed ? sc.created : v) * 0x9E3779B9u);
   rq.syncGroup = syncGroup;
   rq.flags = startFlags;
   ++sc.created;
@@ -831,6 +834,20 @@ bool StartPlayback(Ctx& c, std::uint32_t d, ClockSample startClock) noexcept {
       case SourceKind::Input:
         params = &dd.input;  // InputParams = { snd_input_desc }
         ch = dd.input.channels;
+        break;
+      case SourceKind::Patch:  // 1.4 (D-248)
+        params = &dd.patch;
+        lin = dd.volume;
+        if (dd.priority != 0u) sc.priority = dd.priority;
+        sc.fixedSeed = dd.seed != 0u;
+        break;
+      case SourceKind::Granular:  // 1.4 (D-248): an asset no loaded bank had ends NOT_LOADED
+        if (dd.granular.asset == nullptr) return EndPlayback(c, d, SND_END_NOT_LOADED, SND_END_DETAIL_NONE), false;
+        params = &dd.granular;
+        ch = dd.granular.asset->codec.channels;
+        lin = dd.volume;
+        if (dd.priority != 0u) sc.priority = dd.priority;
+        sc.fixedSeed = dd.seed != 0u;
         break;
       default:
         break;

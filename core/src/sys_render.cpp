@@ -753,6 +753,7 @@ void Render(Impl& im) noexcept {
     it.grainLengthMsOffset = vs.grain.lengthMs;
     it.grainPositionOffset = vs.grain.position;
     it.grainPitchJitterCentsOffset = vs.grain.pitchJitterCents;
+    it.patchInputs = vs.patchInputs;  // 1.4 (D-246)
     it.pitch = Ramp{in.ratio0, in.ratio1};
     // 1.2 (D-90): followed transport (synth voices), as of this block's first frame.
     it.transportBeats = vs.followTransport.generation != 0u ? vs.transportBeats : -1.0;

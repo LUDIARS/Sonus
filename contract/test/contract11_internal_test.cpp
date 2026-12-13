@@ -18,8 +18,10 @@ SND_TEST(Contract11, DeclareLanguageCommand) {
   SND_REQUIRE(info != nullptr);
   SND_CHECK(info->delivery == cmd::Delivery::MustDeliver);
   SND_CHECK(info->origin == cmd::Origin::Game);
-  // Appended: the last command type (wire values of 1.0 unchanged).
-  SND_CHECK_EQ(static_cast<int>(cmd::CommandType::DeclareLanguage) + 1, static_cast<int>(cmd::CommandType::Count));
+  // Appended after the 1.0 commands (wire values of 1.0 unchanged): type 38. It was the last
+  // type until 1.4 appended PlayPatch / PlayGranular after it (D-248, contract14_test.cpp).
+  SND_CHECK_EQ(static_cast<int>(cmd::CommandType::DeclareLanguage), 38);
+  SND_CHECK(static_cast<int>(cmd::CommandType::DeclareLanguage) + 1 <= static_cast<int>(cmd::CommandType::Count));
   cmd::DeclareLanguage dl{};
   SND_CHECK_EQ(sizeof(dl.name), static_cast<std::size_t>(SND_MAX_LANGUAGE_NAME_BYTES));
 }

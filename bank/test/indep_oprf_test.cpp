@@ -232,7 +232,7 @@ void ExpectOk(const std::vector<std::uint8_t>& b, const char* what) {
 
 SND_TEST(IndepOprf, FormatDeclaresTheDocumentedChunkAndColumns) {
   SND_CHECK_EQ(bf::kFormatMajor, 2);
-  SND_CHECK_EQ(bf::kFormatMinor, 2);
+  SND_CHECK(bf::kFormatMinor >= 2);  // 2.2 added OPRF; 2.3 (D-246) added no chunk
   // OPRF is the last known chunk (appended after ALIS) and a table.
   SND_CHECK_EQ(bf::kChunks[ck::kKnownChunkCount - 1].fourcc, kOPRF);
   SND_CHECK_EQ(bf::kChunks[ck::kKnownChunkCount - 2].fourcc, bf::chunk::ALIS);

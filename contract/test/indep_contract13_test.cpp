@@ -195,7 +195,8 @@ SND_STATIC_ASSERT(SND_BINAURAL_PATH_NONE == 0u && SND_BINAURAL_PATH_VOICE == 1u 
 /* D-221: kinds, transports and layouts stay below 32 (they are used as mask bits). */
 SND_STATIC_ASSERT(SND_DEVICE_KIND_VIRTUAL < 32u && SND_DEVICE_TRANSPORT_VIRTUAL < 32u && SND_SPEAKER_LAYOUT_OTHER < 32u,
                   "D-221");
-SND_STATIC_ASSERT(SND_CONTRACT_VERSION_MAJOR == 1 && SND_CONTRACT_VERSION_MINOR == 3, "contract 1.3");
+/* 1.4 is additive (D-245 .. D-248): 1.3 or later. */
+SND_STATIC_ASSERT(SND_CONTRACT_VERSION_MAJOR == 1 && SND_CONTRACT_VERSION_MINOR >= 3, "contract 1.3");
 
 /* P5: frozen structs, sizes and offsets as at 979a121 (F1, FINAL §1.6). */
 SND_STATIC_ASSERT(sizeof(snd_device_event) == 16u && offsetof(snd_device_event, channels) == 4u &&
@@ -859,7 +860,7 @@ SND_TEST(IndepContract13, ConfigDefaultsAndParity) {
   std::memset(&c, 0xEE, sizeof(c));
   snd_config_init(&c);
   SND_CHECK_EQ(c.struct_size, static_cast<std::uint32_t>(sizeof(snd_config)));
-  SND_CHECK_EQ(c.contract_version, (1u << 16) | 3u);
+  SND_CHECK_EQ(c.contract_version, static_cast<std::uint32_t>(SND_CONTRACT_VERSION));  // 1.3, 1.4 since D-245
   SND_CHECK_EQ(c.output_profile_mode, 0u);  // AUTO
   SND_CHECK(c.output_profile_transition_ms == 250.0f);
   SND_CHECK_EQ(c.max_binaural_voices, 16u);

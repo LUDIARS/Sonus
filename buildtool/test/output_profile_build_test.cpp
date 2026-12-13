@@ -148,7 +148,7 @@ SND_TEST(OutputProfileBuild, SampleProjectHasOneRow) {
   Parsed common(commonBytes);
   SND_REQUIRE_EQ(common.result, SND_OK);
   const bk::BankView& v = common.view;
-  SND_CHECK_EQ(v.header().formatMinor, 2u);
+  SND_CHECK_EQ(v.header().formatMinor, bf::kFormatMinor);  // 2 when OPRF came (2.2); 3 since 1.4 (D-246)
   SND_REQUIRE_EQ(v.Rows(bf::chunk::OPRF), 1u);
   // outputProfiles/Headphones.json (project-format.md example values).
   SND_CHECK_EQ(v.Column<col::OPRF_id>()[0], HashId("Headphones"));

@@ -54,7 +54,10 @@ const char* const kIoPriority[] = {"normal", "music", "voice", nullptr};
 const char* const kAction[] = {"play", "stop", "setParameter", "applySnapshot", nullptr};
 const char* const kCurveTarget[] = {"volume", "pitch", "lowpass", "highpass", "pan", "send", "effectParam",
                                     "spread", "reverbSend", "blend3D",
-                                    "grainDensity", "grainLengthMs", "grainPosition", "grainPitchJitterCents", nullptr};
+                                    "grainDensity", "grainLengthMs", "grainPosition", "grainPitchJitterCents",
+                                    // 2.3 (D-246): Patch game values
+                                    "patchInput0", "patchInput1", "patchInput2", "patchInput3",
+                                    "patchInput4", "patchInput5", "patchInput6", "patchInput7", nullptr};
 const char* const kCompose[] = {"addDb", "addCents", "min", "max", "multiply", "addLinear", nullptr};
 const char* const kParamKind[] = {"continuous", "switch", nullptr};
 const char* const kSteal[] = {"oldest", "quietest", "lowestPriority", "never", nullptr};

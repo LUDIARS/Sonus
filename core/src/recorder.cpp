@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "core_impl.hpp"
+#include "snd/format/patch_program.hpp"
 #include "snd/internal/rt_check.hpp"
 
 namespace snd::core {
@@ -832,6 +833,95 @@ snd_playback_handle System::PlayInput(const snd_input_desc* desc, snd_emitter_ha
   c.when = WhenOf(when);
   RecordPlay(im, *pr, c, 0u, false);
   return snd_playback_handle{h.Value()};
+}
+
+// 1.4 (D-248): direct synth plays. The checks are the shared command table's (command_check.cpp).
+snd_playback_handle System::PlayPatch(const snd_patch_desc* desc, snd_emitter_handle emitter,
+                                      const snd_when* when) noexcept {
+  SND_PRODUCER_OR(snd_playback_handle{0})
+  namespace pt = bank_format::patch;
+  if (desc == nullptr || desc->struct_size != sizeof(snd_patch_desc) || desc->nodes == nullptr ||
+      desc->node_count < 2u || desc->node_count > SND_PATCH_MAX_NODES || desc->reserved != 0u ||
+      !EntryVolume(desc->volume) || !std::isfinite(desc->gate_seconds) || desc->gate_seconds < 0.0 ||
+      desc->gate_seconds > SND_ENTRY_MAX_SECONDS || desc->priority > 255u || !ValidWhen(when)) {
+    return snd_playback_handle{0};
+  }
+  cmd::PlayPatch c{};
+  pt::PatchNode nodes[pt::kPatchMaxNodes];
+  for (std::uint32_t i = 0; i < desc->node_count; ++i) {
+    const snd_patch_node& n = desc->nodes[i];
+    nodes[i].op = static_cast<pt::PatchOp>(n.op);
+    nodes[i].a = n.a;
+    nodes[i].b = n.b;
+    nodes[i].waveform = n.waveform;
+    for (unsigned j = 0; j < 4u; ++j) nodes[i].arg[j] = n.arg[j];
+  }
+  const std::size_t bytes = pt::Encode(nodes, desc->node_count, c.program, sizeof(c.program));
+  if (bytes == 0u) return snd_playback_handle{0};
+  const HandleRef h = im.playbackSlots.Acquire();
+  if (h.generation == 0u) return snd_playback_handle{0};
+  c.playback = h;
+  c.emitter = Ref(emitter.value);
+  c.when = WhenOf(when);
+  c.bus = desc->bus;
+  c.eventTemplate = desc->event_template;
+  c.volume = desc->volume;
+  c.priority = desc->priority;
+  c.seed = desc->seed;
+  c.programBytes = static_cast<std::uint32_t>(bytes);
+  c.gateSeconds = desc->gate_seconds;
+  RecordPlay(im, *pr, c, desc->event_template, false);
+  return snd_playback_handle{h.Value()};
+}
+namespace {
+bool InRange(float v, float lo, float hi) noexcept { return std::isfinite(v) && v >= lo && v <= hi; }
+template <class P>
+Rec RecordVariant(Impl& im, Producer& pr, const P& payload) noexcept;  // defined below (stage 3)
+}  // namespace
+snd_playback_handle System::PlayGranular(const snd_granular_desc* desc, snd_emitter_handle emitter,
+                                         const snd_when* when) noexcept {
+  SND_PRODUCER_OR(snd_playback_handle{0})
+  if (desc == nullptr || desc->struct_size != sizeof(snd_granular_desc) || desc->asset == 0u ||
+      !InRange(desc->density, 0.0f, 384000.0f) || !InRange(desc->length_ms, 0.0f, 1000.0f) ||
+      !InRange(desc->position, 0.0f, 1.0f) || !InRange(desc->position_jitter, 0.0f, 1.0f) ||
+      !InRange(desc->pitch_cents, -4800.0f, 4800.0f) || !InRange(desc->pitch_jitter_cents, 0.0f, 4800.0f) ||
+      desc->window > 2u || !EntryVolume(desc->volume) || desc->priority > 255u || !ValidWhen(when)) {
+    return snd_playback_handle{0};
+  }
+  const HandleRef h = im.playbackSlots.Acquire();
+  if (h.generation == 0u) return snd_playback_handle{0};
+  cmd::PlayGranular c{};
+  c.playback = h;
+  c.emitter = Ref(emitter.value);
+  c.when = WhenOf(when);
+  c.bus = desc->bus;
+  c.eventTemplate = desc->event_template;
+  c.volume = desc->volume;
+  c.priority = desc->priority;
+  c.seed = desc->seed;
+  c.asset = desc->asset;
+  c.density = desc->density;
+  c.lengthMs = desc->length_ms;
+  c.position = desc->position;
+  c.positionJitter = desc->position_jitter;
+  c.pitchCents = desc->pitch_cents;
+  c.pitchJitterCents = desc->pitch_jitter_cents;
+  c.window = desc->window;
+  RecordPlay(im, *pr, c, desc->event_template, false);
+  return snd_playback_handle{h.Value()};
+}
+snd_result System::SetPlaybackInput(snd_playback_handle playback, std::uint32_t index, float value) noexcept {
+  SND_PRODUCER_OR(SND_ERR_THREAD_NOT_REGISTERED)
+  const HandleRef h = Ref(playback.value);
+  if (!im.playbackSlots.IsCurrent(h)) return SND_ERR_INVALID_HANDLE;
+  if (index >= SND_PATCH_INPUTS || !std::isfinite(value)) return SND_ERR_INVALID_ARGUMENT;
+  cmd::SetParam c{};
+  c.scope = static_cast<std::uint8_t>(ParamScope::Playback);
+  c.reserved[0] = cmd::kParamVariantPatchInput;
+  c.param = index;
+  c.target = h;
+  c.value = value;
+  return ResultOf(RecordVariant(im, *pr, c));
 }
 
 snd_result System::RecordLive(cmd::CommandType type, const void* payload, std::uint32_t payloadBytes) noexcept {

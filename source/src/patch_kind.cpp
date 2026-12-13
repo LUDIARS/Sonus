@@ -4,6 +4,7 @@
 #include "waveform.hpp"
 
 namespace snd::source::detail {
+static_assert(kPatchInputs == kPatchInputCount);
 namespace {
 constexpr double kTau = 6.2831853071795864769, kScale = 4294967296.0;
 constexpr unsigned kModStep = 32;
@@ -58,7 +59,11 @@ void Advance(PatchVoice& v, std::uint64_t frames, double pitch, bool seek) noexc
   v.refresh = true;
 }
 
-float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate) noexcept {
+double LowpassCoefficient(double hz, unsigned rate) noexcept {
+  return -std::expm1(-kTau * std::min(hz / rate, 0.5));
+}
+
+float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate, const PatchInputs& in) noexcept {
   const auto sub = static_cast<unsigned>(v.frame % kModStep);
   for (unsigned i = 0; i < v.count; ++i) {
     const auto& n = v.nodes[i];
@@ -69,7 +74,9 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate) noexce
         value = n.arg[0];
         break;
       case PatchOp::Oscillator: {
-        const auto increment = Increment(s, pitch);
+        // 1.4: `b` adds octaves to the frequency.
+        const auto increment =
+            Increment(s, n.b == kPatchNoInput ? pitch : pitch * std::exp2(double(values[n.b])));
         if (increment != 0)
           value = static_cast<float>(
               Waveform(n.waveform, s.phase / kScale, increment / kScale, n.arg[1]));
@@ -86,6 +93,10 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate) noexce
         value = values[n.a] * values[n.b];
         break;
       case PatchOp::Lowpass:
+        if (n.b != kPatchNoInput && values[n.b] != s.modulation) {  // 1.4: cutoff x 2^b
+          s.modulation = values[n.b];
+          s.coefficient = LowpassCoefficient(double(n.arg[0]) * std::exp2(double(s.modulation)), rate);
+        }
         s.filter += s.coefficient * (values[n.a] - s.filter);
         value = static_cast<float>(s.filter);
         break;
@@ -105,6 +116,19 @@ float Evaluate(PatchVoice& v, float* values, double pitch, unsigned rate) noexce
         break;
       case PatchOp::Output:
         value = std::clamp(values[n.a], -1.f, 1.f);
+        break;
+      case PatchOp::Input: {  // 1.4 (D-246)
+        const auto index = static_cast<unsigned>(n.arg[0]);
+        if ((in.set >> index) & 1u) {
+          const double target = in.value[index];
+          s.input = s.primed ? s.input + s.coefficient * (target - s.input) : target;
+          s.primed = true;
+        }
+        value = static_cast<float>(s.input);
+        break;
+      }
+      case PatchOp::Random:  // 1.4 (D-247): fixed at Prepare
+        value = s.modStart;
         break;
     }
     values[i] = std::clamp(value, -16.f, 16.f);
@@ -131,7 +155,14 @@ bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStart
       if (n.waveform == static_cast<unsigned>(bank_format::Waveform::Triangle))
         s.initialPhase = 0x40000000u;
     } else if (n.op == PatchOp::Lowpass) {
-      s.coefficient = -std::expm1(-kTau * std::min(double(n.arg[0]) / rate_, 0.5));
+      s.coefficient = LowpassCoefficient(double(n.arg[0]), rate_);
+    } else if (n.op == PatchOp::Input) {
+      // One-pole glide reaching 1 - 1/e of a step in arg1 seconds; 0 = no glide.
+      s.input = n.arg[2];
+      s.coefficient = n.arg[1] > 0 ? -std::expm1(-1.0 / (double(n.arg[1]) * rate_)) : 1.0;
+    } else if (n.op == PatchOp::Random) {
+      const double u = (double(NoiseKind::White(s.key, 0)) + 1.0) * 0.5;
+      s.modStart = static_cast<float>(double(n.arg[0]) + (double(n.arg[1]) - double(n.arg[0])) * u);
     } else if (n.op == PatchOp::Adsr && v.gate) {
       v.finiteDuration = true;
       const auto end = Plus(v.gate, Duration(n.arg[3], rate_));
@@ -189,7 +220,7 @@ void PatchKind::RenderBatch(const source::RenderBatch& batch, VoiceRenderStatus*
         for (unsigned f = 0; f < frames; ++f) {
           const auto at = it.frameOffset + f;
           const double position = double(at) / std::max(1u, batch.block.frames);
-          const auto y = Evaluate(*v, values, Modulation(it.pitch, position), rate_);
+          const auto y = Evaluate(*v, values, Modulation(it.pitch, position), rate_, it.patchInputs);
           for (unsigned c = 0; c < std::min(it.channels, kMaxChannels); ++c) it.out[c][at] = y;
         }
         scratch->used = mark;

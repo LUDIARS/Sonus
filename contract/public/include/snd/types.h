@@ -362,6 +362,81 @@ typedef struct snd_synth_desc {
   uint32_t reserved;
 } snd_synth_desc;
 
+/* 1.4 (D-248): a sound as computable waveform data, played without an event. A Patch is a
+ * graph of at most SND_PATCH_MAX_NODES nodes in dependency order (an input names an earlier
+ * node), the last one SND_PATCH_OUTPUT (the PTCH v1 node table, bank-format.md). Values run
+ * per sample and are limited to [-16, 16]; the output to [-1, 1]. */
+#define SND_PATCH_MAX_NODES 16u
+#define SND_PATCH_NO_INPUT 255u /* snd_patch_node.a / b: no input */
+#define SND_PATCH_INPUTS 8u     /* game values per playback (snd_set_playback_input) */
+/* snd_patch_node.op and its arguments (unused arguments must be 0):
+ *   CONSTANT     arg0 value [-16, 16]
+ *   OSCILLATOR   arg0 Hz [0, 192000], arg1 duty [0, 1], waveform 0 sine 1 saw 2 square
+ *                3 triangle 4 pulse; b (optional, 1.4): octaves added to the frequency
+ *   WHITE_NOISE  -
+ *   ADD          a + b          MULTIPLY  a * b
+ *   LOWPASS      a filtered, arg0 cutoff Hz [0, 192000]; b (optional, 1.4): octaves added
+ *   ADSR         arg0..3 attack / decay seconds, sustain [0, 1], release seconds (<= 60)
+ *   LFO          sine, arg0 Hz [0, 200]          RANDOM_HOLD  arg0 Hz [0, 200]
+ *   CLIP         a limited to +-arg0 [0, 16]     OUTPUT       a, the last node
+ *   INPUT        (1.4, D-246) game value arg0 (index 0..7, an integer), glide arg1 seconds
+ *                [0, 10], arg2 = the value until the game sets one [-16, 16]
+ *   RANDOM       (1.4, D-247) arg0 + (arg1 - arg0) * u, u in [0, 1) fixed per voice by the
+ *                play's seed; arg0, arg1 in [-16, 16] */
+#define SND_PATCH_CONSTANT 0u
+#define SND_PATCH_OSCILLATOR 1u
+#define SND_PATCH_WHITE_NOISE 2u
+#define SND_PATCH_ADD 3u
+#define SND_PATCH_MULTIPLY 4u
+#define SND_PATCH_LOWPASS 5u
+#define SND_PATCH_ADSR 6u
+#define SND_PATCH_LFO 7u
+#define SND_PATCH_RANDOM_HOLD 8u
+#define SND_PATCH_CLIP 9u
+#define SND_PATCH_OUTPUT 10u
+#define SND_PATCH_INPUT 11u
+#define SND_PATCH_RANDOM 12u
+typedef struct snd_patch_node {
+  uint8_t op;       /* SND_PATCH_* */
+  uint8_t a, b;     /* inputs: indices of earlier nodes, or SND_PATCH_NO_INPUT */
+  uint8_t waveform; /* OSCILLATOR only, else 0 */
+  float arg[4];
+} snd_patch_node;
+SND_STATIC_ASSERT(sizeof(snd_patch_node) == 20, "snd_patch_node must be 20 bytes");
+
+typedef struct snd_patch_desc {
+  uint32_t struct_size;        /* sizeof(snd_patch_desc) */
+  uint32_t node_count;         /* 2..SND_PATCH_MAX_NODES */
+  const snd_patch_node* nodes; /* copied by the call */
+  double gate_seconds;         /* > 0: the ADSR nodes release this long after the start and
+                                  the playback ends when they are done; 0 = held until stopped */
+  uint32_t seed;               /* RANDOM / noise nodes; the same seed gives the same sound;
+                                  0 = a new seed for each play */
+  uint32_t priority;           /* voice priority (0 = event template / default) */
+  snd_id bus;                  /* output bus; SND_ID_NONE = master */
+  snd_id event_template;       /* optional event providing routing, 3D and limits */
+  float volume;                /* linear, [0, SND_ENTRY_MAX_VOLUME] */
+  uint32_t reserved;           /* 0 */
+} snd_patch_desc;
+
+typedef struct snd_granular_desc {
+  uint32_t struct_size;     /* sizeof(snd_granular_desc) */
+  snd_id asset;             /* snd_hash_id of the name of a resident PCM asset of a loaded bank */
+  /* The ranges of a bank granular synth (project-format.md): */
+  float density;            /* grains per second, [0, 384000] */
+  float length_ms;          /* grain length, [0, 1000] */
+  float position;           /* read position in the asset, [0, 1] */
+  float position_jitter;    /* half-width around position, [0, 1] */
+  float pitch_cents;        /* grain transposition, [-4800, 4800] */
+  float pitch_jitter_cents; /* random transposition per grain, [0, 4800] */
+  uint32_t window;          /* 0 Hann, 1 triangle, 2 rectangle */
+  uint32_t seed;            /* grain randomness; 0 = a new seed for each play */
+  uint32_t priority;
+  snd_id bus;
+  snd_id event_template;
+  float volume;             /* linear, [0, SND_ENTRY_MAX_VOLUME] */
+} snd_granular_desc;
+
 typedef struct snd_user_buffer_desc {
   float* const* channels;      /* game-owned memory, non-interleaved, valid until the buffer is released */
   uint32_t channel_count;      /* 1..SND_MAX_CHANNELS */

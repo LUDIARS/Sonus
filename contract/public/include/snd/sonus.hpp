@@ -603,6 +603,10 @@ inline Result SetPlaybackVolume(System* sys, PlaybackHandle p, float volume) noe
 inline Result SetPlaybackPitch(System* sys, PlaybackHandle p, float pitch) noexcept {
   return detail::R(snd_set_playback_pitch(sys, p.ToC(), pitch));
 }
+// 1.4 (D-246): snd_set_playback_input.
+inline Result SetPlaybackInput(System* sys, PlaybackHandle p, std::uint32_t index, float value) noexcept {
+  return detail::R(snd_set_playback_input(sys, p.ToC(), index, value));
+}
 inline Result Pause(System* sys, PlaybackHandle p, float fadeSeconds = 0.0f) noexcept {
   return detail::R(snd_pause(sys, p.ToC(), fadeSeconds));
 }
@@ -771,6 +775,18 @@ inline PlaybackHandle PlayInput(System* sys, const InputDesc& desc,
                                 EmitterHandle emitter = kNoEmitter,
                                 const When& when = When::Immediate()) noexcept {
   return PlaybackHandle::FromC(snd_play_input(sys, &desc, emitter.ToC(), detail::W(when)));
+}
+// 1.4 (D-248): snd_play_patch / snd_play_granular (the C descs; set struct_size).
+using PatchNode = snd_patch_node;
+using PatchDesc = snd_patch_desc;
+using GranularDesc = snd_granular_desc;
+inline PlaybackHandle PlayPatch(System* sys, const PatchDesc& desc, EmitterHandle emitter = kNoEmitter,
+                                const When& when = When::Immediate()) noexcept {
+  return PlaybackHandle::FromC(snd_play_patch(sys, &desc, emitter.ToC(), detail::W(when)));
+}
+inline PlaybackHandle PlayGranular(System* sys, const GranularDesc& desc, EmitterHandle emitter = kNoEmitter,
+                                   const When& when = When::Immediate()) noexcept {
+  return PlaybackHandle::FromC(snd_play_granular(sys, &desc, emitter.ToC(), detail::W(when)));
 }
 // Stage 7-D (D-195): snd_write_input.
 inline std::uint32_t WriteInput(System* sys, std::uint32_t deviceIndex, const float* const* channels,

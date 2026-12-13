@@ -474,9 +474,11 @@ bool CompileInline(const Value& synth, std::vector<std::uint8_t>& bytes,
     auto matches = [](const Value* array, unsigned count) {
       return array ? array->IsArray() && array->items.size() == count : !count;
     };
-    if (!matches(inputs, entry->inputs) || !matches(args, entry->args))
+    // 1.4 (D-246): oscillator / lowpass take one more input, the modulation (octaves).
+    const bool modulated = entry->modulation && matches(inputs, entry->inputs + 1);
+    if ((!modulated && !matches(inputs, entry->inputs)) || !matches(args, entry->args))
       return fail(node, "wrong number or type of patch inputs or args");
-    for (unsigned j = 0; j < entry->inputs; ++j) {
+    for (unsigned j = 0; j < entry->inputs + (modulated ? 1u : 0u); ++j) {
       const auto& ref = inputs->items[j];
       auto pred = ids.find(ref.text);
       if (!ref.IsString() || pred == ids.end()) return fail(ref, "unknown patch input id");
@@ -488,6 +490,8 @@ bool CompileInline(const Value& synth, std::vector<std::uint8_t>& bytes,
         return fail(args->items[j], "patch argument is outside its numeric range");
       decoded.arg[j] = static_cast<float>(x);
     }
+    if (decoded.op == pt::PatchOp::Input && decoded.arg[0] != std::floor(decoded.arg[0]))
+      return fail(args->items[0], "patch input index must be an integer 0..7");
     if (const auto* wave = node.Find("waveform")) {
       const auto last = std::end(kWaveforms) - 1;
       const auto w = std::find(std::begin(kWaveforms), last, wave->text);
@@ -502,8 +506,11 @@ bool CompileInline(const Value& synth, std::vector<std::uint8_t>& bytes,
   std::vector<std::uint8_t> indices(n);
   for (auto i : order) {
     auto node = nodes[i];
-    if (!preds[i].empty()) node.a = indices[preds[i][0]];
-    if (preds[i].size() == 2) node.b = indices[preds[i][1]];
+    const unsigned required = ops[static_cast<unsigned>(node.op)].inputs;
+    for (std::size_t j = 0; j < preds[i].size(); ++j) {
+      // Required inputs fill a then b; a modulation input (beyond them) is always b.
+      (j == 0 && required >= 1 ? node.a : node.b) = indices[preds[i][j]];
+    }
     indices[i] = static_cast<std::uint8_t>(sorted.size());
     sorted.push_back(node);
   }

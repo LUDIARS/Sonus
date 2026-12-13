@@ -366,6 +366,31 @@ SND_API snd_result SND_CALL snd_play_stinger(snd_system* sys, snd_playback_handl
 SND_API snd_playback_handle SND_CALL snd_play_synth(snd_system* sys, const snd_synth_desc* desc,
                                                     snd_emitter_handle emitter,
                                                     const snd_when* when);
+/* 1.4 (D-248): play a Patch graph (snd_patch_desc) without an event. The nodes are checked
+ * and copied into the command, so the play replays. Invalid handle (0) for a bad desc
+ * (struct_size, node graph or argument out of range, volume, reserved != 0), bad when, or no
+ * free playback. Thread: registered. Must-deliver like every play. */
+SND_API snd_playback_handle SND_CALL snd_play_patch(snd_system* sys, const snd_patch_desc* desc,
+                                                    snd_emitter_handle emitter,
+                                                    const snd_when* when);
+/* 1.4 (D-248): play grains of an asset of a loaded bank without an event. The asset is
+ * looked up when the command is applied; an asset no loaded bank has (or not a PCM asset)
+ * ends the playback with SND_END_NOT_LOADED. While it plays the asset's bank waits to unload
+ * (SND_UNLOAD_STOP_AND_UNLOAD stops it). Invalid handle (0) for a bad desc (struct_size,
+ * asset 0, a value outside its range, volume), bad when, or no free playback.
+ * Thread: registered. */
+SND_API snd_playback_handle SND_CALL snd_play_granular(snd_system* sys, const snd_granular_desc* desc,
+                                                       snd_emitter_handle emitter,
+                                                       const snd_when* when);
+/* 1.4 (D-246): set game value `index` (< SND_PATCH_INPUTS) of a playback, read by the
+ * SND_PATCH_INPUT nodes of its Patch voices (snd_play_patch or a bank Patch; the event's
+ * Parameter curves aimed at patchInput<index> add to it). It holds for the playback's life
+ * and applies from the block that applies the command, the node gliding toward it.
+ * Thread: registered. Must-deliver (not coalesced).
+ * Errors: SND_ERR_INVALID_HANDLE, SND_ERR_INVALID_ARGUMENT (index >= SND_PATCH_INPUTS, value
+ * not finite), SND_ERR_THREAD_NOT_REGISTERED, SND_ERR_COMMAND_BUFFER_FULL. */
+SND_API snd_result SND_CALL snd_set_playback_input(snd_system* sys, snd_playback_handle playback,
+                                                   uint32_t index, float value);
 /* Thread: registered. The sample memory in desc stays owned by the game; it must stay
  * valid until snd_get_user_buffer_released() returns 1 after snd_destroy_user_buffer(). */
 SND_API snd_user_buffer_handle SND_CALL snd_create_user_buffer(snd_system* sys,

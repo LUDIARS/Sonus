@@ -244,6 +244,16 @@ struct SourceControlOp {
   std::uint64_t frame2;
 };
 
+// 1.4 (D-246): the game values a Patch voice reads with its Input nodes (patch_program.hpp,
+// kPatchInputs = 8): the playback's values (snd_set_playback_input) plus the event's Parameter
+// curves aimed at PatchInput0..7 (bank 2.3). Bit i of `set` = value[i] holds a value; a clear
+// bit leaves the Input node at its own default.
+inline constexpr std::uint32_t kPatchInputCount = 8;  // = patch_program.hpp kPatchInputs
+struct PatchInputs {
+  float value[kPatchInputCount]{};
+  std::uint32_t set = 0;
+};
+
 struct RenderItem {
   SlotIndex voiceSlot;
   SlotIndex sourceSlot;
@@ -280,6 +290,9 @@ struct RenderItem {
   Ramp grainPositionOffset{};
   Ramp grainPitchJitterCentsOffset{};
   bool grainResampled{};  // core owns fractional phase and supplies the next PCM read position
+  // 1.4 (D-246), appended: the Patch kind's game values, as of this block (copied in the
+  // serial part like `pitch`; the Input node smooths toward them).
+  PatchInputs patchInputs{};
 };
 
 struct RenderBatch {
