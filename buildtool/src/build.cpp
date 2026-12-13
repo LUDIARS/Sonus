@@ -197,6 +197,11 @@ class Builder {
   void CheckPatches();
   void WritePatch(BankTables&, std::uint32_t, const Object&, const Value&);
   void WriteModal(BankTables&, std::uint32_t, const Object&, const Value&);
+  // "modes" or "analyze" of a modal synth / material (D-252, D-253) -> at most maxModes modes.
+  // Neither is an error when `required`. False after an error (reported).
+  bool ReadModalModes(const Object& e, const Value& v, unsigned maxModes, unsigned defaultAnalyzeModes, bool required,
+                      std::vector<bank_format::modal::Mode>* out);
+  void WritePhysModal(const Object& m, const Value& v, bank_format::PhysModal* out);
   void WriteGrains(BankTables&, std::uint32_t, const Object&, const Value&);
   bool CompilePatch(const Object& patchObj, Diagnostics& d, patch::Program* out);
   // Kahn order: `before` must precede everything it points to; ties by name.
@@ -443,57 +448,66 @@ void Builder::WritePatch(BankTables& t, std::uint32_t row, const Object& e, cons
 
 // 1.4 stage 3 (D-251, D-252): "modes" ([[hz, decaySeconds, amplitude], ...]) or "analyze"
 // ({file, modes, floorDb}: the modes of a recording, modal_analysis.hpp) -> a MODL program in PTCH.
+bool Builder::ReadModalModes(const Object& e, const Value& v, unsigned maxModes, unsigned defaultAnalyzeModes,
+                             bool required, std::vector<bank_format::modal::Mode>* out) {
+  out->clear();
+  const Value* modes = v.Find("modes");
+  const Value* analyze = v.Find("analyze");
+  if ((modes != nullptr && analyze != nullptr) || (required && modes == nullptr && analyze == nullptr)) {
+    p_.ErrorAt(e, v, required ? "a modal synth needs exactly one of \"modes\" and \"analyze\""
+                              : "a material's \"modal\" takes at most one of \"modes\" and \"analyze\"", d_);
+    return false;
+  }
+  if (modes == nullptr && analyze == nullptr) return true;  // a material with hardness only
+  if (modes != nullptr) {
+    if (!modes->IsArray() || (required && modes->items.empty()) || modes->items.size() > maxModes) {
+      p_.ErrorAt(e, *modes, "\"modes\" must hold " + std::string(required ? "1" : "0") + ".." +
+                                std::to_string(maxModes) + " modes", d_);
+      return false;
+    }
+    for (const Value& m : modes->items) {
+      double x[3] = {};
+      if (!m.IsArray() || m.items.size() != 3 || !m.items[0].AsDouble(&x[0]) || !m.items[1].AsDouble(&x[1]) ||
+          !m.items[2].AsDouble(&x[2])) {
+        p_.ErrorAt(e, m, "a mode is [frequencyHz, decaySeconds, amplitude]", d_);
+        return false;
+      }
+      out->push_back({static_cast<float>(x[0]), static_cast<float>(x[1]), static_cast<float>(x[2])});
+    }
+    return true;
+  }
+  const Value* file = analyze->Find("file");
+  std::vector<std::uint8_t> wav;
+  if (file == nullptr || !file->IsString() || !p_.ReadProjectFile(file->text, &wav)) {
+    p_.ErrorAt(e, file != nullptr ? *file : *analyze, "\"analyze\" needs a readable \"file\" (a WAV)", d_);
+    return false;
+  }
+  PcmData pcm;
+  std::string why;
+  if (!ReadWav(wav, &pcm, &why)) {
+    p_.ErrorAt(e, *file, "cannot read " + file->text + ": " + why, d_);
+    return false;
+  }
+  ModalAnalysisOptions options;
+  options.maxModes = static_cast<unsigned>(p_.U64(e, *analyze, "modes", defaultAnalyzeModes, d_));
+  options.floorDb = p_.Num(e, *analyze, "floorDb", -60, d_);
+  if (options.maxModes < 1 || options.maxModes > maxModes || options.floorDb < -120 || options.floorDb > -6) {
+    p_.ErrorAt(e, *analyze, "\"modes\" must be 1.." + std::to_string(maxModes) + " and \"floorDb\" -120..-6", d_);
+    return false;
+  }
+  if (!AnalyzeModes(pcm, options, out, &why)) {
+    p_.ErrorAt(e, *file, "cannot analyse " + file->text + ": " + why, d_);
+    return false;
+  }
+  return true;
+}
+
 void Builder::WriteModal(BankTables& t, std::uint32_t row, const Object& e, const Value& synth) {
   namespace md = bank_format::modal;
   md::Program program;
-  const Value* modes = synth.Find("modes");
-  const Value* analyze = synth.Find("analyze");
-  if ((modes != nullptr) == (analyze != nullptr)) {
-    p_.ErrorAt(e, synth, "a modal synth needs exactly one of \"modes\" and \"analyze\"", d_);
-    return;
-  }
-  if (modes != nullptr) {
-    if (!modes->IsArray() || modes->items.empty() || modes->items.size() > md::kModalMaxModes) {
-      p_.ErrorAt(e, *modes, "\"modes\" must hold 1.." + std::to_string(md::kModalMaxModes) + " modes", d_);
-      return;
-    }
-    for (const Value& m : modes->items) {
-      double v[3] = {};
-      if (!m.IsArray() || m.items.size() != 3 || !m.items[0].AsDouble(&v[0]) || !m.items[1].AsDouble(&v[1]) ||
-          !m.items[2].AsDouble(&v[2])) {
-        p_.ErrorAt(e, m, "a mode is [frequencyHz, decaySeconds, amplitude]", d_);
-        return;
-      }
-      program.modes[program.count++] = {static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])};
-    }
-  } else {
-    const Value* file = analyze->Find("file");
-    std::vector<std::uint8_t> wav;
-    if (file == nullptr || !file->IsString() || !p_.ReadProjectFile(file->text, &wav)) {
-      p_.ErrorAt(e, file != nullptr ? *file : *analyze, "\"analyze\" needs a readable \"file\" (a WAV)", d_);
-      return;
-    }
-    PcmData pcm;
-    std::string why;
-    if (!ReadWav(wav, &pcm, &why)) {
-      p_.ErrorAt(e, *file, "cannot read " + file->text + ": " + why, d_);
-      return;
-    }
-    ModalAnalysisOptions options;
-    options.maxModes = static_cast<unsigned>(p_.U64(e, *analyze, "modes", 24, d_));
-    options.floorDb = p_.Num(e, *analyze, "floorDb", -60, d_);
-    if (options.maxModes < 1 || options.maxModes > md::kModalMaxModes || options.floorDb < -120 || options.floorDb > -6) {
-      p_.ErrorAt(e, *analyze, "\"modes\" must be 1.." + std::to_string(md::kModalMaxModes) +
-                                  " and \"floorDb\" -120..-6", d_);
-      return;
-    }
-    std::vector<md::Mode> found;
-    if (!AnalyzeModes(pcm, options, &found, &why)) {
-      p_.ErrorAt(e, *file, "cannot analyse " + file->text + ": " + why, d_);
-      return;
-    }
-    for (const auto& m : found) program.modes[program.count++] = m;
-  }
+  std::vector<md::Mode> found;
+  if (!ReadModalModes(e, synth, md::kModalMaxModes, 24, true, &found)) return;
+  for (const auto& m : found) program.modes[program.count++] = m;
   program.excitation = static_cast<md::Excitation>(p_.Enum(e, synth, "excitation", kExcitation, 0, d_));
   program.burstSeconds = static_cast<float>(p_.Num(e, synth, "burstMs", 0, d_) / 1000);
   program.brightnessHz = static_cast<float>(p_.Num(e, synth, "brightnessHz", 0, d_));
@@ -514,6 +528,39 @@ void Builder::WriteModal(BankTables& t, std::uint32_t row, const Object& e, cons
   t.synp.U32(col::SYNP_programOffset, row, static_cast<std::uint32_t>(offset));  // checked just above
   t.synp.U32(col::SYNP_programBytes, row, static_cast<std::uint32_t>(size));
   t.ptch.insert(t.ptch.end(), bytes.begin(), bytes.end());
+}
+
+// A materialTable's "modal" entry of one material (D-253) -> PhysModal (zero on error).
+void Builder::WritePhysModal(const Object& m, const Value& v, bf::PhysModal* out) {
+  *out = bf::PhysModal{};
+  if (!v.IsObject()) {
+    p_.ErrorAt(m, v, "a material's \"modal\" is an object", d_);
+    return;
+  }
+  std::vector<bank_format::modal::Mode> modes;
+  if (!ReadModalModes(m, v, bf::kPhysModalMaxModes, bf::kPhysModalMaxModes, false, &modes)) return;
+  bf::PhysModal pm{};
+  const std::size_t count = modes.size();
+  if (count > bf::kPhysModalMaxModes) return;  // ReadModalModes keeps this bound
+  pm.modeCount = static_cast<std::uint32_t>(count);
+  for (std::size_t i = 0; i < modes.size(); ++i) {
+    pm.modes[i][0] = modes[i].hz;
+    pm.modes[i][1] = modes[i].decaySeconds;
+    pm.modes[i][2] = modes[i].amplitude;
+  }
+  pm.excitation = static_cast<std::uint32_t>(p_.Enum(m, v, "excitation", kExcitation, 0, d_));
+  pm.burstSeconds = static_cast<float>(p_.Num(m, v, "burstMs", 0, d_) / 1000);
+  pm.hardnessHz = static_cast<float>(p_.Num(m, v, "hardnessHz", 0, d_));
+  pm.jitterCents = static_cast<float>(p_.Num(m, v, "jitterCents", 0, d_));
+  pm.decayScale = static_cast<float>(p_.Num(m, v, "decayScale", 1, d_));
+  pm.referenceMassKg = static_cast<float>(p_.Num(m, v, "referenceMassKg", 0, d_));
+  if (!bf::ValidPhysModal(pm)) {
+    p_.ErrorAt(m, v, "modal value outside its range (frequencyHz 1..192000, decaySeconds 0.001..60, amplitude -16..16, "
+                     "burstMs 0..100, hardnessHz 0..192000, jitterCents 0..100, decayScale 0.01..100, "
+                     "referenceMassKg 0..1000000)", d_);
+    return;
+  }
+  *out = pm;
 }
 
 void Builder::CheckPatches() {
@@ -2336,6 +2383,33 @@ void Builder::BuildBank(const Object& bank, const std::string& language) {
       pt.pairOffset = put(pair.data(), pair.size() * 4);
       pt.footstepOffset = put(foot.data(), foot.size() * 4);
       pt.curveOffset = put(curves.data(), curves.size() * sizeof(bf::PhysCurves));
+      // 2.3 (D-253): modal properties of the materials and the modal template -> PhysTableExt.
+      std::vector<bf::PhysModal> modal(n, bf::PhysModal{});
+      bool anyModal = false;
+      if (const Value* mv2 = d.Find("modal"); mv2 != nullptr && mv2->IsObject()) {
+        for (const auto& kv : mv2->members) {
+          if (kv.first == "notes") continue;
+          Value key = json::MakeString(kv.first);
+          key.line = kv.second.line;
+          key.column = kv.second.column;
+          const int i = index(key);
+          if (i < 0) continue;
+          WritePhysModal(*m, kv.second, &modal[static_cast<std::size_t>(i)]);
+          anyModal = true;
+        }
+      }
+      const std::uint32_t modalTemplate = eventId(*m, d.Find("modalTemplate"));
+      if (anyModal || modalTemplate != 0) {
+        while (blob.size() % 8 != 0) blob.push_back(0);
+        bf::PhysTableExt ext{};
+        ext.structBytes = sizeof(bf::PhysTableExt);
+        ext.modalTemplate = modalTemplate;
+        pt.extOffset = put(&ext, sizeof(ext));
+        if (anyModal) {
+          ext.modalOffset = put(modal.data(), modal.size() * sizeof(bf::PhysModal));
+          std::memcpy(blob.data() + pt.extOffset, &ext, sizeof(ext));
+        }
+      }
       tables.push_back(pt);
       AddName(t, m->id, m->name, bf::NameKind::Other);
       AddGuid(t, *m, bf::NameKind::Other);

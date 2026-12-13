@@ -12,7 +12,8 @@ set(_snd_physics_tests
   physics_tracking_test
   physics_bank_test
   physics_playback_test
-  physics_api_test)
+  physics_api_test
+  physics_modal_test)
 foreach(_t ${_snd_physics_tests})
   snd_add_test(${_t}
     SOURCES ${_t}.cpp
@@ -20,6 +21,8 @@ foreach(_t ${_snd_physics_tests})
   target_include_directories(${_t} PRIVATE ${PROJECT_SOURCE_DIR}/buildtool/test)
   set_tests_properties(${_t} PROPERTIES TIMEOUT 600)
 endforeach()
+# The modal contact rule is also tested as pure functions (physics/src/contact_modal.hpp).
+target_include_directories(physics_modal_test PRIVATE ${PROJECT_SOURCE_DIR}/physics/src)
 
 # Independent tests (spec/handoff/README.md 3; properties in INDEP_PROPERTIES.md).
 set(_snd_physics_indep_tests cull resolve footstep track bank play api review recheck final stall)

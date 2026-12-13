@@ -11,11 +11,14 @@
 #include <new>
 #include <thread>
 
+#include "contact_modal.hpp"
 #include "snd/ext.h"
 #include "snd/physics.h"
 #include "snd/sonus.h"
 
 namespace {
+
+namespace pd = snd::physics_detail;
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -64,13 +67,22 @@ struct PhysTable {
   std::uint64_t footstepOffset;
   std::uint32_t defaultEvent[4];
   std::uint64_t curveOffset;
-  std::uint64_t reserved;
+  std::uint64_t extOffset;  // PhysTableExt (bank 2.3, D-253); 0 = none
 };
 static_assert(sizeof(PhysTable) == 64);
 static_assert(offsetof(PhysTable, materialCount) == 4 && offsetof(PhysTable, singleOffset) == 8 &&
               offsetof(PhysTable, pairOffset) == 16 && offsetof(PhysTable, footstepOffset) == 24 &&
               offsetof(PhysTable, defaultEvent) == 32 && offsetof(PhysTable, curveOffset) == 48 &&
-              offsetof(PhysTable, reserved) == 56);
+              offsetof(PhysTable, extOffset) == 56);
+struct PhysTableExt {
+  std::uint32_t structBytes;  // >= 24; later fields are added at the end
+  std::uint32_t flags;        // 0
+  std::uint64_t modalOffset;  // PhysModal[N] (= snd_physics_modal); 0 = none
+  std::uint32_t modalTemplate;
+  std::uint32_t reserved;
+};
+static_assert(sizeof(PhysTableExt) == 24);
+static_assert(sizeof(snd_physics_modal) == 176);
 struct PhysCurves {
   float impulseToVelocity[4];
   float massToPitchCents[2];
@@ -221,6 +233,8 @@ struct snd_phys {
   snd_id footDefault;
   snd_id defaults[kKinds];
   Curves* curves;            // [nMax]
+  snd_physics_modal* modal;  // [nMax] modal properties (D-253), all zero = none
+  snd_id modalTemplate;
   Curves defaultCurves;
   Curves builtin;
   Curve weightCurve;
@@ -435,6 +449,7 @@ void NotifyFallback(snd_phys& p, const Request& q) noexcept {
 void CountStage(snd_phys& p, snd_physics_stage stage, bool unknown) noexcept {
   switch (stage) {
     case SND_PHYSICS_STAGE_PAIR: ++p.stats.resolved_pair; break;
+    case SND_PHYSICS_STAGE_MODAL: ++p.stats.resolved_modal; break;
     case SND_PHYSICS_STAGE_SINGLE: ++p.stats.fallback_pair_to_single; break;
     case SND_PHYSICS_STAGE_DEFAULT: ++p.stats.fallback_single_to_default; break;
     default: ++p.stats.fallback_none; break;
@@ -489,6 +504,15 @@ Resolution Resolve(const snd_phys& p, std::uint32_t kind, std::uint16_t a, std::
       r.who[0] = kWhoLighter;
       return r;
     }
+  }
+  // Impact / Break: the modal sound of the materials when a known side rings (D-253).
+  if ((kind == SND_CONTACT_IMPACT || kind == SND_CONTACT_BREAK) &&
+      ((ka && pd::Rings(p.modal[a])) || (kb && pd::Rings(p.modal[b])))) {
+    r.stage = SND_PHYSICS_STAGE_MODAL;
+    r.n = 1;
+    r.event[0] = p.modalTemplate;
+    r.who[0] = kWhoLighter;
+    return r;
   }
   // Singles of the known materials (one unknown: the known side's only; no pair override).
   const snd_id sa = ka ? p.single[static_cast<std::size_t>(a) * kKinds + kind] : SND_ID_NONE;
@@ -641,14 +665,17 @@ bool AcquireEmitter(snd_phys& p, const snd_vec3& position, snd_emitter_handle* o
 }
 
 // Plays the events of one group on the acquired emitter (one PLAY record each) and holds the
-// emitter. Returns true when at least one play was recorded.
-bool PlayPositioned(snd_phys& p, snd_emitter_handle e, Request* qs, std::uint32_t n) noexcept {
+// emitter. `modal` (STAGE_MODAL, n = 1): the sound computed from the materials is played with
+// snd_play_modal instead of the request's event. Returns true when at least one play was recorded.
+bool PlayPositioned(snd_phys& p, snd_emitter_handle e, Request* qs, std::uint32_t n,
+                    const snd_modal_desc* modal) noexcept {
   Held h{};
   h.emitter = e;
   bool any = false;
   for (std::uint32_t i = 0; i < n; ++i) {
     Request& q = qs[i];
-    const snd_playback_handle ph = snd_play(p.sys, q.event, e, nullptr);
+    const snd_playback_handle ph =
+        modal != nullptr ? snd_play_modal(p.sys, modal, e, nullptr) : snd_play(p.sys, q.event, e, nullptr);
     snd_result r = SND_OK;
     if (ph.value == SND_HANDLE_INVALID_VALUE) {
       ++p.stats.api_failures;
@@ -942,6 +969,8 @@ void ClearTable(snd_phys& p) noexcept {
   std::memset(p.footMotion, 0, nm * kMotions * sizeof(snd_id));
   std::memset(p.footAny, 0, nm * sizeof(snd_id));
   std::memset(p.curves, 0, nm * sizeof(Curves));
+  std::memset(p.modal, 0, nm * sizeof(snd_physics_modal));
+  p.modalTemplate = SND_ID_NONE;
   std::memset(&p.defaultCurves, 0, sizeof(Curves));
   std::memset(&p.weightCurve, 0, sizeof(Curve));
   p.footDefault = SND_ID_NONE;
@@ -1010,6 +1039,26 @@ snd_result LoadPhys(snd_phys& p, const void* data, std::uint64_t bytes, snd_id t
     }
     threshold = m == 0u ? pc.impulseToVelocity[0] : std::min(threshold, pc.impulseToVelocity[0]);
   }
+  // Extension (bank 2.3, D-253): modal properties of the materials and the modal template.
+  PhysTableExt ext{};
+  if (t.extOffset != 0u) {
+    if (!inRange(t.extOffset, sizeof(std::uint32_t), 8u)) return SND_ERR_CORRUPT;
+    std::uint32_t extBytes = 0;
+    std::memcpy(&extBytes, base + t.extOffset, sizeof(extBytes));
+    if (extBytes < sizeof(PhysTableExt) || extBytes % 8u != 0u || !inRange(t.extOffset, extBytes, 8u)) {
+      return SND_ERR_CORRUPT;
+    }
+    std::memcpy(&ext, base + t.extOffset, sizeof(ext));
+    if (ext.flags != 0u || ext.reserved != 0u) return SND_ERR_CORRUPT;
+    if (ext.modalOffset != 0u) {
+      if (!inRange(ext.modalOffset, n * sizeof(snd_physics_modal), 4u)) return SND_ERR_CORRUPT;
+      for (std::uint64_t m = 0; m < n; ++m) {
+        snd_physics_modal md;
+        std::memcpy(&md, base + ext.modalOffset + m * sizeof(md), sizeof(md));
+        if (!pd::ValidModal(md)) return SND_ERR_CORRUPT;
+      }
+    }
+  }
   if (n > p.nMax) return SND_ERR_LIMIT_REACHED;
   // Commit.
   ClearTable(p);
@@ -1023,6 +1072,10 @@ snd_result LoadPhys(snd_phys& p, const void* data, std::uint64_t bytes, snd_id t
     std::memcpy(&pc, base + t.curveOffset + m * sizeof(PhysCurves), sizeof(pc));
     MapPhysCurves(pc, &p.curves[m]);
   }
+  if (ext.modalOffset != 0u) {
+    std::memcpy(p.modal, base + ext.modalOffset, static_cast<std::size_t>(n * sizeof(snd_physics_modal)));
+  }
+  p.modalTemplate = ext.modalTemplate;
   p.tableThreshold = threshold > 0.0f ? threshold : 0.0f;
   return SND_OK;
 }
@@ -1051,6 +1104,7 @@ snd_result Create(snd_system* sys, const snd_physics_config& cfg, const snd_allo
   const std::size_t oFootMotion = L.Take(nm * kMotions * sizeof(snd_id));
   const std::size_t oFootAny = L.Take(nm * sizeof(snd_id));
   const std::size_t oCurves = L.Take(nm * sizeof(Curves));
+  const std::size_t oModal = L.Take(nm * sizeof(snd_physics_modal));
   const std::size_t oMap = L.Take(std::size_t{cfg.max_game_materials} * sizeof(Entry));
   const std::size_t oCd = L.Take(std::size_t{cfg.max_cooldowns} * sizeof(CooldownEntry));
   const std::size_t oCdBucket = L.Take(std::size_t{cdBuckets} * sizeof(std::uint32_t));
@@ -1094,6 +1148,8 @@ snd_result Create(snd_system* sys, const snd_physics_config& cfg, const snd_allo
   p->footMotion = reinterpret_cast<snd_id*>(b + oFootMotion);
   p->footAny = reinterpret_cast<snd_id*>(b + oFootAny);
   p->curves = reinterpret_cast<Curves*>(b + oCurves);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a typed array carved from the byte block taken once at creation, 64-aligned by Layout (§C2.5)
+  p->modal = reinterpret_cast<snd_physics_modal*>(b + oModal);
   p->mapCap = cfg.max_game_materials;
   p->map = reinterpret_cast<Entry*>(b + oMap);
   p->cdCap = cfg.max_cooldowns;
@@ -1281,6 +1337,7 @@ void PlayGroups(snd_phys& p, const snd_contact* contacts, std::uint32_t groupCou
       NotifyFallback(p, fb);
     }
     Request qs[2];
+    const bool modal = g.res.stage == SND_PHYSICS_STAGE_MODAL;
     for (std::uint32_t k = 0; k < g.res.n; ++k) {
       Request& q = qs[k];
       q = base;
@@ -1289,7 +1346,8 @@ void PlayGroups(snd_phys& p, const snd_contact* contacts, std::uint32_t groupCou
       q.mass = s.mass;
       q.velocity = CurveValue(p, s.mat, kImpulseVelocity, g.value);
       q.volume = ClampVolume(CurveValue(p, s.mat, kImpulseVolume, g.value));
-      q.pitch = ClampPitch(CurveValue(p, s.mat, kMassPitch, s.mass));
+      // A modal sound carries the masses in its modes (D-253): no pitch.
+      q.pitch = modal ? 1.0f : ClampPitch(CurveValue(p, s.mat, kMassPitch, s.mass));
       AddParam(q, p.cfg.params.impulse, g.value);
       AddParam(q, p.cfg.params.velocity, q.velocity);
       AddParam(q, p.cfg.params.count, static_cast<float>(g.count));
@@ -1302,7 +1360,15 @@ void PlayGroups(snd_phys& p, const snd_contact* contacts, std::uint32_t groupCou
         ++p.stats.requested_impact;
       }
     }
-    const bool any = PlayPositioned(p, emitter, qs, g.res.n);
+    pd::ContactModal cm;
+    snd_modal_desc md{};
+    if (modal) {
+      const pd::ModalSide sa{g.matA != kUnknown ? &p.modal[g.matA] : nullptr, SafeMass(c.mass_a)};
+      const pd::ModalSide sb{g.matB != kUnknown ? &p.modal[g.matB] : nullptr, SafeMass(c.mass_b)};
+      (void)pd::BuildContactModal(sa, sb, qs[0].velocity, &cm);  // Resolve saw a ringing side
+      md = pd::ToDesc(cm, p.modalTemplate);
+    }
+    const bool any = PlayPositioned(p, emitter, qs, g.res.n, modal ? &md : nullptr);
     if (any) CdRecord(p, ck);
   }
 }
@@ -1791,6 +1857,12 @@ snd_result SetTable(snd_phys& p, const snd_physics_table_desc* in) noexcept {
       if (!ValidCurves(d.curves[m])) return SND_ERR_INVALID_ARGUMENT;
     }
   }
+  if (d.reserved2 != 0u) return SND_ERR_INVALID_ARGUMENT;
+  if (d.modal != nullptr) {
+    for (std::uint32_t m = 0; m < n; ++m) {
+      if (!pd::ValidModal(d.modal[m])) return SND_ERR_INVALID_ARGUMENT;
+    }
+  }
   if (n > p.nMax) return SND_ERR_LIMIT_REACHED;
   ClearTable(p);
   p.n = n;
@@ -1805,6 +1877,8 @@ snd_result SetTable(snd_phys& p, const snd_physics_table_desc* in) noexcept {
   for (std::uint32_t k = 0; k < kKinds; ++k) p.defaults[k] = d.default_event[k];
   if (d.curves != nullptr) std::memcpy(p.curves, d.curves, std::size_t{n} * sizeof(Curves));
   if (d.default_curves != nullptr) p.defaultCurves = *d.default_curves;
+  if (d.modal != nullptr) std::memcpy(p.modal, d.modal, std::size_t{n} * sizeof(snd_physics_modal));
+  p.modalTemplate = d.modal_template;
   p.weightCurve = d.weight_to_volume;
   p.tableThreshold = d.impulse_threshold;
   return SND_OK;
@@ -2022,6 +2096,26 @@ snd_result snd_physics_set_curves(snd_phys* phys, uint16_t material, const snd_p
   } else {
     std::memset(dst, 0, sizeof(*dst));
   }
+  return SND_OK;
+}
+
+snd_result snd_physics_set_modal(snd_phys* phys, uint16_t material, const snd_physics_modal* modal) {
+  const snd_result e = Enter(phys);
+  if (e != SND_OK) return e;
+  snd_phys& p = *phys;
+  if (material >= p.n || (modal != nullptr && !pd::ValidModal(*modal))) return SND_ERR_INVALID_ARGUMENT;
+  if (modal != nullptr) {
+    p.modal[material] = *modal;
+  } else {
+    std::memset(&p.modal[material], 0, sizeof(snd_physics_modal));
+  }
+  return SND_OK;
+}
+
+snd_result snd_physics_set_modal_template(snd_phys* phys, snd_id event_template) {
+  const snd_result e = Enter(phys);
+  if (e != SND_OK) return e;
+  phys->modalTemplate = event_template;
   return SND_OK;
 }
 

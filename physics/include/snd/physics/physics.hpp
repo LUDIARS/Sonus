@@ -23,6 +23,7 @@ using Curve = snd_physics_curve;
 using Curves = snd_physics_curves;
 using TableDesc = snd_physics_table_desc;
 using MaterialEntry = snd_physics_material_entry;
+using Modal = snd_physics_modal;
 using Stats = snd_physics_stats;
 
 inline constexpr std::uint16_t kUnmapped = SND_PHYSICS_UNMAPPED;
@@ -51,6 +52,7 @@ enum class Stage : std::uint32_t {
   FootAny = SND_PHYSICS_STAGE_FOOT_ANY,
   FootDefault = SND_PHYSICS_STAGE_FOOT_DEFAULT,
   Direct = SND_PHYSICS_STAGE_DIRECT,
+  ModalSound = SND_PHYSICS_STAGE_MODAL,  // (not "Modal": that is the snd_physics_modal alias)
 };
 
 enum class StopReason : std::uint32_t {
@@ -109,6 +111,18 @@ inline Result SetFootstepEvent(PhysicsAudio* p, std::uint16_t material, Motion m
 }
 inline Result SetCurves(PhysicsAudio* p, std::uint16_t material, const Curves* curves) noexcept {
   return static_cast<Result>(snd_physics_set_curves(p, material, curves));
+}
+inline Modal NoModal() noexcept {
+  Modal m;
+  snd_physics_modal_init(&m);
+  return m;
+}
+// nullptr clears (D-253).
+inline Result SetModal(PhysicsAudio* p, std::uint16_t material, const Modal* modal) noexcept {
+  return static_cast<Result>(snd_physics_set_modal(p, material, modal));
+}
+inline Result SetModalTemplate(PhysicsAudio* p, Id eventTemplate) noexcept {
+  return static_cast<Result>(snd_physics_set_modal_template(p, eventTemplate));
 }
 inline Result SetMaterialMap(PhysicsAudio* p, const MaterialEntry* entries, std::uint32_t count) noexcept {
   return static_cast<Result>(snd_physics_set_material_map(p, entries, count));

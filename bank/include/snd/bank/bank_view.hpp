@@ -132,6 +132,8 @@ struct PhysTableView {
   const std::uint32_t* footstep = nullptr;       // [N]
   std::uint32_t defaultEvent[4] = {};
   const bf::PhysCurves* curves = nullptr;        // [N]
+  const bf::PhysModal* modal = nullptr;          // [N] (2.3, D-253); nullptr = none
+  std::uint32_t modalTemplate = 0;               // EventID; 0 = none
 };
 
 class BankView {

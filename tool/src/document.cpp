@@ -40,7 +40,8 @@ SND_ORDER(kEventO, SND_COMMON_KEYS, "bus", "category", "limitGroup", "priority",
 SND_ORDER(kSegmentO, SND_COMMON_KEYS, "asset", "bars", "tempo", "entryFrame", "exitFrame", "markers", "stems",
           "entryPreload")
 SND_ORDER(kPlaylistO, SND_COMMON_KEYS, "mode", "loopCount", "entries")
-SND_ORDER(kMaterialO, SND_COMMON_KEYS, "materials", "single", "pairs", "footsteps", "defaults", "curves")
+SND_ORDER(kMaterialO, SND_COMMON_KEYS, "materials", "single", "pairs", "footsteps", "defaults", "curves", "modal",
+          "modalTemplate")
 SND_ORDER(kPatchO, SND_COMMON_KEYS, "nodes", "connections", "output")
 SND_ORDER(kOutputProfileO, SND_COMMON_KEYS, "deviceKinds", "transports", "speakerLayouts", "snapshot", "spatial", "latency",
           "latencyOffsetMs", "stage", "stageAmount", "transitionMs", "priority")
@@ -69,6 +70,8 @@ SND_ORDER(kEntryO, "segment", "weight", "repeat")
 SND_ORDER(kContactO, "impact", "slide", "roll", "break")
 SND_ORDER(kPairO, "a", "b", "event")
 SND_ORDER(kPhysCurveO, "impulseToVelocity", "massToPitchCents", "speedToVolumeDb")
+SND_ORDER(kPhysModalO, "modes", "analyze", "excitation", "burstMs", "hardnessHz", "jitterCents", "decayScale",
+          "referenceMassKg")
 SND_ORDER(kLoopO, "start", "end")
 SND_ORDER(kNodeO, "id", "kind", "params", "position")
 SND_ORDER(kConnO, "from", "to", "input")
@@ -120,6 +123,7 @@ const OrderEntry kOrders[] = {
     {"materialTable", "defaults", kContactO},
     {"materialTable", "pairs[]", kPairO},
     {"materialTable", "curves.*", kPhysCurveO},
+    {"materialTable", "modal.*", kPhysModalO},
     {"asset", "loop", kLoopO},
     {"patch", "nodes[]", kNodeO},
     {"patch", "connections[]", kConnO},

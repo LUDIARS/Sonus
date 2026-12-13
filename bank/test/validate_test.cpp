@@ -1,5 +1,7 @@
 // ParseBank: the valid path, typed accessors and one test per §8 check.
 #include <bit>
+#include <concepts>
+#include <cstddef>
 #include <cstring>
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
@@ -419,6 +421,104 @@ SND_TEST(BankValidate, BlobAndStringReferences) {
   b = fixture::RichBank();
   b.Find(ch::PHYS)->blob.resize(40);
   ExpectFail(b, SND_ERR_CORRUPT, "PHYS");
+}
+
+// Bank format 2.3 (D-253): PhysTable.extOffset -> PhysTableExt -> PhysModal[N].
+namespace {
+// RichBank's PHYS (N = 2) with an extension appended; `edit` changes it before it is written.
+template <std::invocable<bf::PhysTableExt&, std::vector<bf::PhysModal>&, std::uint64_t&> F>
+Bank WithPhysExt(F&& edit) {
+  Bank b = fixture::RichBank();
+  std::vector<std::uint8_t>& p = b.Find(ch::PHYS)->blob;
+  while (p.size() % 8 != 0) p.push_back(0);
+  bf::PhysTableExt ext{};
+  ext.structBytes = sizeof(ext);
+  ext.modalTemplate = HashId("SE/Explosion");
+  const std::uint64_t extAt = p.size();
+  p.resize(p.size() + sizeof(ext), 0);
+  std::vector<bf::PhysModal> modal(2, bf::PhysModal{});
+  modal[0].modeCount = 1;
+  modal[0].hardnessHz = 5000.0f;
+  modal[0].referenceMassKg = 2.0f;
+  modal[0].modes[0][0] = 440.0f;
+  modal[0].modes[0][1] = 1.0f;
+  modal[0].modes[0][2] = 0.5f;
+  modal[1].hardnessHz = 300.0f;
+  ext.modalOffset = p.size();
+  std::uint64_t tableExt = extAt;
+  edit(ext, modal, tableExt);
+  if (ext.modalOffset != 0) {
+    p.resize(static_cast<std::size_t>(ext.modalOffset), 0);
+    const std::size_t modalAt = p.size();
+    p.resize(modalAt + modal.size() * sizeof(bf::PhysModal), 0);
+    if (!modal.empty()) std::memcpy(p.data() + modalAt, modal.data(), modal.size() * sizeof(bf::PhysModal));
+  }
+  std::memcpy(p.data() + extAt, &ext, sizeof(ext));
+  std::memcpy(p.data() + 16 + offsetof(bf::PhysTable, extOffset), &tableExt, sizeof(tableExt));
+  return b;
+}
+}  // namespace
+
+SND_TEST(BankValidate, PhysModalExtension) {
+  {
+    const Bank b = WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>&, std::uint64_t&) {});
+    const std::vector<std::uint8_t> bytes = b.Build();
+    Image img(bytes);
+    BankView v;
+    ParseError e;
+    ParseOptions o;
+    o.platform = bf::kPlatformLinux;
+    SND_REQUIRE_EQ(ParseBank(img.data(), img.size(), o, &v, &e), SND_OK);
+    PhysTableView pt;
+    SND_REQUIRE(v.PhysTable(0, &pt));
+    SND_REQUIRE(pt.modal != nullptr);
+    SND_CHECK_EQ(pt.modalTemplate, HashId("SE/Explosion"));
+    SND_CHECK_EQ(pt.modal[0].modeCount, 1u);
+    SND_CHECK(pt.modal[0].modes[0][0] == 440.0f && pt.modal[1].hardnessHz == 300.0f);
+  }
+  {  // No extension (2.2 and older): no modal properties.
+    const std::vector<std::uint8_t> bytes = fixture::RichBank().Build();
+    Image img(bytes);
+    BankView v;
+    ParseError e;
+    ParseOptions o;
+    o.platform = bf::kPlatformLinux;
+    SND_REQUIRE_EQ(ParseBank(img.data(), img.size(), o, &v, &e), SND_OK);
+    PhysTableView pt;
+    SND_REQUIRE(v.PhysTable(0, &pt));
+    SND_CHECK(pt.modal == nullptr && pt.modalTemplate == 0u);
+  }
+  {  // An extension without modal properties.
+    const Bank b = WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>& m, std::uint64_t&) {
+      x.modalOffset = 0;
+      m.clear();
+    });
+    SND_CHECK_EQ(ParseFixture(b), SND_OK);
+  }
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>&, std::uint64_t& t) { t += 4; }),
+             SND_ERR_CORRUPT, "extension out of range or misaligned");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>&, std::uint64_t& t) { t = 1u << 30; }),
+             SND_ERR_CORRUPT, "extension out of range or misaligned");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>&, std::uint64_t&) { x.structBytes = 16; }),
+             SND_ERR_CORRUPT, "extension size");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>&, std::uint64_t&) { x.structBytes = 28; }),
+             SND_ERR_CORRUPT, "extension size");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>&, std::uint64_t&) { x.flags = 1; }),
+             SND_ERR_CORRUPT, "reserved bits");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>&, std::uint64_t&) { x.reserved = 1; }),
+             SND_ERR_CORRUPT, "reserved bits");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>& m, std::uint64_t&) { m.pop_back(); }),
+             SND_ERR_CORRUPT, "modal properties out of range");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt& x, std::vector<bf::PhysModal>&, std::uint64_t&) { x.modalOffset += 2; }),
+             SND_ERR_CORRUPT, "modal properties out of range");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>& m, std::uint64_t&) { m[1].modeCount = 13; }),
+             SND_ERR_CORRUPT, "material 1 out of range");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>& m, std::uint64_t&) { m[0].modes[0][1] = 0; }),
+             SND_ERR_CORRUPT, "material 0 out of range");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>& m, std::uint64_t&) { m[0].decayScale = 0.001f; }),
+             SND_ERR_CORRUPT, "material 0 out of range");
+  ExpectFail(WithPhysExt([](bf::PhysTableExt&, std::vector<bf::PhysModal>& m, std::uint64_t&) { m[1].reserved = 1; }),
+             SND_ERR_CORRUPT, "material 1 out of range");
 }
 
 // Shared with buildtool's self-check (buildtool/test/self_check_test.cpp).
