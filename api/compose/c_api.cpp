@@ -545,6 +545,11 @@ snd_playback_handle snd_play_granular(snd_system* sys, const snd_granular_desc* 
                                       const snd_when* when) {
   return sys ? sys->core->PlayGranular(desc, emitter, when) : snd_playback_handle{0};
 }
+// 1.4 stage 3 (D-251)
+snd_playback_handle snd_play_modal(snd_system* sys, const snd_modal_desc* desc, snd_emitter_handle emitter,
+                                   const snd_when* when) {
+  return sys ? sys->core->PlayModal(desc, emitter, when) : snd_playback_handle{0};
+}
 
 // ---------------------------------------------------------------------------------------
 // Queries (any thread)

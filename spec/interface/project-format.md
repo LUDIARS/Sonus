@@ -214,6 +214,10 @@ Patch では名前付きグラフの `patch` 参照か、[D-06](../handoff/paral
 段階 2（D-249）の `op`: `bandpass`（`args`: 中心 Hz、Q）、`highpass`（カットオフ Hz）、`phaseMod`（周波数 Hz、指数。`inputs` の最初が位相を動かす）、
 `ramp`（始め、終わり、秒）、`shaper`（drive）、`delay`（秒、帰還、ウェット）、`comb`（周波数 Hz、帰還、減衰）。`bandpass`・`highpass`・`phaseMod`・`comb` も
 変調の入力を 1 つ多く取れる。範囲は bank-format.md §6.2。
+`synth` の `kind` に `modal`（2.3、D-251・D-252）を足した: `modes`（`[[周波数 Hz, 減衰秒, 振幅], ...]`、1〜32 個）か `analyze`
+（`{file: WAV のパス, modes: 1..32（既定 24）, floorDb: −120..−6（既定 −60）}`。ビルドが録音を解析してモードにする）のどちらか 1 つと、
+`excitation`（`impulse` / `noise`）、`burstMs`（0..100）、`brightnessHz`（0..192000、0 = なし）、`jitterCents`（0..100）、`decayScale`（0.01..100）。
+バンクでは Patch のシンセ（MODL のプログラム）になる。
 
 **action**: `{timeMs, action: play|stop|setParameter|applySnapshot, target（Event / parameter / snapshot の参照）, value}`。
 

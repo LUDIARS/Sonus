@@ -45,7 +45,13 @@ float ModValue(const PatchVoice& v, unsigned i, unsigned rate, std::uint64_t t) 
   return static_cast<float>(std::sin(kTau * static_cast<std::uint32_t>(cycles) / kScale));
 }
 
-void Advance(PatchVoice& v, float* delay, std::uint64_t frames, double pitch, bool seek) noexcept {
+void Advance(PatchVoice& v, float* delay, unsigned rate, std::uint64_t frames, double pitch, bool seek) noexcept {
+  if (v.modal) {  // 1.4 stage 3 (D-251)
+    ModalAdvance(v.modalState, frames, pitch, rate, seek);
+    v.frame = seek ? frames : Plus(v.frame, frames);
+    ModalCheckDone(v.modalState, v.frame);
+    return;
+  }
   const auto start = seek ? 0 : v.frame;
   const auto end = v.finiteDuration ? std::min(Plus(start, frames), v.end) : Plus(start, frames);
   for (unsigned i = 0; i < v.count; ++i) {
@@ -237,6 +243,12 @@ float Evaluate(PatchVoice& v, float* values, float* delay, double pitch, unsigne
 
 bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStartResult& result) noexcept {
   const auto& p = *static_cast<const PatchParams*>(rq.params);
+  if (p.program && bank_format::modal::IsModal({p.program, p.programBytes})) {  // 1.4 stage 3 (D-251)
+    if (!ModalPrepare(v.modalState, p.program, p.programBytes, NoiseKind::VoiceKey(0, rq.seed), rate_)) return false;
+    v.modal = true;
+    Advance(v, nullptr, rate_, rq.startFrame, 1, true);
+    return true;
+  }
   v.count = DecodePatch(p.program, p.programBytes, v.nodes);
   if (!v.count) return false;
   v.gate = p.gateFrames;
@@ -299,7 +311,7 @@ bool PatchKind::Prepare(PatchVoice& v, const SourceStartRequest& rq, SourceStart
       }
     }
   }
-  Advance(v, DelayOf(v), rq.startFrame, 1, true);
+  Advance(v, DelayOf(v), rate_, rq.startFrame, 1, true);
   return true;
 }
 
@@ -330,7 +342,7 @@ bool PatchKind::Init(void* pool, std::size_t bytes, const SourceLimits& limits, 
 void PatchKind::Control(const SourceControlOp* ops, std::uint32_t count) noexcept {
   for (unsigned i = 0; i < count; ++i) {
     auto* v = Get(ops[i].sourceSlot);
-    if (v && ops[i].op == ControlOp::Seek) Advance(*v, DelayOf(*v), ops[i].frame, 1, true);
+    if (v && ops[i].op == ControlOp::Seek) Advance(*v, DelayOf(*v), rate_, ops[i].frame, 1, true);
   }
 }
 void PatchKind::AdvanceVirtual(const AdvanceItem* items, std::uint32_t count,
@@ -343,9 +355,9 @@ void PatchKind::AdvanceVirtual(const AdvanceItem* items, std::uint32_t count,
       status[i].ended = 1;
       continue;
     }
-    if (a.outputFrames) Advance(*v, DelayOf(*v), a.outputFrames, std::isfinite(a.pitch) ? a.pitch : 0, false);
+    if (a.outputFrames) Advance(*v, DelayOf(*v), rate_, a.outputFrames, std::isfinite(a.pitch) ? a.pitch : 0, false);
     a.playhead->frame = v->frame;
-    status[i].ended = v->finiteDuration && v->frame == v->end;
+    status[i].ended = v->modal ? v->modalState.done : v->finiteDuration && v->frame == v->end;
   }
 }
 void PatchKind::RenderBatch(const source::RenderBatch& batch, VoiceRenderStatus* status) noexcept {
@@ -356,6 +368,20 @@ void PatchKind::RenderBatch(const source::RenderBatch& batch, VoiceRenderStatus*
     auto* v = Get(it.sourceSlot);
     if (!v) {
       st.ended = 1;
+      continue;
+    }
+    if (v->modal) {  // 1.4 stage 3 (D-251): pitch once per call, at the middle of the block
+      const double pitch = Modulation(it.pitch, 0.5);
+      for (unsigned f = 0; f < it.framesRequested; ++f) {
+        const auto at = it.frameOffset + f;
+        const float y = ModalStep(v->modalState, v->frame, pitch, rate_);
+        v->frame = Plus(v->frame, 1);
+        for (unsigned c = 0; c < std::min(it.channels, kMaxChannels); ++c) it.out[c][at] = y;
+      }
+      ModalCheckDone(v->modalState, v->frame);
+      st.ended = v->modalState.done;
+      st.framesRendered = it.framesRequested;
+      it.playhead->frame = v->frame;
       continue;
     }
     const auto frames =
@@ -379,7 +405,7 @@ void PatchKind::RenderBatch(const source::RenderBatch& batch, VoiceRenderStatus*
         }
         scratch->used = mark;
       } else {
-        Advance(*v, DelayOf(*v), frames, Modulation(it.pitch, 1), false);
+        Advance(*v, DelayOf(*v), rate_, frames, Modulation(it.pitch, 1), false);
         st.starved = 1;  // core zeroes all outputs before it calls a source
       }
     }

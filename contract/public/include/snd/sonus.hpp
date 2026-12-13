@@ -784,6 +784,13 @@ inline PlaybackHandle PlayPatch(System* sys, const PatchDesc& desc, EmitterHandl
                                 const When& when = When::Immediate()) noexcept {
   return PlaybackHandle::FromC(snd_play_patch(sys, &desc, emitter.ToC(), detail::W(when)));
 }
+// 1.4 stage 3 (D-251): snd_play_modal.
+using ModalMode = snd_modal_mode;
+using ModalDesc = snd_modal_desc;
+inline PlaybackHandle PlayModal(System* sys, const ModalDesc& desc, EmitterHandle emitter = kNoEmitter,
+                                const When& when = When::Immediate()) noexcept {
+  return PlaybackHandle::FromC(snd_play_modal(sys, &desc, emitter.ToC(), detail::W(when)));
+}
 inline PlaybackHandle PlayGranular(System* sys, const GranularDesc& desc, EmitterHandle emitter = kNoEmitter,
                                    const When& when = When::Immediate()) noexcept {
   return PlaybackHandle::FromC(snd_play_granular(sys, &desc, emitter.ToC(), detail::W(when)));

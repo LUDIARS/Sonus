@@ -1,5 +1,6 @@
 #ifndef SND_SOURCE_PATCH_KIND_HPP
 #define SND_SOURCE_PATCH_KIND_HPP
+#include "modal_voice.hpp"
 #include "patch_decode.hpp"
 #include "resident_synth.hpp"
 
@@ -28,6 +29,8 @@ struct PatchVoice {
   std::uint64_t frame = 0, gate = 0, end = 0;
   bool refresh = true;
   std::uint32_t delayBlock = 0xFFFFFFFFu;  // 1.4 stage 2: index into the delay memory, or none
+  bool modal = false;                       // 1.4 stage 3 (D-251): the program is MODL
+  ModalState modalState{};
   PatchNode nodes[kPatchMaxNodes]{};
   PatchState state[kPatchMaxNodes]{};
 };

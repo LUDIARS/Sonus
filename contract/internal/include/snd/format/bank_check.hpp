@@ -25,6 +25,7 @@
 #include "snd/format/bank_format.hpp"
 #include "snd/types.h"
 #include "snd/ext.h"
+#include "snd/format/modal_program.hpp"
 #include "snd/format/patch_program.hpp"
 #include <cmath>
 #include <limits>
@@ -832,9 +833,11 @@ inline snd_result Checker::CheckReferences() noexcept {
           if (ReadU32(link) == s && ReadU32(link + 4) < legacyPrograms_) continue;
         }
       }
+      // A PTCH node graph, or (1.4 stage 3, D-251) a MODL mode set.
       if (!programs.data || !InRange(off, bytes, programs.bytes) ||
-          !patch::ValidatePatchProgram(programs.data + off, bytes))
-        return Fail(SND_ERR_CORRUPT, ch::SYNP, c::SYNP_programOffset, s, "invalid PTCH program");
+          !(patch::ValidatePatchProgram(programs.data + off, bytes) ||
+            modal::Decode({programs.data + off, static_cast<std::size_t>(bytes)}, nullptr)))
+        return Fail(SND_ERR_CORRUPT, ch::SYNP, c::SYNP_programOffset, s, "invalid PTCH / MODL program");
     }
     if (kind != SynthKind::Granular) continue;
     const auto asset = static_cast<std::uint32_t>(C(ch::SYNP, c::SYNP_asset).Get(s));

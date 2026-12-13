@@ -144,7 +144,8 @@ struct PlayInput {
 };
 // 1.4 (D-248): snd_play_patch. The PTCH program travels in the command (at most 16 nodes,
 // PatchProgramBytes(16) = 332 bytes), so a recording replays it. seed 0 = the playback's own
-// seed (Playback.seed, a new value per play).
+// seed (Playback.seed, a new value per play). 1.4 stage 3 (D-251): or a MODL program
+// (snd_play_modal, at most 25 modes = 332 bytes); gateSeconds is then 0.
 inline constexpr std::uint32_t kPlayPatchProgramBytes = 332u;
 struct PlayPatch {
   HandleRef playback;

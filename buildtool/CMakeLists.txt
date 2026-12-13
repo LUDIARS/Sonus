@@ -11,6 +11,7 @@ snd_add_module(buildtool
     src/project.cpp
     src/build.cpp
     src/data_size.cpp
+    src/modal_analysis.cpp
     src/self_check.cpp
     src/patch.cpp
     src/output_profile_emit.cpp)
