@@ -424,7 +424,41 @@ WM_KEYDOWN と WM_CHAR、macOS は NSEvent のローカルモニタ）、ツー�
 | `tool_ui_editor_window_test` | 最小の窓（1024 × 640）以上で全画面の全部のボタンが窓の中（DPI 0.25〜4）、未満では「too small」だけ、最小の窓でのストリップのページ送り（`SND_UI_WINDOW=<w>x<h>` で外に出る物を表示） |
 | `tool_model_fix3_test`（核） | バンクに入らない数値の拒否、`ClampTo*` と `TempoMap::Musical`・壊れたファイルの値の変換、エフェクトの並びが変わったときの結び直し、入れ子の `AbortGroup` |
 | `tool_model_fix_test`（核） | `MixerModel::LiveValues` / `Unmatched` / `Rebind`、`EventEditor::Cone`、`DistinctIssues` |
+| `tool_suggest_test`（核） | 全レシピが任意のつまみで PTCH v1 に収まる、言葉と修飾語、言葉からの提案の決定性、特徴量、プロジェクトへの追加とビルド |
+| `tool_suggest_render_test` | 全レシピが鳴り単発は長さで止まる、新しい描画器同士で同じ波形、レシピの音からそのレシピを当て直す、不正な入力 |
+| `tool_ui_suggest_screen_test` | Suggest 画面: 言葉 → 提案、選択、つまみ、Event の追加（Undo 1 回）、WAV アセットの解析、サービスなし |
 | `tool_app_screen_<名前>` | `sonus-tool --headless --screen <名前>` が全画面で画像を書く |
+
+## 効果音サジェスター（sonus-suggest と Suggest 画面）
+
+PCM の代わりに、ランタイムで計算する Patch（PTCH v1、D-06 の 11 命令・16 ノードまで）を効果音として提案する。
+入口は 2 つ: 言葉（「低くて長い爆発」「short retro coin」）と、プロジェクトの WAV アセット（音を解析して近い Patch を探す）。
+提案はゲームで鳴るものだけ: 組み立てた Patch は契約の符号化（`snd/format/patch_program.hpp`）を通り、試聴と解析はゲームと同じ
+ランタイム（プレビューエンジン）で描く。
+
+| 部品 | 場所 | 内容 |
+| --- | --- | --- |
+| レシピ | `snd/tool/suggest/recipe.hpp`、`src/suggest/recipe*.cpp` | 効果音の種類 18 個（爆発、打撃、足音、風切り、コイン、ジャンプ、パワーアップ、レーザー、ダメージ、クリック、ビープ、キラキラ、電撃、アラーム、風、雨、炎、エンジン）。共通のつまみ `pitchHz` `lengthMs` `brightness` `rateHz` |
+| 言葉 | `text_query.hpp` | キーワード（日本語は部分一致、英語は語の境界）と修飾語（低い・高い・短い・長い・柔らかい・明るい・レトロ・速い・穏やか、連用形も） |
+| 特徴量 | `features.hpp` | 長さ、立ち上がり、エンベロープ 24 点、スペクトル重心、平坦さ（ノイズ感）、重心の上下（スイープ）、ピッチ |
+| 当てはめ | `suggester.hpp`（`SuggestFromAudio`） | 全レシピを「測った値から決めたつまみ」と「既定のつまみ」で描いて比べ、上位をつまみごとの座標探索で詰める |
+| 描画 | `snd/tool/preview/patch_renderer.hpp` | Patch の束を小さなプロジェクトにしてビルドし、プレビューエンジン（Manual 出力）で 1 つずつ鳴らす |
+| 追加 | `project_insert.hpp` | 提案を新しい Event（クリップにインラインの Patch）として 1 回の Undo 単位で足す。既存の Event・アセットは変えない |
+| 画面 | `ui/src/suggest_view.cpp`、モデル `suggest_session.hpp` | Suggest タブ: Words / WAV asset、提案の一覧（近さと理由）、つまみの調整、Listen、バスと名前を選んで Add as event |
+
+PTCH v1 のオシレータは周波数が固定なので、音程の上下（ジャンプ、レーザー、パワーアップ）は段に分けて作る: 段ごとに
+オシレータを 1 つ置き、それぞれの ADSR の二乗で順に鳴らす（3 段で 15 ノード）。
+
+```sh
+sonus-suggest recipes                                   # レシピとキーワードの一覧
+sonus-suggest text "低くて長い爆発" --count 3 --wav-dir out/preview
+sonus-suggest text "short retro coin" --project game/audio --add 1 --bus SFX   # 1 番目を Event として保存
+sonus-suggest wav sfx/explosion.wav --count 3           # PCM と PTCH のバイト数も出す
+sonus-suggest assets --project game/audio --limit 20    # アセットごとに一番近い Patch
+```
+
+`--json` で機械向けの出力（`synth` はそのままクリップに書ける）。終了コード: 0 提案あり、1 提案なし（一致する言葉がない、
+無音）、2 使い方の誤り・読めない入力・描画や保存の失敗。Windows でも引数とパスは UTF-8 で扱う。
 
 ## 段階2で入れていないもの
 

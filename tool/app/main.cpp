@@ -85,10 +85,12 @@ int main(int argc, char** argv) {
   audition.Bind(&session.connection(), engine.get());
   audition.SetTarget(engine != nullptr ? AuditionTarget::Preview : AuditionTarget::Game);
   std::unique_ptr<ui::ReplayService> replay = ui::MakeReplayService();
+  std::unique_ptr<ui::SuggestService> suggest = ui::MakeSuggestService();
   d.workspace.document = haveDocument ? &document : nullptr;
   d.workspace.preview = engine.get();
   d.workspace.audition = &audition;
   d.workspace.replay = replay.get();
+  d.workspace.suggest = suggest.get();
 
   ui::App app(session, d);
   ui::Screen screen = ui::Screen::Mixer;

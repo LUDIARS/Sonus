@@ -410,6 +410,10 @@
       "layer": "application"
     },
     {
+      "glob": "tool/include/snd/tool/suggest/*",
+      "layer": "application"
+    },
+    {
       "glob": "tool/preview/*",
       "layer": "application"
     },
@@ -427,6 +431,10 @@
     },
     {
       "glob": "tool/src/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/src/suggest/*",
       "layer": "application"
     },
     {

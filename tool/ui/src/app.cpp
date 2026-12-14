@@ -512,6 +512,7 @@ void App::Declare(std::uint64_t nowNs) {
         case Screen::Replay: DeclareReplay(doc, ctx, bw, bh); break;
         case Screen::Link: DeclareLink(doc, ctx, bw, bh); break;
         case Screen::Problems: DeclareProblems(doc, ctx, bw, bh); break;
+        case Screen::Suggest: DeclareSuggest(doc, ctx, bw, bh); break;
       }
     }, 6.0f);
     Panel(doc, "footer", 0, h - kFooterHeight, w, kFooterHeight, [&] { DeclareFooter(doc, ctx, w); });
