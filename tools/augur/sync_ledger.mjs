@@ -270,7 +270,14 @@ const listed = new Set(existing.keys());
 process.argv.forEach((a, i) => { if (a === '--add' && process.argv[i + 1]) listed.add(process.argv[i + 1]); });
 // A source this build did not compile has only borrowed settings: an entry already in
 // praesidium.json (written for the platform that compiles it) is kept as it is.
-const unitFor = (f) => (compiled.has(f) ? unitOf.get(f) : existing.get(f) ?? unitOf.get(f));
+// An entry limited to some platforms (`platforms`, set by hand) keeps the limit; this
+// build's settings replace it only when this host is one of those platforms.
+const HOST = { win32: 'windows', linux: 'linux', darwin: 'macos' }[process.platform] ?? process.platform;
+const unitFor = (f) => {
+  const old = existing.get(f);
+  if (old?.platforms) return compiled.has(f) && old.platforms.includes(HOST) ? { ...unitOf.get(f), platforms: old.platforms } : old;
+  return compiled.has(f) ? unitOf.get(f) : old ?? unitOf.get(f);
+};
 const unknown = [...listed].filter((f) => unitFor(f) === undefined);
 if (unknown.length > 0) console.warn(`praesidium.json: no compile settings for ${unknown.join(', ')} (dropped)`);
 const praesidium = {

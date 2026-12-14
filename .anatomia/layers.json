@@ -190,6 +190,10 @@
       "layer": "domain-logic"
     },
     {
+      "glob": "core/test/golden/*",
+      "layer": "domain-logic"
+    },
+    {
       "glob": "dsp/*",
       "layer": "domain-logic"
     },
@@ -443,6 +447,10 @@
     },
     {
       "glob": "tool/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/test_fixtures/*",
       "layer": "application"
     },
     {
