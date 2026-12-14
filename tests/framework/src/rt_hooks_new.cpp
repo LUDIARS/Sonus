@@ -22,8 +22,11 @@ extern "C" void* __libc_memalign(std::size_t, std::size_t) noexcept;
 // The Windows CRT has no std::aligned_alloc, and _aligned_malloc memory must
 // be released with _aligned_free: every allocation goes through the aligned
 // pair so operator delete can use one release function for all of them.
+// Plain operator new must honour __STDCPP_DEFAULT_NEW_ALIGNMENT__ (16 on x64),
+// not alignof(std::max_align_t) (8 on MSVC x64): clang-cl assumes 16 and emits
+// aligned SSE stores (movaps) into fresh objects at /O2.
 #include <malloc.h>
-#define SND_RAW_MALLOC(n) _aligned_malloc((n), alignof(std::max_align_t))
+#define SND_RAW_MALLOC(n) _aligned_malloc((n), __STDCPP_DEFAULT_NEW_ALIGNMENT__)
 #define SND_RAW_FREE(p) _aligned_free(p)
 #define SND_RAW_MEMALIGN(a, n) _aligned_malloc((n), (a))
 #else

@@ -200,7 +200,6 @@ struct snd_phys {
   Curves defaultCurves;
   Curves builtin;
   Curve weightCurve;
-  Curve builtinWeight;
   float tableThreshold;
 
   // ---- game material map ----
@@ -493,7 +492,10 @@ Side SideOf(std::uint8_t who, std::uint16_t matA, std::uint16_t matB, float mass
   const float mb = SafeMass(massB);
   if (who == kWhoA) return Side{matA, ma};
   if (who == kWhoB) return Side{matB, mb};
-  return mb < ma ? Side{matB, mb} : Side{matA, ma};
+  // A mass that is not finite and positive is an immovable object (static / kinematic), the
+  // heaviest: the moving object is the one heard. Both immovable or equal: A.
+  if (!(ma > 0.0f)) return mb > 0.0f ? Side{matB, mb} : Side{matA, ma};
+  return (mb > 0.0f && mb < ma) ? Side{matB, mb} : Side{matA, ma};
 }
 void AddSideSurface(const snd_phys& p, Request& q, std::uint8_t who, std::uint16_t gameA, std::uint16_t gameB) noexcept {
   if (who == kWhoA || who == kWhoLighter) AddSurface(q, EntryOf(p, gameA));
@@ -1044,9 +1046,6 @@ snd_result Create(snd_system* sys, const snd_physics_config& cfg, const snd_allo
   MapPhysCurves(PhysCurves{{0.1f, 1.0f, 10.0f, 100.0f}, {0.0f, 0.0f}, {-30.0f, 0.0f}}, &p->builtin);
   p->builtin.speed_to_pitch.count = 1u;
   p->builtin.speed_to_pitch.points[0] = {0.0f, 1.0f};
-  p->builtinWeight.count = 2u;
-  p->builtinWeight.points[0] = {0.0f, 0.0f};
-  p->builtinWeight.points[1] = {1.0f, 1.0f};
   p->stats.struct_size = static_cast<std::uint32_t>(sizeof(snd_physics_stats));
   *out = p;
   return SND_OK;
@@ -1642,7 +1641,7 @@ snd_result Footstep(snd_phys& p, snd_emitter_handle foot, std::uint16_t footMate
                                   : static_cast<double>(surfaces[best[0]].weight) + surfaces[best[1]].weight;
   const Entry* fe = nullptr;
   const std::uint16_t footSound = MapMaterial(p, footMaterial, &fe);
-  const Curve& wc = p.weightCurve.count > 0u ? p.weightCurve : p.builtinWeight;
+  const bool tableCurve = p.weightCurve.count > 0u;
   snd_result first = SND_OK;
   for (std::uint32_t s = 0; s < chosen; ++s) {
     const snd_surface_weight& sw = surfaces[best[s]];
@@ -1657,7 +1656,8 @@ snd_result Footstep(snd_phys& p, snd_emitter_handle foot, std::uint16_t footMate
     q.matB = footSound;
     q.gameA = sw.material;
     q.gameB = footMaterial;
-    q.volume = ClampVolume(Eval(wc, wn));
+    // Built-in: sqrt (equal power: the two surfaces' sounds are uncorrelated, their powers add to 1).
+    q.volume = ClampVolume(tableCurve ? Eval(p.weightCurve, wn) : std::sqrt(wn));
     q.pitch = 1.0f;
     q.speed = 0.0f;
     snd_id ev = SND_ID_NONE;

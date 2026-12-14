@@ -45,6 +45,7 @@ const char* ScreenName(Screen s) {
     case Screen::Replay: return "replay";
     case Screen::Link: return "link";
     case Screen::Problems: return "problems";
+    case Screen::Suggest: return "suggest";
   }
   return "mixer";
 }
@@ -63,6 +64,7 @@ const char* ScreenLabel(Screen s) {
     case Screen::Replay: return "Replay";
     case Screen::Link: return "Link";
     case Screen::Problems: return "Problems";
+    case Screen::Suggest: return "Suggest";
   }
   return "";
 }

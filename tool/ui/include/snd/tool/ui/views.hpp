@@ -19,6 +19,7 @@
 #include "snd/tool/music_editor.hpp"
 #include "snd/tool/session.hpp"
 #include "snd/types.h"
+#include "snd/tool/suggest/suggest_session.hpp"
 #include "snd/tool/ui/palette.hpp"
 #include "snd/tool/ui/pointer_router.hpp"
 
@@ -45,12 +46,13 @@ enum class Screen : std::uint8_t {
   Replay = 9,    // recording and replay
   Link = 10,     // connection, matching, live reflection
   Problems = 11,
+  Suggest = 12,  // the sound-effect suggester (words or a WAV -> runtime patches)
 };
-inline constexpr std::uint32_t kScreenCount = 12;
+inline constexpr std::uint32_t kScreenCount = 13;
 // The header's tab order.
 inline constexpr Screen kTabOrder[kScreenCount] = {Screen::Mixer,   Screen::Buses,    Screen::Event,    Screen::Params,
                                                    Screen::Spatial, Screen::Music,    Screen::Material, Screen::Patch,
-                                                   Screen::Profiler, Screen::Replay,  Screen::Link,     Screen::Problems};
+                                                   Screen::Suggest, Screen::Profiler, Screen::Replay,  Screen::Link,     Screen::Problems};
 const char* ScreenName(Screen s);   // "mixer", "buses", ... (--screen)
 const char* ScreenLabel(Screen s);  // tab text
 bool ParseScreen(const std::string& name, Screen* out);
@@ -140,6 +142,12 @@ struct PatchView {
   float scrollX = 0.0f, scrollY = 0.0f;
   std::uint32_t listPage = 0, paramPage = 0;
 };
+struct SuggestViewState {
+  suggest::SuggestSession session;
+  std::uint32_t resultPage = 0;
+  std::string bus;            // GUID the added event plays on ("" = master)
+  std::string name;           // event name ("" = SE/Suggest/<recipe>)
+};
 struct ProfilerViewState {
   std::uint32_t tab = 0;      // 0 overview (stage 2), 1 CPU, 2 memory, 3 streams, 4 LOD, 5 log
   std::uint32_t page = 0;
@@ -170,6 +178,7 @@ struct ViewState {
   MusicView music;
   MaterialView material;
   PatchView patch;
+  SuggestViewState suggest;
   ProfilerViewState profiler;
   ReplayViewState replay;
   LinkViewState link;
@@ -222,6 +231,7 @@ void DeclareSpatial(tela::Document& doc, ViewContext& ctx, float width, float he
 void DeclareMusic(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareMaterial(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclarePatch(tela::Document& doc, ViewContext& ctx, float width, float height);
+void DeclareSuggest(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareReplay(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareLink(tela::Document& doc, ViewContext& ctx, float width, float height);
 void DeclareProblems(tela::Document& doc, ViewContext& ctx, float width, float height);

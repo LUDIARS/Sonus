@@ -7,7 +7,7 @@
 #include <random>
 #include <type_traits>
 
-#include <unistd.h>
+#include "test_process_id.hpp"
 
 #include "indep_s7_live_fixture.hpp"
 #include "snd/livelink/record_format.hpp"
@@ -529,7 +529,7 @@ SND_TEST(IndepS7LiveRecheck, ReplayLimitsAtTheirEdges) {
 
 // R15: every bug report field round trips (line breaks, non-ASCII, empty).
 SND_TEST(IndepS7LiveRecheck, BugReportEveryFieldRoundTrips) {
-  const fs::path dir = fs::temp_directory_path() / ("sonus-indep-recheck-" + std::to_string(::getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("sonus-indep-recheck-" + std::to_string(tooltest::ProcessId()));
   for (int variant = 0; variant < 3; ++variant) {
     BugReport rep;
     rep.recording.info.sampleRate = 44100;

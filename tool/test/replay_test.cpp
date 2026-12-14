@@ -16,6 +16,7 @@
 
 #include "live_fixture.hpp"
 #include "runtime_host.hpp"
+#include "test_process_id.hpp"
 #include "snd/internal/commands.hpp"
 #include "snd/tool/output_profile_editor.hpp"
 #include "snd/livelink/runtime.hpp"
@@ -110,7 +111,7 @@ SND_TEST(ToolReplay, RecordSaveLoadReplayTwiceAndReport) {
   SND_REQUIRE(!rd.rec.records.empty());
   SND_CHECK_EQ(rd.log.log.size(), 2u);  // Tone and Pad
   // Save and load (recording_file.hpp).
-  const fs::path dir = fs::temp_directory_path() / ("sonus-replay-test-" + std::to_string(::getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("sonus-replay-test-" + std::to_string(tooltest::ProcessId()));
   fs::create_directories(dir);
   std::string err;
   SND_REQUIRE(SaveRecording((dir / "r.snrec").string(), rd.rec, &err));
@@ -233,7 +234,7 @@ SND_TEST(ToolReplay, BrokenInputIsRefusedWithoutCrashing) {
   // Missing report folder, broken report text, broken expectation text.
   BugReport rep;
   SND_CHECK(!ReadBugReport("/nonexistent/sonus/report", &rep, &err));
-  const fs::path dir = fs::temp_directory_path() / ("sonus-replay-broken-" + std::to_string(::getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("sonus-replay-broken-" + std::to_string(tooltest::ProcessId()));
   fs::create_directories(dir);
   {
     std::ofstream f(dir / "report.txt");
@@ -707,7 +708,7 @@ SND_TEST(ToolReplay, BugReportConfigKeepsTheStage3And13Members) {
   RecordFromCreation(GameConfig(), &rec);
   SND_REQUIRE(rec.ok);
   const BugReport rep = MakeBugReport(rec.rec, rec.banks, &c, "profiles", "notes", false, nullptr);
-  const fs::path dir = fs::temp_directory_path() / ("sonus-profile-report-" + std::to_string(::getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("sonus-profile-report-" + std::to_string(tooltest::ProcessId()));
   std::string err;
   SND_REQUIRE_MSG(WriteBugReport(dir.string(), rep, &err), "%s", err.c_str());
   BugReport back;

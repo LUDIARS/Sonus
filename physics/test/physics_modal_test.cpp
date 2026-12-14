@@ -417,7 +417,8 @@ SND_TEST(PhysicsModal, FromPhys) {
       "\"modal\": {\"metal\": {\"modes\": [[880, 0.8, 0.3], [2400, 0.3, -0.1]], \"hardnessHz\": 6000, "
       "\"referenceMassKg\": 1, \"jitterCents\": 2}, "
       "\"rubber\": {\"hardnessHz\": 400, \"excitation\": \"noise\", \"burstMs\": 5}}, "
-      "\"modalTemplate\": \"SE/Hit\"";
+      "\"modalTemplate\": \"SE/Hit\", "
+      "\"curves\": {\"rubber\": {\"impulseToVelocity\": [1, 2, 4, 8]}}";
   bt::Diagnostics diag;
   bool ok = false;
   const std::vector<std::uint8_t> bank = BuildModalBank(body, &diag, &ok);
@@ -438,10 +439,11 @@ SND_TEST(PhysicsModal, FromPhys) {
   SND_REQUIRE(snd_physics_create(s.sys, &c, nullptr, &phys) == SND_OK);
   SND_REQUIRE(snd_physics_load_bank_table(phys, h, table) == SND_OK);
   const snd_contact hits[] = {Contact(SND_CONTACT_IMPACT, 1, 2, 0, 1, 0.0f, 0.0f, 0.0f, 7.0f, 1.0f, 2.0f, 0.5f),
-                              Contact(SND_CONTACT_IMPACT, 3, 4, 1, 2, 9.0f, 0.0f, 0.0f, 3.0f, 1.0f, 1.0f, 4.0f)};
-  SND_REQUIRE(snd_phys_submit_contacts(phys, hits, 2, 0.016f) == SND_OK);
+                              Contact(SND_CONTACT_IMPACT, 3, 4, 1, 2, 9.0f, 0.0f, 0.0f, 3.0f, 1.0f, 1.0f, 4.0f),
+                              Contact(SND_CONTACT_IMPACT, 5, 6, 0, 1, 18.0f, 0.0f, 0.0f, 7.0f, 1.0f, 0.0f, 0.5f)};
+  SND_REQUIRE(snd_phys_submit_contacts(phys, hits, 3, 0.016f) == SND_OK);
   const auto plays = rec.Of(SND_PHYSICS_RECORD_PLAY);
-  SND_REQUIRE(plays.size() == 2u);
+  SND_REQUIRE(plays.size() == 3u);
 
   pd::PhysContactSound m;
   SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 2.0f, 0.5f, 7.0f, &m) == SND_OK);
@@ -478,6 +480,14 @@ SND_TEST(PhysicsModal, FromPhys) {
   SND_CHECK(m.stage == SND_PHYSICS_STAGE_SINGLE && m.event[0] == snd_hash_id("SE/Wood"));
   SND_CHECK(plays[1].r.stage == SND_PHYSICS_STAGE_SINGLE && plays[1].r.event == m.event[0]);
   SND_CHECK(Near(m.eventVolume[0], plays[1].r.volume, 1e-6) && Near(m.eventPitch[0], plays[1].r.pitch, 1e-6));
+  // An immovable metal (mass 0, D-126) and a moving rubber: the rubber's curves, as recorded.
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 0.0f, 0.5f, 7.0f, &m) == SND_OK);
+  SND_CHECK(m.stage == SND_PHYSICS_STAGE_MODAL && plays[2].r.stage == SND_PHYSICS_STAGE_MODAL);
+  SND_CHECK(Near(m.volume, plays[2].r.volume, 1e-6) && Near(m.velocity, plays[2].r.velocity, 1e-6));
+  pd::PhysContactSound metalSide;
+  SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 0.25f, 0.5f, 7.0f, &metalSide) ==
+              SND_OK);
+  SND_CHECK(!Near(metalSide.velocity, m.velocity, 1e-3));  // the curves differ, so the side matters
   // Below the table's lowest first layer threshold (0.1 by default): the runtime drops it.
   SND_REQUIRE(pd::ContactFromPhys(chunk, bytes, table, SND_CONTACT_IMPACT, 0, 1, 1.0f, 1.0f, 0.01f, &m) == SND_OK);
   SND_CHECK(m.belowThreshold);

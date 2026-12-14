@@ -62,8 +62,9 @@ snd_result ContactFromPhys(const void* phys, std::uint64_t bytes, snd_id table, 
   PhysContactSound s;
   s.belowThreshold = value < t.threshold;
   // The lighter side's curves (pair override, modal, default); singles use their own side's,
-  // which the preview does not play.
-  const bool bLighter = mb < ma;
+  // which the preview does not play. A mass that is not finite and positive is an immovable
+  // object, the heaviest (D-126): the other side is heard; both immovable or equal: A.
+  const bool bLighter = ma > 0.0f ? (mb > 0.0f && mb < ma) : mb > 0.0f;
   const snd_physics_curves curves = CurvesOf(t, bLighter ? b : a);
   s.velocity = pd::EvalCurve(curves.impulse_to_velocity, value);
   s.volume = ClampVolume(pd::EvalCurve(curves.impulse_to_volume, value));

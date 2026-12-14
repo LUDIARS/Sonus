@@ -23,22 +23,37 @@ snd_add_test(buildtool_reserved_id_test
 snd_add_test(buildtool_json_wav_edge_test
   SOURCES json_wav_edge_test.cpp
   LINK sonus_buildtool sonus_mocks)
-# tests/posix: helpers only POSIX-only tests use (spawn_process.hpp, posix_spawn).
-target_include_directories(buildtool_json_wav_edge_test PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
 
-# Build edge cases: generated header compiled with the real compiler, real ID
-# collisions, references / cycles, transition warnings, determinism, cache,
-# output atomicity, CLI exit codes. Tests named Defect_* fail on purpose.
+# Portable model/format checks stay available on Windows; OS-specific cases
+# are compiled separately so a POSIX header cannot suppress the portable suite.
 snd_add_test(buildtool_build_edge_test
   SOURCES build_edge_test.cpp
   LINK sonus_buildtool sonus_mocks)
-target_include_directories(buildtool_build_edge_test PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
-target_compile_definitions(buildtool_build_edge_test PRIVATE
-  SND_TEST_CXX="${CMAKE_CXX_COMPILER}"
-  SND_TEST_PUBLIC_INCLUDE="${PROJECT_SOURCE_DIR}/contract/public/include"
-  SND_BUILD_EXE="$<TARGET_FILE:sonus-build>")
-add_dependencies(buildtool_build_edge_test sonus-build)
 set_tests_properties(buildtool_build_edge_test PROPERTIES TIMEOUT 600)
+
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+  snd_add_test(buildtool_build_edge_posix_test
+    SOURCES build_edge_test.cpp LINK sonus_buildtool sonus_mocks)
+  target_include_directories(buildtool_build_edge_posix_test PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
+  target_compile_definitions(buildtool_build_edge_posix_test PRIVATE SND_TEST_POSIX_CASES=1
+    SND_TEST_CXX="${CMAKE_CXX_COMPILER}"
+    SND_TEST_PUBLIC_INCLUDE="${PROJECT_SOURCE_DIR}/contract/public/include"
+    SND_BUILD_EXE="$<TARGET_FILE:sonus-build>")
+  add_dependencies(buildtool_build_edge_posix_test sonus-build)
+  set_tests_properties(buildtool_build_edge_posix_test PROPERTIES TIMEOUT 600)
+  foreach(_kind build json)
+    if(_kind STREQUAL "build")
+      set(_source build_edge_test.cpp)
+    else()
+      set(_source json_wav_edge_test.cpp)
+    endif()
+    set(_target buildtool_${_kind}_locale_posix_test)
+    snd_add_test(${_target} SOURCES ${_source} LINK sonus_buildtool sonus_mocks)
+    target_include_directories(${_target} PRIVATE ${PROJECT_SOURCE_DIR}/tests/posix)
+    target_compile_definitions(${_target} PRIVATE SND_TEST_LOCALE_CASES=1)
+    set_tests_properties(${_target} PROPERTIES TIMEOUT 600)
+  endforeach()
+endif()
 
 # In-memory project / output (ProjectSource, memoryOutput) and patches (patch.hpp).
 snd_add_test(buildtool_source_patch_test

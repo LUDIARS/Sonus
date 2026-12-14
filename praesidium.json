@@ -2,6 +2,74 @@
   "version": 1,
   "native": [
     {
+      "file": "api/test/indep_host_fix_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "api/test",
+        "api/compose",
+        "buildtool/test",
+        "tests/integration",
+        "tests/framework/include",
+        "tests/mocks/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include",
+        "buildtool/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "api/test/indep_host_fs_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "api/test",
+        "api/compose",
+        "buildtool/test",
+        "tests/integration",
+        "tests/framework/include",
+        "tests/mocks/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include",
+        "buildtool/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "bank/test/build_readback_test.cpp",
       "standard": "c++20",
       "includes": [
@@ -82,6 +150,40 @@
       ]
     },
     {
+      "file": "base/src/format_conversion.cpp",
+      "standard": "c++20",
+      "includes": [
+        "base/include",
+        "base/src",
+        "contract/internal/include",
+        "contract/public/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "base/src/log.cpp",
+      "standard": "c++20",
+      "includes": [
+        "base/include",
+        "base/src",
+        "contract/internal/include",
+        "contract/public/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "base/src/notify.cpp",
       "standard": "c++20",
       "includes": [
@@ -89,6 +191,59 @@
         "base/src",
         "contract/internal/include",
         "contract/public/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "base/test/format_conversion_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/test/build_edge_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "buildtool/test/json_wav_edge_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "tests/mocks/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -124,6 +279,30 @@
         "tests/framework/include",
         "contract/internal/include",
         "contract/public/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "core/src/sys_dsp.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/include",
+        "core/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include",
+        "jobs/include",
+        "platform/include",
+        "dsp/include",
+        "bank/include",
+        "io/include",
+        "codec/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -260,6 +439,26 @@
       ]
     },
     {
+      "file": "dsp/test/indep_convolution_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "dsp/include",
+        "base/include",
+        "platform/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "dsp/test/indep_time_stretch_test.cpp",
       "standard": "c++20",
       "includes": [
@@ -320,7 +519,101 @@
       ]
     },
     {
-      "file": "livelink/test/livelink_core_structure_test.cpp",
+      "file": "io/test/default_fs_edge_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "io/test",
+        "tests/framework/include",
+        "tests/mocks/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include",
+        "buildtool/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "ios",
+        "android"
+      ]
+    },
+    {
+      "file": "io/test/io_adv_stress_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "io/test",
+        "tests/framework/include",
+        "tests/mocks/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "livelink/include",
+        "buildtool/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "ios",
+        "android"
+      ]
+    },
+    {
+      "file": "livelink/src/runtime.cpp",
+      "standard": "c++20",
+      "includes": [
+        "livelink/include",
+        "livelink/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "core/include",
+        "base/include",
+        "platform/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "livelink/test/indep_s7_live_test.cpp",
       "standard": "c++20",
       "includes": [
         "core/test",
@@ -340,6 +633,35 @@
         "tests/mocks/include",
         "buildtool/include",
         "buildtool/test"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "livelink/test/livelink_core_structure_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/test",
+        "tests/integration",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "livelink/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "bank/include",
+        "dsp/include",
+        "jobs/include",
+        "io/include",
+        "codec/include",
+        "tests/mocks/include",
+        "buildtool/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -394,6 +716,121 @@
       ]
     },
     {
+      "file": "physics/test/indep_footstep_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "physics/test/indep_resolve_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "physics/test/indep_review_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "physics/test/physics_footstep_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "physics/test/physics_resolution_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "buildtool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "physics/include",
+        "api/include",
+        "buildtool/include",
+        "codec/include",
+        "base/include",
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "platform/src/clock_thread.cpp",
       "standard": "c++20",
       "includes": [
@@ -430,6 +867,42 @@
       ]
     },
     {
+      "file": "platform/src/output_device_factory.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/src/platform_output_device.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "platform/src/semaphore.cpp",
       "standard": "c++20",
       "includes": [
@@ -445,6 +918,46 @@
         "SND_RT_CHECKS=1",
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/src/web_audio_absent.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/src/web/web_audio_output_device.cpp",
+      "standard": "c++20",
+      "includes": [
+        "platform/include",
+        "platform/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS",
+        "__EMSCRIPTEN__"
+      ],
+      "packages": [
+        "tk-emscripten-headers"
       ]
     },
     {
@@ -499,6 +1012,24 @@
         "SND_LIVELINK=1",
         "SND_RT_CHECKS=1",
         "SND_SIMD_TEST_HAVE_AVX2=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "platform/test/web_audio_backend_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "platform/include",
+        "base/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
         "WIN32_LEAN_AND_MEAN",
         "_CRT_SECURE_NO_WARNINGS"
       ]
@@ -639,6 +1170,38 @@
       ]
     },
     {
+      "file": "tool/preview/src/preview_engine.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/preview/include",
+        "tool/preview/src",
+        "livelink/include",
+        "buildtool/include",
+        "tool/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "api/include",
+        "core/include",
+        "base/include",
+        "source/include",
+        "music/include",
+        "io/include",
+        "codec/include",
+        "dsp/include",
+        "platform/include",
+        "bank/include",
+        "jobs/include",
+        "physics/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "tool/src/doc_build.cpp",
       "standard": "c++20",
       "includes": [
@@ -731,6 +1294,29 @@
       ]
     },
     {
+      "file": "tool/src/spatial_preview.cpp",
+      "standard": "c++20",
+      "includes": [
+        "tool/include",
+        "tool/src",
+        "contract/internal/include",
+        "contract/public/include",
+        "buildtool/include",
+        "dsp/include",
+        "base/include",
+        "platform/include",
+        "core/include",
+        "livelink/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
       "file": "tool/test/file_open_test.cpp",
       "standard": "c++20",
       "includes": [
@@ -751,8 +1337,7 @@
         "dsp/include",
         "io/include",
         "jobs/include",
-        "tests/mocks/include",
-        "buildtool/test"
+        "tests/mocks/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -763,28 +1348,58 @@
       ]
     },
     {
-      "file": "tool/preview/src/preview_engine.cpp",
+      "file": "tool/test/indep_s7_compute_test.cpp",
       "standard": "c++20",
       "includes": [
-        "tool/preview/include",
-        "tool/preview/src",
-        "livelink/include",
-        "buildtool/include",
-        "tool/include",
+        "core/test",
+        "tests/integration",
+        "tool/test",
+        "tests/framework/include",
         "contract/internal/include",
         "contract/public/include",
-        "api/include",
-        "core/include",
+        "tool/include",
+        "livelink/include",
+        "platform/include",
         "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
+        "core/include",
+        "buildtool/include",
+        "bank/include",
         "codec/include",
         "dsp/include",
-        "platform/include",
-        "bank/include",
+        "io/include",
         "jobs/include",
-        "physics/include"
+        "tests/mocks/include"
+      ],
+      "defines": [
+        "NOMINMAX",
+        "SND_LIVELINK=1",
+        "SND_RT_CHECKS=1",
+        "WIN32_LEAN_AND_MEAN",
+        "_CRT_SECURE_NO_WARNINGS"
+      ]
+    },
+    {
+      "file": "tool/test/spatial_preview_test.cpp",
+      "standard": "c++20",
+      "includes": [
+        "core/test",
+        "tests/integration",
+        "tool/test",
+        "tests/framework/include",
+        "contract/internal/include",
+        "contract/public/include",
+        "tool/include",
+        "livelink/include",
+        "platform/include",
+        "base/include",
+        "core/include",
+        "buildtool/include",
+        "bank/include",
+        "codec/include",
+        "dsp/include",
+        "io/include",
+        "jobs/include",
+        "tests/mocks/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -820,61 +1435,6 @@
       ]
     },
     {
-      "file": "livelink/src/runtime.cpp",
-      "standard": "c++20",
-      "includes": [
-        "livelink/include",
-        "livelink/src",
-        "contract/internal/include",
-        "contract/public/include",
-        "core/include",
-        "base/include",
-        "platform/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "base/src/format_conversion.cpp",
-      "standard": "c++20",
-      "includes": [
-        "base/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "platform/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "base/test/format_conversion_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "tests/framework/include",
-        "base/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "platform/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
       "file": "tool/ui/src/kit.cpp",
       "standard": "c++20",
       "includes": [
@@ -899,241 +1459,6 @@
       ],
       "packages": [
         "tela"
-      ]
-    },
-    {
-      "file": "base/src/log.cpp",
-      "standard": "c++20",
-      "includes": [
-        "base/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "platform/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "api/test/indep_host_fix_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "api/test",
-        "api/compose",
-        "buildtool/test",
-        "tests/integration",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "api/test/indep_host_fs_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "api/test",
-        "api/compose",
-        "buildtool/test",
-        "tests/integration",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "io/test/default_fs_edge_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "io/test",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ],
-      "platforms": [
-        "linux",
-        "macos",
-        "ios",
-        "android"
-      ]
-    },
-    {
-      "file": "io/test/io_adv_stress_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "io/test",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ],
-      "platforms": [
-        "linux",
-        "macos",
-        "ios",
-        "android"
-      ]
-    },
-    {
-      "file": "buildtool/test/build_edge_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "buildtool/test",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include",
-        "tests/posix"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ],
-      "platforms": [
-        "linux",
-        "macos",
-        "ios",
-        "android"
-      ]
-    },
-    {
-      "file": "buildtool/test/json_wav_edge_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "buildtool/test",
-        "tests/framework/include",
-        "tests/mocks/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "api/include",
-        "core/include",
-        "base/include",
-        "source/include",
-        "music/include",
-        "io/include",
-        "codec/include",
-        "dsp/include",
-        "platform/include",
-        "bank/include",
-        "jobs/include",
-        "livelink/include",
-        "buildtool/include",
-        "tests/posix"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ],
-      "platforms": [
-        "linux",
-        "macos",
-        "ios",
-        "android"
       ]
     },
     {
@@ -1490,30 +1815,6 @@
       ]
     },
     {
-      "file": "core/src/sys_dsp.cpp",
-      "standard": "c++20",
-      "includes": [
-        "core/src",
-        "core/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "base/include",
-        "dsp/include",
-        "platform/include",
-        "jobs/include",
-        "bank/include",
-        "io/include",
-        "codec/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
       "file": "core/src/sys_render.cpp",
       "standard": "c++20",
       "includes": [
@@ -1602,24 +1903,6 @@
         "io/include",
         "codec/include",
         "tests/mocks/include"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "platform/src/platform_output_device.cpp",
-      "standard": "c++20",
-      "includes": [
-        "platform/include",
-        "platform/src",
-        "contract/internal/include",
-        "contract/public/include",
-        "base/include"
       ],
       "defines": [
         "NOMINMAX",
@@ -3121,36 +3404,6 @@
     },
     {
       "file": "livelink/test/indep_s7_unit_test.cpp",
-      "standard": "c++20",
-      "includes": [
-        "core/test",
-        "tests/integration",
-        "tests/framework/include",
-        "contract/internal/include",
-        "contract/public/include",
-        "livelink/include",
-        "platform/include",
-        "base/include",
-        "core/include",
-        "bank/include",
-        "dsp/include",
-        "jobs/include",
-        "io/include",
-        "codec/include",
-        "tests/mocks/include",
-        "buildtool/include",
-        "buildtool/test"
-      ],
-      "defines": [
-        "NOMINMAX",
-        "SND_LIVELINK=1",
-        "SND_RT_CHECKS=1",
-        "WIN32_LEAN_AND_MEAN",
-        "_CRT_SECURE_NO_WARNINGS"
-      ]
-    },
-    {
-      "file": "livelink/test/indep_s7_live_test.cpp",
       "standard": "c++20",
       "includes": [
         "core/test",

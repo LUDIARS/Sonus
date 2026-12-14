@@ -1,0 +1,28 @@
+{
+ "tests": [
+  "core_fx_load_test",
+  "core_g1_scene_test",
+  "core_g4_load_test",
+  "core_load_test",
+  "indep_core_load_test",
+  "indep_g2_plugin_budget_test",
+  "indep_src1_load_test",
+  "indep_src2_load_test",
+  "integration_indep_load_cpu_test",
+  "source_resident_synth_load_test",
+  "source_synth_load_test"
+ ],
+ "targets": [
+  "core_fx_load_test",
+  "core_g1_scene_test",
+  "core_g4_load_test",
+  "core_load_test",
+  "indep_core_load_test",
+  "indep_g2_plugin_budget_test",
+  "indep_src1_load_test",
+  "indep_src2_load_test",
+  "integration_indep_load_cpu_test",
+  "source_resident_synth_load_test",
+  "source_synth_load_test"
+ ]
+}

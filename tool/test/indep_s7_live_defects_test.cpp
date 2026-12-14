@@ -4,7 +4,7 @@
 // basis). One CTest test per defect (tool/test/CMakeLists.txt).
 #include <cstdio>
 #include <filesystem>
-#include <unistd.h>
+#include "test_process_id.hpp"
 
 #include "indep_s7_live_fixture.hpp"
 #include "snd/tool/music_editor.hpp"
@@ -18,7 +18,7 @@ namespace {
 
 std::string TempDir(const char* name) {
   const std::filesystem::path p =
-      std::filesystem::temp_directory_path() / ("sonus-indep-live-" + std::to_string(::getpid()) + "-" + name);
+      std::filesystem::temp_directory_path() / ("sonus-indep-live-" + std::to_string(tooltest::ProcessId()) + "-" + name);
   std::error_code ec;
   std::filesystem::remove_all(p, ec);
   return p.string();

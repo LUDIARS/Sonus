@@ -13,7 +13,7 @@ set(_snd_physics_tests
   physics_bank_test
   physics_playback_test
   physics_api_test
-  physics_modal_test)
+  physics_modal_test physics_impact_test)
 foreach(_t ${_snd_physics_tests})
   snd_add_test(${_t}
     SOURCES ${_t}.cpp

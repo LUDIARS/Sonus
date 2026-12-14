@@ -71,8 +71,8 @@ SND_TEST(IndepFootstep, TwoLargestAndEventChain) {
   SND_REQUIRE(d != nullptr);
   SND_CHECK_EQ(a->r.stage, SND_PHYSICS_STAGE_FOOT_MOTION);
   SND_CHECK_EQ(d->r.stage, SND_PHYSICS_STAGE_FOOT_DEFAULT);
-  SND_CHECK_NEAR(a->r.volume, 0.75f, 1e-6);
-  SND_CHECK_NEAR(d->r.volume, 0.25f, 1e-6);
+  SND_CHECK_NEAR(a->r.volume, std::sqrt(0.75f), 1e-6);  // built-in curve: equal power
+  SND_CHECK_NEAR(d->r.volume, std::sqrt(0.25f), 1e-6);
   SND_CHECK_EQ(d->r.game_material_a, 2u);
   SND_CHECK_EQ(a->Param(P(SND_PHYSICS_PARAM_MOTION_NAME)), static_cast<float>(SND_MOTION_WALK));
   SND_CHECK_EQ(a->Param(P(SND_PHYSICS_PARAM_FOOT_MATERIAL_NAME)), 1.0f);  // foot material 1
