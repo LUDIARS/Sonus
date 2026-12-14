@@ -261,7 +261,8 @@ bool DescValid(const snd_impact_object_desc* d) {
 }
 
 std::uint32_t BaseCapacity(const snd_impact_object_desc* d) {
-  const double frames = std::ceil(static_cast<double>(d->max_seconds) * static_cast<double>(d->sample_rate));
+  // Nearest whole frame: 0.1f s is 0.1000000015 s, which must still be 4800 frames at 48 kHz.
+  const double frames = std::nearbyint(static_cast<double>(d->max_seconds) * static_cast<double>(d->sample_rate));
   return frames < 1.0 ? 1u : static_cast<std::uint32_t>(frames);
 }
 
@@ -423,8 +424,14 @@ snd_result SND_CALL snd_impact_bank_build(const snd_impact_object_desc* desc, vo
         s[2] = y;
         sum += y;
       }
-      base[n] = static_cast<float>(sum);
-      const double a = std::fabs(sum);
+      const float stored = static_cast<float>(sum);
+      if (!std::isfinite(stored)) {
+        bank->magic = 0;
+        return SND_ERR_INVALID_ARGUMENT;  // gains too large for float samples
+      }
+      base[n] = stored;
+      // The peak of the stored samples, so the trim below never cuts the peak itself.
+      const double a = std::fabs(static_cast<double>(stored));
       if (a > peak) peak = a;
     }
     std::uint32_t used = capacity;
@@ -471,8 +478,9 @@ const float* SND_CALL snd_impact_bank_base(const snd_impact_bank* bank, uint32_t
 // ---------------------------------------------------------------------------
 snd_result SND_CALL snd_impact_hit_encode(const snd_impact_hit* hit, uint8_t out[8]) {
   if (hit == nullptr || out == nullptr || !HitFieldsValid(hit)) return SND_ERR_INVALID_ARGUMENT;
-  const std::uint16_t j = ToHalf(hit->strength);
-  const std::uint16_t c = ToHalf(hit->contact_seconds);
+  // + 0.0f turns -0 into +0 (both are accepted as zero, and decoding rejects the sign bit).
+  const std::uint16_t j = ToHalf(hit->strength + 0.0f);
+  const std::uint16_t c = ToHalf(hit->contact_seconds + 0.0f);
   out[0] = static_cast<std::uint8_t>(hit->offset_frames & 0xFFu);
   out[1] = static_cast<std::uint8_t>((hit->offset_frames >> 8) & 0xFFu);
   out[2] = static_cast<std::uint8_t>((hit->offset_frames >> 16) & 0xFFu);
@@ -580,6 +588,9 @@ struct Slot {
 };
 
 }  // namespace
+
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "impact player queue must be lock-free");
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "impact player stats must be lock-free");
 
 struct snd_impact_player {
   std::uint32_t magic;
@@ -787,8 +798,15 @@ snd_result SND_CALL snd_impact_player_get_stats(const snd_impact_player* player,
 
 void SND_CALL snd_impact_player_synth_callback(void* user, float* const* out, uint32_t channels, uint32_t frames,
                                                const snd_render_context* ctx) {
-  (void)ctx;
   if (out == nullptr || channels == 0) return;
+  const auto* player = static_cast<const snd_impact_player*>(user);
+  if (ctx != nullptr && PlayerValid(player) && ctx->sample_rate != player->bank->sample_rate) {
+    // The bank is not resampled: a system at another rate gets silence, not wrong pitch and timing.
+    for (std::uint32_t c = 0; c < channels; ++c) {
+      if (out[c] != nullptr) std::memset(out[c], 0, sizeof(float) * frames);
+    }
+    return;
+  }
   snd_impact_player_render(static_cast<snd_impact_player*>(user), out[0], frames);
   for (std::uint32_t c = 1; c < channels; ++c) {
     if (out[c] != nullptr && out[0] != nullptr) std::memcpy(out[c], out[0], sizeof(float) * frames);

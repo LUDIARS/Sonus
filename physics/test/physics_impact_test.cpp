@@ -483,3 +483,116 @@ SND_TEST(Impact, SynthCallbackFillsEveryChannel) {
   SND_CHECK_EQ(l[2], 0.0f);
   SND_CHECK_EQ(l[3], snd_impact_bank_base(s.bank, 0)[0]);
 }
+
+// ---------------------------------------------------------------------------
+// Edge cases found in review
+// ---------------------------------------------------------------------------
+SND_TEST(Impact, NegativeZeroRoundTrips) {
+  std::uint8_t bytes[8];
+  const snd_impact_hit h = Hit(5, 1, -0.0f, -0.0f);
+  SND_REQUIRE(snd_impact_hit_encode(&h, bytes) == SND_OK);
+  snd_impact_hit back{};
+  SND_REQUIRE(snd_impact_hit_decode(bytes, &back) == SND_OK);
+  SND_CHECK_EQ(back.strength, 0.0f);
+  SND_CHECK(!std::signbit(back.strength));
+  SND_CHECK_EQ(back.contact_seconds, 0.0f);
+  // 10 ms encodes as binary16 0x211F (0.0100021 s), which decodes clamped to 10 ms; so does
+  // 0x2120 (0.0100098 s, within 0.1 %); 0x2121 (0.0100174 s) is out of range.
+  const snd_impact_hit longest = Hit(0, 0, 1.0f, SND_IMPACT_MAX_CONTACT_SECONDS);
+  SND_REQUIRE(snd_impact_hit_encode(&longest, bytes) == SND_OK);
+  SND_CHECK_EQ(bytes[6], 0x1F);
+  SND_CHECK_EQ(bytes[7], 0x21);
+  SND_REQUIRE(snd_impact_hit_decode(bytes, &back) == SND_OK);
+  SND_CHECK_EQ(back.contact_seconds, SND_IMPACT_MAX_CONTACT_SECONDS);
+  const std::uint8_t near[8] = {0, 0, 0, 0, 0x00, 0x3C, 0x20, 0x21};
+  SND_REQUIRE(snd_impact_hit_decode(near, &back) == SND_OK);
+  SND_CHECK_EQ(back.contact_seconds, SND_IMPACT_MAX_CONTACT_SECONDS);
+  const std::uint8_t over[8] = {0, 0, 0, 0, 0x00, 0x3C, 0x21, 0x21};
+  SND_CHECK_EQ(snd_impact_hit_decode(over, &back), SND_ERR_INVALID_ARGUMENT);
+}
+
+SND_TEST(Impact, BaseLengthIsTheNearestFrame) {
+  const Object o = PlateObject(WoodTop(), {0.3f, 0.4f});
+  for (float secs : {0.1f, 0.3f, 0.6f, 1.1f}) {
+    BankStore s;
+    SND_REQUIRE(Build(o, secs, 0.0f, &s) == SND_OK);
+    SND_CHECK_EQ(snd_impact_bank_base_frames(s.bank, 0),
+                 static_cast<std::uint32_t>(std::lround(static_cast<double>(secs) * kFs)));
+  }
+}
+
+SND_TEST(Impact, TrimNeverCutsThePeak) {
+  Object o;
+  o.modes = {{440.0f, 5.0f}, {1000.0f, 7.0f}};
+  o.gains = {0.1f, 0.201f};
+  o.bases = 1;
+  BankStore s;
+  SND_REQUIRE(Build(o, 0.1f, -1e-7f, &s) == SND_OK);
+  SND_CHECK(snd_impact_bank_base_frames(s.bank, 0) >= 1u);
+}
+
+SND_TEST(Impact, HugeGainsAreRejected) {
+  Object o;
+  o.modes = {{440.0f, 5.0f}, {1000.0f, 7.0f}};
+  o.gains = {3e38f, 3e38f};
+  o.bases = 1;
+  BankStore s;
+  SND_CHECK_EQ(Build(o, 0.1f, 0.0f, &s), SND_ERR_INVALID_ARGUMENT);
+}
+
+SND_TEST(Impact, StealsTheLatestWaitingHitWhenNoneSounds) {
+  const Object o = PlateObject(WoodTop(), {0.3f, 0.4f});
+  BankStore s;
+  SND_REQUIRE(Build(o, 0.1f, 0.0f, &s) == SND_OK);
+  PlayerStore p;
+  SND_REQUIRE(MakePlayer(s.bank, 2, 8, &p) == SND_OK);
+  // Two waiting hits (starting at 1000 and 2000), then one at 0 takes the slot of the 2000 one.
+  const snd_impact_hit hits[3] = {Hit(1000, 0, 1.0f, 0.0f), Hit(2000, 0, 1.0f, 0.0f), Hit(0, 0, 1.0f, 0.0f)};
+  for (const snd_impact_hit& h : hits) SND_REQUIRE(snd_impact_player_submit(p.player, &h) == SND_OK);
+  std::vector<float> got(4800, 0.0f);
+  snd_impact_player_render(p.player, got.data(), 4800);
+  std::vector<float> expect(4800, 0.0f);
+  const snd_impact_hit kept[2] = {hits[0], hits[2]};
+  SND_REQUIRE(snd_impact_render(s.bank, kept, 2, expect.data(), 4800) == SND_OK);
+  for (std::size_t i = 0; i < expect.size(); ++i) SND_REQUIRE(std::fabs(got[i] - expect[i]) <= 1e-6f * (1.0f + std::fabs(expect[i])));
+  snd_impact_player_stats st{};
+  SND_REQUIRE(snd_impact_player_get_stats(p.player, &st) == SND_OK);
+  SND_CHECK_EQ(st.stolen, 1u);
+}
+
+SND_TEST(Impact, SynthCallbackAtAnotherRateIsSilent) {
+  const Object o = PlateObject(WoodTop(), {0.3f, 0.4f});
+  BankStore s;
+  SND_REQUIRE(Build(o, 0.1f, -90.0f, &s) == SND_OK);
+  PlayerStore p;
+  SND_REQUIRE(MakePlayer(s.bank, 4, 4, &p) == SND_OK);
+  const snd_impact_hit h = Hit(0, 0, 1.0f, 0.0f);
+  SND_REQUIRE(snd_impact_player_submit(p.player, &h) == SND_OK);
+  float l[64], r[64];
+  std::memset(l, 0x7F, sizeof(l));
+  std::memset(r, 0x7F, sizeof(r));
+  float* chans[2] = {l, r};
+  snd_render_context ctx{};
+  ctx.sample_rate = 44100;
+  snd_impact_player_synth_callback(p.player, chans, 2, 64, &ctx);
+  for (int i = 0; i < 64; ++i) SND_REQUIRE(l[i] == 0.0f && r[i] == 0.0f);
+  // The hit stays queued and plays at the bank's rate.
+  ctx.sample_rate = kFs;
+  snd_impact_player_synth_callback(p.player, chans, 2, 64, &ctx);
+  SND_CHECK_EQ(l[0], snd_impact_bank_base(s.bank, 0)[0]);
+}
+
+SND_TEST(Impact, PlayerAcceptsUnalignedMemory) {
+  const Object o = PlateObject(WoodTop(), {0.3f, 0.4f});
+  BankStore s;
+  SND_REQUIRE(Build(o, 0.1f, -90.0f, &s) == SND_OK);
+  const std::size_t bytes = snd_impact_player_bytes(s.bank, 4, 4);
+  std::vector<unsigned char> mem(bytes + 3);
+  snd_impact_player* player = nullptr;
+  SND_REQUIRE(snd_impact_player_init(mem.data() + 3, bytes, s.bank, 4, 4, &player) == SND_OK);
+  const snd_impact_hit h = Hit(0, 0, 1.0f, 0.0f);
+  SND_CHECK_EQ(snd_impact_player_submit(player, &h), SND_OK);
+  float out[16];
+  snd_impact_player_render(player, out, 16);
+  SND_CHECK_EQ(out[0], snd_impact_bank_base(s.bank, 0)[0]);
+}

@@ -39,7 +39,8 @@
  *     R = exp(-decay / fs), w = 2 pi f / fs, c1 = 2 R cos w, c2 = -R^2,
  *     b1 = -R cos w, so the unit-impulse response is R^n cos(n w).
  *   base b: sum over k of gains[b][k] * R_k^n cos(n w_k), n = 0 ..
- *     max_seconds * fs - 1, summed over the modes in double, stored as float.
+ *     round(max_seconds * fs) - 1, summed over the modes in double, stored as
+ *     float. A mode is left out once R_k^n < 1e-12.
  *   contact pulse: a half-sine force F0 sin(pi t / tau), F0 = pi J / (2 tau),
  *     integrated over each sample period [j / fs, (j + 1) / fs) for J = 1:
  *     kernel[j] = (cos(pi j / (fs tau)) - cos(pi min(j + 1, fs tau) / (fs tau))) / 2,
@@ -166,11 +167,12 @@ typedef struct snd_impact_bank snd_impact_bank;
  * accepted: the size includes the slack to align it). 0 for an invalid desc:
  * a NULL pointer, a count or rate out of range, a non-finite value, a mode
  * frequency outside (0, fs / 2), a negative decay, max_seconds out of range
- * or trim_db > 0. */
+ * or trim_db > 0. Also 0 when the bank would not fit in size_t (32-bit). */
 SND_API size_t SND_CALL snd_impact_bank_bytes(const snd_impact_object_desc* desc);
 /* Renders every base waveform into memory and returns the bank there (*out
  * points into memory; nothing to destroy, the caller owns the memory).
- * Errors: INVALID_ARGUMENT (desc as above, out NULL, memory NULL),
+ * Errors: INVALID_ARGUMENT (desc as above, out NULL, memory NULL, or a base
+ * sample beyond the float range: gains too large; *out is left unchanged),
  * OUT_OF_BUDGET (bytes < snd_impact_bank_bytes(desc)). Any thread, not real
  * time (cost ~ modes x max_seconds x fs per base). */
 SND_API snd_result SND_CALL snd_impact_bank_build(const snd_impact_object_desc* desc, void* memory, size_t bytes,
@@ -275,7 +277,13 @@ SND_API void SND_CALL snd_impact_player_render(snd_impact_player* player, float*
 SND_API snd_result SND_CALL snd_impact_player_get_stats(const snd_impact_player* player,
                                                         snd_impact_player_stats* out);
 /* snd_synth_callback for snd_play_synth with user = the player: renders
- * channel 0 and copies it to the other channels. */
+ * channel 0 and copies it to the other channels. When ctx gives a sample rate
+ * other than the bank's, it writes silence and plays nothing (the bank is not
+ * resampled; the hits stay queued).
+ * Cost on the audio thread: per output sample, one multiply-add per contact
+ * kernel tap of every active hit (tau x fs taps), and per started hit, one
+ * cosine per tap. Keep max_active and the contact times within the block
+ * budget (48 kHz, 32 hits of 10 ms contact: about 2 ms per 256 frames, -O2). */
 SND_API void SND_CALL snd_impact_player_synth_callback(void* user, float* const* out, uint32_t channels,
                                                        uint32_t frames, const snd_render_context* ctx);
 
