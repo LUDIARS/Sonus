@@ -87,7 +87,8 @@
    "tool_profiler_streams_test",
    "tool_replay_cli",
    "tool_replay_cli_bad_input",
-   "tool_replay_test"
+   "tool_replay_test",
+   "tool_suggest_render_test"
   ],
   "targets": [
    "api_create_test",
@@ -154,7 +155,8 @@
    "tool_live_sync_test",
    "tool_live_v10_test",
    "tool_profiler_streams_test",
-   "tool_replay_test"
+   "tool_replay_test",
+   "tool_suggest_render_test"
   ]
  },
  "bank": {
@@ -433,7 +435,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -680,7 +684,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "base": {
@@ -1023,7 +1029,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -1334,7 +1342,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "build-system": {
@@ -1699,7 +1709,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -2030,7 +2042,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "buildtool": {
@@ -2268,7 +2282,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -2474,7 +2490,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "codec": {
@@ -2745,7 +2763,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -2984,7 +3004,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "contract": {
@@ -3349,7 +3371,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -3680,7 +3704,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "core": {
@@ -3923,7 +3949,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -4134,7 +4162,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "dsp": {
@@ -4405,7 +4435,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -4644,7 +4676,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "io": {
@@ -4928,7 +4962,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -5180,7 +5216,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "jobs": {
@@ -5471,7 +5509,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -5730,7 +5770,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "livelink": {
@@ -5885,7 +5927,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -6008,7 +6052,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "music": {
@@ -6113,7 +6159,8 @@
    "tool_replay_cli",
    "tool_replay_cli_bad_input",
    "tool_replay_test",
-   "tool_runtime_compare_test"
+   "tool_runtime_compare_test",
+   "tool_suggest_render_test"
   ],
   "targets": [
    "api_create_test",
@@ -6194,7 +6241,8 @@
    "tool_live_v10_test",
    "tool_profiler_streams_test",
    "tool_replay_test",
-   "tool_runtime_compare_test"
+   "tool_runtime_compare_test",
+   "tool_suggest_render_test"
   ]
  },
  "physics": {
@@ -6564,7 +6612,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -6855,7 +6905,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "source": {
@@ -6976,7 +7028,8 @@
    "tool_profiler_streams_test",
    "tool_replay_cli",
    "tool_replay_cli_bad_input",
-   "tool_replay_test"
+   "tool_replay_test",
+   "tool_suggest_render_test"
   ],
   "targets": [
    "api_create_test",
@@ -7073,7 +7126,8 @@
    "tool_live_sync_test",
    "tool_live_v10_test",
    "tool_profiler_streams_test",
-   "tool_replay_test"
+   "tool_replay_test",
+   "tool_suggest_render_test"
   ]
  },
  "test-support": {
@@ -7421,7 +7475,9 @@
    "tool_replay_cli",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -7740,7 +7796,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "tool": {
@@ -7815,7 +7873,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "sonus-replay",
@@ -7858,7 +7918,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  },
  "vendored-third-party": {
@@ -8127,7 +8189,9 @@
    "tool_replay_cli_bad_input",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ],
   "targets": [
    "api_create_test",
@@ -8364,7 +8428,9 @@
    "tool_profiler_streams_test",
    "tool_replay_test",
    "tool_runtime_compare_test",
-   "tool_spatial_preview_test"
+   "tool_spatial_preview_test",
+   "tool_suggest_render_test",
+   "tool_suggest_test"
   ]
  }
 }
