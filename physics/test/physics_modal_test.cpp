@@ -439,9 +439,11 @@ SND_TEST(PhysicsModal, FromPhys) {
   SND_REQUIRE(snd_physics_create(s.sys, &c, nullptr, &phys) == SND_OK);
   SND_REQUIRE(snd_physics_load_bank_table(phys, h, table) == SND_OK);
   const snd_contact hits[] = {Contact(SND_CONTACT_IMPACT, 1, 2, 0, 1, 0.0f, 0.0f, 0.0f, 7.0f, 1.0f, 2.0f, 0.5f),
-                              Contact(SND_CONTACT_IMPACT, 3, 4, 1, 2, 9.0f, 0.0f, 0.0f, 3.0f, 1.0f, 1.0f, 4.0f),
-                              Contact(SND_CONTACT_IMPACT, 5, 6, 0, 1, 18.0f, 0.0f, 0.0f, 7.0f, 1.0f, 0.0f, 0.5f)};
-  SND_REQUIRE(snd_phys_submit_contacts(phys, hits, 3, 0.016f) == SND_OK);
+                              Contact(SND_CONTACT_IMPACT, 3, 4, 1, 2, 9.0f, 0.0f, 0.0f, 3.0f, 1.0f, 1.0f, 4.0f)};
+  SND_REQUIRE(snd_phys_submit_contacts(phys, hits, 2, 0.016f) == SND_OK);
+  // An immovable metal (mass 0) hit by a moving rubber, in its own update (plays come strongest first).
+  const snd_contact still = Contact(SND_CONTACT_IMPACT, 5, 6, 0, 1, 18.0f, 0.0f, 0.0f, 7.0f, 1.0f, 0.0f, 0.5f);
+  SND_REQUIRE(snd_phys_submit_contacts(phys, &still, 1, 0.016f) == SND_OK);
   const auto plays = rec.Of(SND_PHYSICS_RECORD_PLAY);
   SND_REQUIRE(plays.size() == 3u);
 

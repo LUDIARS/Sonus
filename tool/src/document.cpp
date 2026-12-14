@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -384,10 +385,20 @@ std::string FormatNumber(double v) {
   if (!std::isfinite(v)) return "0";  // last guard (D-176c): edits refuse non-finite numbers before this
   // Decided on the bits, not by comparisons: with DAZ on (a thread that renders, a job), a double subnormal
   // compares equal to 0 and would be written as "0" / "-0".
-  const std::uint64_t bits = std::bit_cast<std::uint64_t>(v);
+  // Through a volatile so the tests below stay integer ones: an optimizer may turn them into floating-point
+  // compares, which DAZ answers as for 0.
+  const volatile std::uint64_t raw = std::bit_cast<std::uint64_t>(v);
+  const std::uint64_t bits = raw;
   const std::uint64_t magnitude = bits & 0x7FFFFFFFFFFFFFFFull;
   if (magnitude == 0u) return (bits >> 63) != 0u ? "-0" : "0";  // D-176b: the sign of zero survives
   const bool subnormal = (bits & 0x7FF0000000000000ull) == 0u;
+  if (subnormal) {
+    // Shortest round-trip text from the bits with integer arithmetic: with DAZ on, the C runtime's strtod reads a
+    // subnormal as 0 (MSVC), so the printf / strtod loop below never finds the shortest text for one.
+    char t[40];
+    const auto r = std::to_chars(t, t + sizeof t, v, std::chars_format::scientific);
+    if (r.ec == std::errc{}) return std::string(t, r.ptr);
+  }
   if (!subnormal && std::fabs(v) < 9007199254740992.0 && v == std::trunc(v)) {
     char b[32];
     std::snprintf(b, sizeof b, "%.0f", v);

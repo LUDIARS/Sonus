@@ -27,6 +27,10 @@
 //   - Events are posted from the device thread or an OS notification thread.
 //     The listener runs under a short internal lock: it must only post
 //     (never block, never call back into the device).
+//
+// Thread-safety: thread-compatible. Open / Start / Stop / Close belong to the owner
+// thread; the callback runs on the device thread; the counters are relaxed atomics any
+// thread reads, and the listener and device info sit under a short internal lock.
 #ifndef SND_PLATFORM_PLATFORM_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_PLATFORM_OUTPUT_DEVICE_HPP
 

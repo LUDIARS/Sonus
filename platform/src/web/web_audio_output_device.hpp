@@ -12,6 +12,9 @@
 // -sWASM_WORKERS=1 (the platform target passes the last two through its
 // INTERFACE link options), and a page served cross-origin isolated
 // (COOP same-origin + COEP require-corp) so SharedArrayBuffer exists.
+//
+// Thread-safety: thread-compatible. The calls belong to the main thread; written_ is
+// audio-thread-only, and running_ / inCallback_ are the atomics the two threads share.
 #ifndef SND_PLATFORM_SRC_WEB_WEB_AUDIO_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_SRC_WEB_WEB_AUDIO_OUTPUT_DEVICE_HPP
 
