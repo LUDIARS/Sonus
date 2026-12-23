@@ -13,8 +13,10 @@
 //    their number); FINAL.md F5 and seam S13; the brief WP-11 §4b and "Attack surface".
 // The recorded game is the preview engine run as a game (Manual output, rendered block by block by the test,
 // recorded through the live link like a game).
+#include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -491,7 +493,40 @@ SND_TEST(IndepOutputProfileReplay, ConfigTextRoundTripsEveryNewMember) {
   SND_CHECK_EQ(Bits(back.speed_of_sound), Bits(e.speed_of_sound));
 }
 
+// A snd_config compared byte for byte, padding included. The object lives in a byte buffer whose bytes all have a
+// defined value: the padding bytes of a snd_config returned by value have none, so two copies of them may differ.
+namespace {
+
+using ConfigBytes = std::array<unsigned char, sizeof(snd_config)>;
+
+ConfigBytes BytesOf(const snd_config& c) {  // each byte read once, through volatile: one definite value
+  ConfigBytes out{};
+  const auto* from = reinterpret_cast<const unsigned char*>(&c);
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    volatile unsigned char fixed = from[i];
+    out[i] = fixed;
+  }
+  return out;
+}
+
+class ConfigObject {
+ public:
+  explicit ConfigObject(const ConfigBytes& bytes) { std::memcpy(object_, bytes.data(), sizeof object_); }
+  snd_config* get() { return reinterpret_cast<snd_config*>(object_); }
+  ConfigBytes Bytes() const {
+    ConfigBytes b;
+    std::memcpy(b.data(), object_, sizeof object_);
+    return b;
+  }
+
+ private:
+  alignas(snd_config) unsigned char object_[sizeof(snd_config)];
+};
+
+}  // namespace
+
 SND_TEST(IndepOutputProfileReplay, ParseConfigLineRefusesBadValuesOfTheNewMembers) {
+  const ConfigBytes before = BytesOf(NonDefault());
   const char* u32s[] = {"output_profile_mode", "max_binaural_voices", "binaural_quality", "output_downmix",
                         "max_voice_effects",   "voice_effect_chain",  "voice_effect_bytes", "voice_effect_settings"};
   const char* f32s[] = {"output_profile_transition_ms", "doppler_factor", "speed_of_sound"};
@@ -500,10 +535,9 @@ SND_TEST(IndepOutputProfileReplay, ParseConfigLineRefusesBadValuesOfTheNewMember
   const char* badFloats[] = {"nan", "NaN", "inf", "-inf", "1e39", "-1e39", "abc", "", "1.5.2", "0x"};
   for (const char* n : u32s) {
     for (const char* v : badInts) {
-      snd_config c = NonDefault();
-      const snd_config before = c;
-      SND_CHECK_MSG(!ParseConfigLine(n, v, &c), "%s = '%s' accepted", n, v);
-      SND_CHECK_MSG(std::memcmp(&c, &before, sizeof c) == 0, "%s = '%s' changed the config", n, v);
+      ConfigObject c(before);
+      SND_CHECK_MSG(!ParseConfigLine(n, v, c.get()), "%s = '%s' accepted", n, v);
+      SND_CHECK_MSG(c.Bytes() == before, "%s = '%s' changed the config", n, v);
     }
     // At the ends of the type: taken.
     snd_config c = NonDefault();
@@ -516,10 +550,9 @@ SND_TEST(IndepOutputProfileReplay, ParseConfigLineRefusesBadValuesOfTheNewMember
   SND_CHECK_EQ(h.max_binaural_voices, 16u);
   for (const char* n : f32s) {
     for (const char* v : badFloats) {
-      snd_config c = NonDefault();
-      const snd_config before = c;
-      SND_CHECK_MSG(!ParseConfigLine(n, v, &c), "%s = '%s' accepted", n, v);
-      SND_CHECK_MSG(std::memcmp(&c, &before, sizeof c) == 0, "%s = '%s' changed the config", n, v);
+      ConfigObject c(before);
+      SND_CHECK_MSG(!ParseConfigLine(n, v, c.get()), "%s = '%s' accepted", n, v);
+      SND_CHECK_MSG(c.Bytes() == before, "%s = '%s' changed the config", n, v);
     }
   }
   snd_config c = NonDefault();

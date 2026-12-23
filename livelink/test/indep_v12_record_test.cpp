@@ -7,7 +7,9 @@
 // "Mid-run": the bank is loaded and the inputs are set before the recording starts (no voice alive then),
 // so that ReproducesRecordedRun() can be true (§7 D-175: from-creation recordings that load a bank carry
 // BankMap records after the start, kReplayBankChanges, which breaks it whatever 1.2 does).
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -294,37 +296,75 @@ SND_TEST(IndepV12Record, HostDefaultsAreReported) {
 
 // replayer.hpp / §9.5: ApplyRecordedOutputConfig copies the four values (non-null) or sets OFF / 0 (null) and
 // leaves every other field as it was.
+//
+// Every byte of snd_config is compared, padding included, so that a field added later is covered too. The object
+// lives in a byte buffer whose bytes all have a defined value: the padding bytes of a snd_config returned by value
+// have none, and two copies of them may differ (clang -O3 did that). Three starts: a config as the hosts make it, and
+// two byte patterns that are each other's complement (a write of any value differs from at least one of them).
+namespace {
+
+using ConfigBytes = std::array<unsigned char, sizeof(snd_config)>;
+
+// Each byte read once and stored through volatile: the result holds one definite value per byte.
+ConfigBytes BytesOf(const snd_config& c) {
+  ConfigBytes out{};
+  const auto* from = reinterpret_cast<const unsigned char*>(&c);
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    volatile unsigned char fixed = from[i];
+    out[i] = fixed;
+  }
+  return out;
+}
+template <class T>
+void PutField(ConfigBytes& b, std::size_t offset, const T& value) {
+  std::memcpy(b.data() + offset, &value, sizeof(value));
+}
+ConfigBytes Applied(const ConfigBytes& base, const ll::RecordOutput* output) {
+  alignas(snd_config) unsigned char object[sizeof(snd_config)];
+  std::memcpy(object, base.data(), sizeof(object));
+  ll::ApplyRecordedOutputConfig(output, reinterpret_cast<snd_config*>(object));
+  ConfigBytes out;
+  std::memcpy(out.data(), object, sizeof(object));
+  return out;
+}
+void CheckSameBytes(const ConfigBytes& got, const ConfigBytes& want, const char* what) {
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    if (got[i] != want[i]) {
+      SND_CHECK_MSG(false, "%s: byte %zu of snd_config is %02x, expected %02x", what, i, got[i], want[i]);
+      return;
+    }
+  }
+}
+
+}  // namespace
+
 SND_TEST(IndepV12Record, ApplyRecordedOutputConfigTouchesOnlyItsFields) {
-  // Copies by memcpy (padding bytes included), so that the byte comparison sees only what the helper changed.
-  snd_config base;
-  std::memset(&base, 0, sizeof(base));
-  const snd_config init = lltest::Config();
-  std::memcpy(&base, &init, sizeof(base));
-  base.binaural_quality = SND_BINAURAL_QUALITY_PINNA;
-  base.output_profile_transition_ms = 123.0f;
-  snd_config c, expect;
-  std::memcpy(&c, &base, sizeof(c));
-  ll::ApplyRecordedOutputConfig(nullptr, &c);
-  SND_CHECK_EQ(c.output_profile_mode, SND_OUTPUT_PROFILE_OFF);
-  SND_CHECK_EQ(c.max_binaural_voices, 0u);
-  std::memcpy(&expect, &base, sizeof(expect));
-  expect.output_profile_mode = SND_OUTPUT_PROFILE_OFF;
-  expect.max_binaural_voices = 0u;
-  SND_CHECK_EQ(std::memcmp(&c, &expect, sizeof(c)), 0);
+  snd_config host = lltest::Config();
+  host.binaural_quality = SND_BINAURAL_QUALITY_PINNA;
+  host.output_profile_transition_ms = 123.0f;
+  ConfigBytes bases[3] = {BytesOf(host), {}, {}};
+  for (std::size_t i = 0; i < sizeof(snd_config); ++i) {
+    bases[1][i] = static_cast<unsigned char>(i * 37u + 1u);
+    bases[2][i] = static_cast<unsigned char>(~bases[1][i]);
+  }
   ll::RecordOutput o{};
   o.kind = ll::kRecordOutput;
   o.configMode = SND_OUTPUT_PROFILE_MANUAL;
   o.maxBinauralVoices = 65535;
   o.binauralQuality = SND_BINAURAL_QUALITY_BASIC;
   o.transitionMs = 10000.0f;
-  std::memcpy(&c, &base, sizeof(c));
-  ll::ApplyRecordedOutputConfig(&o, &c);
-  std::memcpy(&expect, &base, sizeof(expect));
-  expect.output_profile_mode = SND_OUTPUT_PROFILE_MANUAL;
-  expect.max_binaural_voices = 65535u;
-  expect.binaural_quality = SND_BINAURAL_QUALITY_BASIC;
-  expect.output_profile_transition_ms = 10000.0f;
-  SND_CHECK_EQ(std::memcmp(&c, &expect, sizeof(c)), 0);
+  for (const ConfigBytes& base : bases) {
+    ConfigBytes expect = base;
+    PutField(expect, offsetof(snd_config, output_profile_mode), snd_output_profile_mode{SND_OUTPUT_PROFILE_OFF});
+    PutField(expect, offsetof(snd_config, max_binaural_voices), std::uint32_t{0});
+    CheckSameBytes(Applied(base, nullptr), expect, "without an Output record");
+    expect = base;
+    PutField(expect, offsetof(snd_config, output_profile_mode), snd_output_profile_mode{SND_OUTPUT_PROFILE_MANUAL});
+    PutField(expect, offsetof(snd_config, max_binaural_voices), std::uint32_t{65535});
+    PutField(expect, offsetof(snd_config, binaural_quality), snd_binaural_quality{SND_BINAURAL_QUALITY_BASIC});
+    PutField(expect, offsetof(snd_config, output_profile_transition_ms), 10000.0f);
+    CheckSameBytes(Applied(base, &o), expect, "with an Output record");
+  }
 }
 
 // §9.5 limit: a recording started in the middle of a profile transition. The replay snaps to the target before the
