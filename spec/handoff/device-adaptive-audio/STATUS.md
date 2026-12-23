@@ -1291,7 +1291,14 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 141f99d | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0。既知の `-Wnon-virtual-dtor` の警告 1 つ） |
 | 141f99d | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
 | 141f99d | clang 18 Release、全テスト | 統括 | `99% tests passed, 5 tests failed out of 358`（警告 0）。5 節「clang 18 の Release で落ちるテスト」の 5 本（4 本は項目 20 の直し待ち、1 本は独立テストの詰め物の比べ）。`physics_indep_final` はこの回は通った |
-| e609b2f | gcc Debug・ツール込み・clang 18 Debug・gcc Release、全テスト。MinGW。Praesidium | 直しの子セッション（報告） | gcc Debug 358 件、ツール込み 440 件、clang 18 Debug 358 件、gcc Release 358 件とも通った。MinGW は終了コード 0。Praesidium の実物は error、参考の写しは passed（指摘 0、208 単位）。2 つのサニタイザは回している途中（12-23 17:38 UTC の知らせ） |
+| e609b2f / 7ad4242（コードは同じ） | gcc Debug・clang 18 Debug・アドレス検査・スレッド検査・gcc Release・ツール込み、全テスト。MinGW。Praesidium。繰り返し | 直しの子セッション（報告、12-23 19:12 UTC） | gcc Debug・clang 18 Debug・アドレス検査・スレッド検査・gcc Release は 358 件とも、ツール込みは 440 件とも通った。MinGW は終了コード 0（既知の警告 2 つ）。Praesidium の実物は error（Tela のヘッダの包みが無い）、参考の写しは passed（指摘 0、208 単位）。変えた 7 つのバイナリの繰り返し（単独 50 回、4 並列 × 20 回、CI の条件で 50 回、スレッド検査で 10 回）は 0 回。途中で `physics_indep_stall` が gcc Release の負荷ありで 1 回（`:361` の `f.Ok()`。一覧に無い。単独では 35 回とも通過）、`api_indep_runtime_test` と `physics_playback_test` が 1 回ずつ落ちた（既知。単独では 5 回とも通過） |
+| 49e1394（最後の直しの文書 4d748f2 が入っている。コードの変更は `dsp/include/snd/dsp/binaural.hpp` の注釈だけ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358`（スキップ 1、無効 1） |
+| 49e1394 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（無効 4） |
+| 49e1394 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 49e1394 | Praesidium（基準 979a121） | 統括 | error（画面の Tela の単位。これまでと同じ）。参考の写し（合格に数えない）: passed、指摘 0、208 単位 |
+| 49e1394 | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0） |
+| 49e1394 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
+| 49e1394 | clang 18 Release、全テスト | 統括 | `99% tests passed, 5 tests failed out of 358`（警告 0）。141f99d と同じ 5 本、同じ行（項目 20 の直しと、独立テストの詰め物の直しの前） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
