@@ -1372,6 +1372,13 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 11fe712 | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0） |
 | 11fe712 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
 | 11fe712 | clang 18 Release、全テスト | 統括 | `99% tests passed, 1 tests failed out of 358`（警告 0）。落ちたのは `livelink_indep_v12_record_test`（`:313`、`:327`。独立テストの詰め物の比べ。独立テストの子セッションが直す）。項目 20 で落ちていた 4 本は通った |
+| 41765be（独立テストの追加 7976b27 が入っている。コードは 11fe712 と同じ） | gcc Debug、全テスト | 統括 | `99% tests passed, 1 tests failed out of 362`（スキップ 1、無効 1）。落ちたのは `core_binaural_load_test`（`core_binaural_load_test.cpp:188`、`worst <= limits[i]`）。直しの差分への反証のエージェントが同じ機械でビルドしていた。原因は調べている（5 節「負荷がかかると落ちることがあるテスト」の最後、2 回目の直しの項目 34） |
+| 41765be | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（無効 4） |
+| 41765be | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 41765be | Praesidium（基準 979a121） | 統括 | error（画面の Tela の単位。これまでと同じ）。参考の写し（合格に数えない）: passed、指摘 0、213 単位 |
+| 41765be | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 41765be | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（警告 0） |
+| 41765be | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（警告 0）。独立テストの詰め物の比べの直しで、11fe712 で落ちていた 1 本も通った |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
