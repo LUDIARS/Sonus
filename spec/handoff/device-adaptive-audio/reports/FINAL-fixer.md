@@ -113,3 +113,45 @@ MSVC / clang-cl; the Apple glue against the real SDK; any real device; 32-bit bu
 - Item 4: the brief says to extend `OutputStateOfASeqNeverIssuedIsTheOldest`; that test runs with the default heartbeat, so a Ping can take q1 + 1; I added a separate test with a long heartbeat instead.
 - Item 3: `Refresh` also calls `RampSnapshot`. When a bank goes away (slot → none) the re-timed ramps run without TRANSITIONING, as the outgoing slot already did before this change (pre-existing; not changed).
 - Item 1: the optional `p.active = r` in the Refresh path (so the published zero sign follows the cell) was not done: the published sign stays the one of the last real switch until the next one (the smallest change; the -0 publication is an owner decision that stays as it is).
+
+## Item 20: clang 18 Release — the latency offset under FTZ/DAZ (2026-12-23)
+
+Commit 19cd499 (pushed in 11fe712). `core/src/output_profile.cpp` `EffectiveOffset`, changed after package 07 was complete, and a new test in `core/test/core_output_profile_test.cpp`.
+
+**Promise (D-231, `types.h` `latency_offset_seconds`).** With policy DEVICE the player's bits pass through; with DEVICE_PLUS_OFFSET and OFFSET_ONLY the value is profile offset + player offset. The documents did not say what the sum is for subnormals or signed zeros. I chose: the IEEE double sum of the row's float value and the player's double, as computed without FTZ/DAZ (the result every compiler gives in the default floating-point environment, and the one "[-1, 1] passes bit for bit" already implies for DEVICE), and wrote that sentence into D-231.
+
+**Fix.** A player offset that is ±0 or subnormal never goes through floating-point arithmetic: DEVICE returns its bits; a nonzero profile x returns x (x + tiny rounds to x exactly, since x is a float value, |x| ≥ 2^-149, so a double subnormal is far below half an ulp of x; x + ±0 = x); a zero profile returns the player's bits, and two zeros give -0 only when both are -0 (selected on the bits). For a normal player the remaining `profile + player` does not depend on FTZ/DAZ: no input is subnormal (the profile float is converted to double from its bits, so a float subnormal — a normal double — is not read as 0 by a DAZ conversion), and the exact sum is 0 or at least 2^-201 in magnitude, never a subnormal result. There, clang's folding of `DEVICE ? player : profile + player` into `(DEVICE ? -0.0 : profile) + player` is harmless, so nothing relies on the optimiser keeping a branch.
+
+**Proof (clang 18 Release, `-O3`).** On 7ad4242 (before), alone: `indep_core_output_profile_test.cpp:1351: FAILED: s.latency_offset_seconds == x  (lhs: 0, rhs: 4.94065646e-324)` (and :1352); `core_output_profile_test.cpp:960` (2 lines); `api_indep_output_profile_test` `indep_output_profile_test.cpp:494` (2); `livelink_v12_record_test.cpp:1076` (2; :1017 / :1032 in the orchestrator's tree before my added test shifted the lines). After the fix all four pass. New directed test `CoreOutputProfile.LatencyOffsetSumDoesNotDependOnDaz` (3 policies × 7 profile floats × 8 player doubles, expected = the double sum computed on the test thread with DAZ off, checked): without the fix it fails 46 cases in clang Release (e.g. `policy 1, profile 00000000, player 0000000000000001: offset 0000000000000000, expected 0000000000000001` — DEVICE, the clang fold) and 32 cases in gcc Debug (`policy 2, profile 00000000, player 0000000000000001: offset 0000000000000000, expected 0000000000000001` — the sum path: DAZ read a subnormal player, or a subnormal float profile, as 0 on every compiler). So the defect was not only clang's: with DEVICE_PLUS_OFFSET / OFFSET_ONLY and a zero (or subnormal float) profile, a subnormal player offset was published as 0 by gcc too; no existing test covered that case.
+
+**The fifth binary is something else.** `livelink_indep_v12_record_test` (`IndepV12Record.ApplyRecordedOutputConfigTouchesOnlyItsFields`, `:313` / `:327`) fails in clang Release before and after the fix: it `memcmp`s whole `snd_config` copies whose padding (21 bytes that `snd_config_init` leaves unset: 108–111, 172–175, 188–191, 260–263, 292–295, 402) comes from the by-value return of `lltest::Config()`; the product writes only the four fields. An independent test, not mine to change (the orchestrator gave it to the tester's brief).
+
+**Same shape elsewhere (checked by reading the task's diff in `core/src`, `api/compose`, `livelink/src`, `platform/src/common|linux`).** Bits must pass on one path and floating point runs on another, on a thread with FTZ/DAZ or a caller's thread:
+- `core/src/output_profile.cpp`: `SameValue`, `SameFields` (integer only); `RampSnapshot` (`cur == target` with weights 0 / 1 and ramp values in [0, 1]: a decision only, the stored ramp is the value it already had; not a pass-through); `TransitionFrames` (seconds of normal values clamped to [shortFade, 10]; a subnormal authored time is "not authored" by the bit test of `TransitionSeconds`); `OutputTimingLatency` (`(policy != OFFSET_ONLY ? dev : 0.0) + offset`, owner thread, documented as computed in the owner's floating-point mode, `snd_timing` only — not a bit promise; not changed); `ApplyOutputProfileVariant` latency check (`x < -1.0 || x > 1.0`: a subnormal compares as 0 under DAZ, which is in range either way, the same decision); `InitOutputProfile` (bit test).
+- `core/src/output_profile_select.cpp`: `Clamp` (subnormals decided on the bits first; the remaining compares on normals), `BelowZero` (bits).
+- `api/compose/device_info.cpp`: `NotNegative`, `LatencyUsable`, `SameLatency` (bits); `timing_latency_seconds` of `snd_get_output_profile_state` (`dev + offset` on the querying thread: documented as the querying thread's mode, the review accepted it; not changed).
+- `livelink/src`: the recorded offset and `LatencyOffsetOf` / the command check are bits; `ApplyRecordedOutputConfig` copies bits.
+- `buildtool` / `tool` (`OutsideRange`, `ToFloat`, `BuildFloat`): bits for subnormals, integer rounding.
+No other place found where a value promised bit for bit goes through an add.
+
+**Results on 19cd499 (11fe712 for the runs after the push).**
+
+| configuration | result line |
+| --- | --- |
+| gcc 13 Debug | `100% tests passed, 0 tests failed out of 358` |
+| tool-core (gcc) | `100% tests passed, 0 tests failed out of 440` |
+| clang 18 Release (-O3) | `99% tests passed, 1 tests failed out of 358` — only `livelink_indep_v12_record_test` (the padding test above) |
+| clang 18 Debug | `100% tests passed, 0 tests failed out of 358` |
+| gcc Release | `99% tests passed, 1 tests failed out of 358` — `livelink_indep_s7_live_test` (known list; 5/5 alone pass) |
+| tool-core (clang 18) | `99% tests passed, 1 tests failed out of 440` — `api_indep_runtime_test` (known list; 5/5 alone pass) |
+| address + undefined | `100% tests passed, 0 tests failed out of 358` |
+| thread sanitizer | `99% tests passed, 2 tests failed out of 358` — `dsp_test_scalar` and `bank_struct_fuzz_test`, both Timeout (part of the run overlapped the duplicate run described below); rerun alone under ctest: both passed (615.7 s and 542.0 s). Neither binary touches the code of item 20 |
+| MinGW | exit 0 (an incremental rebuild of the changed files; it printed no warning; the two known `-Wnon-virtual-dtor` warnings come from files item 20 did not touch) |
+| Praesidium (real) | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2209}` (Tela) |
+| Praesidium reference (f9ef3ad, never pushed) | passed, findings 0, 208 checks, nativeUnits 208, the same 7 not analysed |
+
+Earlier clang 18 Release run of the fix in a side worktree (f35c486, same code, while asan ran beside it): `core_g1_scene_test` failed once at `core_g1_scene_test.cpp:98: FAILED: us < budget * 0.30` (a CPU budget check; 5/5 alone pass).
+
+Repetitions of `core_output_profile_test` (the only binary item 20 changed): gcc Debug 50 alone 0 failed, 4 parallel × 20 (80) 0 failed; clang 18 Release 20 alone 0 failed; thread sanitizer ×10 0 failed.
+
+Note on the runs: by mistake a second copy of my verification script ran asan, tsan and clang tool-core on the same build directories at the same time as the runs above (I believed it stopped). Its own results (asan: `bank_struct_fuzz_test` timeout; tsan: `dsp_test_scalar` timeout) were made at twice the load and are not counted; the table holds the runs listed, and the timeouts were rerun alone (below).

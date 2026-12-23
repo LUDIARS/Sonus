@@ -164,6 +164,21 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20 で、結果はそのあとの行に書く | 同上 |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
+追加の項目 20（clang 18 の Release で、公開する遅延の補正が FTZ / DAZ に左右されていた。`core/src/output_profile.cpp` の `EffectiveOffset`、19cd499。
+ブランチでは 11fe712 の中）のあとの結果:
+
+| 構成 | 結果の行（そのまま、19cd499 か 11fe712。コードは同じ） |
+| --- | --- |
+| gcc 13 Debug | `100% tests passed, 0 tests failed out of 358` |
+| clang 18 Debug | `100% tests passed, 0 tests failed out of 358` |
+| clang 18 Release（`-O3`） | `99% tests passed, 1 tests failed out of 358`。落ちたのは `livelink_indep_v12_record_test`（`IndepV12Record.ApplyRecordedOutputConfigTouchesOnlyItsFields`、`:313`・`:327`）だけ。テストが値の決まっていない詰め物のバイトを含む `snd_config` を丸ごと比べているためで、製品の欠陥ではない（独立テスト側が直す。`STATUS.md` 5 節） |
+| アドレス + 未定義動作 | `100% tests passed, 0 tests failed out of 358` |
+| スレッド検査 | `99% tests passed, 2 tests failed out of 358`（`dsp_test_scalar` と `bank_struct_fuzz_test` が時間切れ。単独で回し直すとどちらも通った） |
+| gcc Release | `99% tests passed, 1 tests failed out of 358`（`livelink_indep_s7_live_test`、既知の一覧。単独で 5 回とも通った） |
+| ツール込み（gcc） | `100% tests passed, 0 tests failed out of 440` |
+| ツール込み（clang 18） | `99% tests passed, 1 tests failed out of 440`（`api_indep_runtime_test`、既知の一覧。単独で 5 回とも通った） |
+| MinGW-w64 | 終了コード 0 |
+
 e609b2f のその前の版（fd38495、同じコードで、新しい api のテストの死んだ代入 1 か所だけ違う）では、gcc Debug で `api_indep_runtime_test`（既知の一覧）が、
 gcc Release で `physics_playback_test`（既知の一覧）と `physics_indep_stall`（`indep_stall_test.cpp:361` の `f.Ok()`。単独で 35 回とも通った。physics は 979a121
 から変わっていない。負荷で落ちたもので、原因は分からない）が 1 回ずつ落ちた。1762f09（同じコード）のツール込みでは `physics_indep_final`（既知の一覧。979a121 でも落ちる）が落ちた。
