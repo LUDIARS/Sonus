@@ -1,17 +1,23 @@
 // Parametric binaural renderer (spec 3.4, FINAL F8 / seam S10): one mono input
 // (a weighted mix of several channels), two ears out, direction and distance as
-// parameters. Data free: no HRTF set, no table from a library or a paper.
+// parameters. No HRTF set and no code from a library.
 //
-// Every constant below is a Sonus-defined value. The structure follows public
-// textbook models: the Woodworth ITD on the lateral angle, a first-order
-// head-shadow shelf per ear with an incidence-dependent zero, a first-order
-// rear shelf, a short pinna-echo FIR, and a broadband near-field ILD. The
-// head-shadow form (1.05 + 0.95 cos(1.2 theta), minimum at 150 deg) and the
-// pinna-echo structure were taken over from the published structural model of
-// Brown & Duda (1998) only as far as secondary sources describe it; the
-// numbers are Sonus-defined and no agreement with the paper is claimed.
-// They are tuning values (FINAL O10): change them only together with the
-// analytic tests in dsp/test/binaural_test.cpp.
+// The structure follows public textbook models: the Woodworth ITD on the
+// lateral angle, a first-order head-shadow shelf per ear with an
+// incidence-dependent zero, a first-order rear shelf, a short pinna-echo FIR,
+// and a broadband near-field ILD. The head-shadow form (1.05 + 0.95 cos(1.2
+// theta), minimum at 150 deg) and the pinna-echo structure follow the published
+// structural model of Brown & Duda (1998) as secondary sources describe it.
+// Where the constants come from: the values came from the WP-04 brief. The
+// pinna-echo coefficients (kPinnaRho, kPinnaA and kPinnaB in samples at
+// 44.1 kHz, and kPinnaD = 0.85 / 0.35) appear to be the Brown & Duda (1998)
+// pinna-model values as a secondary source reproduces them: two of the five
+// rows were compared there, the original paper was not checked, and no Structor
+// review record exists for them. The owner decided on 2026-12-23 to keep these
+// values, with the source stated (owner decision O18; no other outside source
+// was consulted). The other constants are
+// Sonus-defined. All of them are tuning values (FINAL O10): change them only
+// together with the analytic tests in dsp/test/binaural_test.cpp.
 //
 // Deliberately NOT modelled: individual HRTFs, concha / ear-canal resonance,
 // shoulder and torso reflection, room reflections, frequency-dependent ITD,

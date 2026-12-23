@@ -2,8 +2,8 @@
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
 - 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）、基準 979a121（この作業を始めた時点の main）
-- 報告したコミット: コードは 2cf6b7c（このあとのコミットは文書と `STATUS.md` だけ）。3 節の各行にもコミットを書く
-- 日付: 2026-12-05
+- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中。そのあとのコミットは文書と `STATUS.md` だけ、または 3 節に書いた追加の直し）。3 節の各行にもコミットを書く
+- 日付: 2026-12-05（最後の直しの分は 2026-12-23）
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
   サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
 - 確かめた人: この報告を書いたセッション（12 の実装）が、下のコマンドを自分で回した。ほかのセッションの報告にだけある結果は「確認済み」に入れていない。
@@ -42,7 +42,8 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | バンクを外したとき | 確認済み（状態）。音の段差は記録だけ | `Acceptance.BankUnloadFallsBack`: 組み込みのヘッドホンに戻り、バイノーラルのまま（状態を検査）。スナップショットの寄与は切り替えの時間を待たずに消える（ブロックどうしの差の最大 7.69〜8.03 dB、20 回。イベントがブロックのどこで始まるかで変わる。サンプルの段差の最大は音そのものの最大と同じ 0.020370、無音のブロック 0。段差と無音は検査していない、記録だけ） |
 | | サラウンド: 手順とフラグ | 確認済み（モック） | 既定の 2 チャンネルの描画では後方へ配置しない（`SURROUND_FALLBACK`）。照会して `output_channels` 6 / 8 で作り直すと `SURROUND_ACTIVE` で後方から鳴る: `Acceptance.SurroundNeedsAWideRender`、`api_output_profile_test`（`SurroundRecipe`） |
 | | サラウンド: Linux（ALSA）のバックエンドが配置を公開しないこと | 確認済み | ALSA のバックエンドが公開するマスクは 0（配置は不明）: `platform_alsa_test`（`Alsa.OpenPublishesTheDeviceInfoOnce`）、`platform_indep_device_kind_test`（`IndepDeviceKind.AlsaRows`）。そのためどちらのフラグも立たず、手順は作り直さない。オーナーの決定 O16（6.2） |
-| | サラウンド: Linux の実物のカードと、後方への配置が描画のチャンネル数だけで決まること | 未確認 | 実物のカードでは動かしていない。後方への配置は `core/src/sys_render.cpp` から読んだことで、テストでは確かめていない |
+| | サラウンド: 後方への配置は描画のチャンネル数だけで決まる（報告された配置には左右されない） | 確認済み（モック） | `tests/integration/indep_device_profile_acceptance_spatial_test.cpp`（`RearPlacementFollowsTheRenderOnly`） |
+| | サラウンド: Linux の実物のカード | 未確認 | 実物のカードでは動かしていない。ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE、7.1 は SL SR を足す）を取る PCM（surround51 / surround71、HDA と HDMI のカーネルの標準のマップ、PulseAudio / PipeWire の `default`）では、6 / 8 チャンネルの描画の後ろの音がセンターと LFE に出る（O17、6.2。5.4 の表） |
 | | サラウンド: 実際の 5.1 / 7.1 の機器 | 未確認 | 5 節 |
 | | 実機の抜き差し | 未確認 | 5 節 |
 | ヘッドホンのときバイノーラルで鳴り、予算内に収まる | 種類がヘッドホン・ヘッドセット・Bluetooth ヘッドホンと分かったとき | 確認済み（モック） | `Acceptance.BinauralOnHeadphones`（ヘッドホン。右の音で右耳が 0.667 ms 先）、`api_indep_output_profile_test`（`BinauralFallbackConditions`、ヘッドセットの場合）、`core_output_profile_select_test`（`BuiltinTableAllKindsAndLayouts`: HEADPHONES・HEADSET・BLUETOOTH_HEADPHONES がバイノーラル）、`api_output_profile_test`（`SwitchesWithoutAnyCallback`: Bluetooth ヘッドホン）、`integration_indep_output_profile_pipeline_test`（接続の条件の付いた行）、`core_binaural_test`、`dsp_test` / `dsp_test_scalar` の `Binaural.*` |
@@ -67,7 +68,9 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 システムを記録するテストはこれだけ。ほかに記録と再生を確かめているもの（どれもこの環境で通った。3 節）: `livelink_v12_record_test`
 （`ReplayDoesNotDependOnTheHostDefaults`、`MidRunRestoresTheProfileInputs`、`StartStateDeviceOverrideIsReplayed`、`EachOfTheFourConfigValuesIsCompared` ほか）、
 `livelink_indep_v12_record_test`、`livelink_indep_v12_start_test`、ツール込みの構成の `tool_replay_test`（`ReplayConfigCarriesTheRecordedOutputProfileConfig`、
-`MidRunReplaySettlesTheProfileAfterLoadingTheBanks`）。
+`MidRunReplaySettlesTheProfileAfterLoadingTheBanks`）。`Acceptance.Replay` の記録は作った直後の既定の入力から始まるので、再生の開始時の状態の
+命令（livelink-protocol.md §9.5）の道を通らない。その道を受け持つのはライブリンク 1.2 のテスト `livelink_v12_record_test`・
+`livelink_indep_v12_record_test`・`livelink_indep_v12_start_test` で、`Acceptance.Replay` ではない。
 
 ## 2. 依頼や指示書と違うところ
 
@@ -83,7 +86,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | 4 | 機器ごとのプロファイル（スナップショットを含む） | 組み込みはスナップショットを持たない。バンクの行はスナップショットを指せる | スナップショットはプロジェクトのバスを指すバンクの行（D-227） | — |
 | 5 | サラウンドの機器では後方へ配置する | 条件つき。4 / 6 / 8 チャンネルで作ったときだけ。照会して作り直す手順（README） | 描画のチャンネル数は `snd_create` で決まる（D-232、O14） | 作る前の照会か自動の作り直しを足す |
 | 6 | バイノーラル | `IDspEffect` ではなく core の描画段 | エフェクトの IF は方向を受け取れない（D-237） | — |
-| 7 | HRTF | データを使わない。データ不要のモデル | 外部のデータを持ち込まない（D-236、O10） | Structor を通して HRTF のデータを持ち込む |
+| 7 | HRTF | データを使わない。データ不要のモデル | HRTF のデータは持ち込まない（D-236、O10）。耳介の反射の係数の出どころは O18（未確認。オーナーが 2026-12-23 に値を残すと決めた） | Structor を通して HRTF のデータを持ち込む |
 | 8 | 外部の値は Lorica で検査する（依頼の 5 節） | Lorica を足していない。境界の小さな純関数で検査 | 依存表は凍結、サードパーティは libopus だけ（D-56、O12） | 依存表と D-56 を変えて Lorica を足す |
 | 9 | （コマンド） | コマンド種別を足さず予約欄の variant | 1.2 の core が知らない variant を捨てる（D-229） | — |
 | 10 | 機器の種類を見分ける | 形を推測しない。Bluetooth（A2DP / LE）と USB は `BLUETOOTH` / `EXTERNAL_DAC`、自動ではバイノーラルにしない | 推測で決めない（依頼の 5 節、D-221、O5） | 組み込みの表の 1 行（`BLUETOOTH` → バイノーラル）を変える |
@@ -112,8 +115,10 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | --- | --- | --- | --- | --- |
 | 03 のテスト | 03 は「新しいテストは無い」 | OS の型が要らない判断を Linux でコンパイルできるヘッダの純関数にし、`platform_os_glue_logic_test` を足した | この環境で確かめられる範囲を広げる | — |
 | Apple の「失った」状態（03） | — | 失っている間は CHANGED も公開もしない。開き直し / 初期化し直しに成功したときだけ、公開 → CHANGED → 再開。iOS で媒体のサービスを失っている間の理由 7 は何も出さない。iOS は媒体のサービスを失うたびに LOST（979a121 と同じ。macOS は繰り返さない） | S2、D-62 の決まりを厳しいほうで | — |
-| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した | 戻す |
-| `UNVERIFIED(` の印（03） | — | `platform/src/apple/coreaudio_output_device.cpp` の 289〜292 行あたりのコメント（読んでいる間の変化が `AddPropertyListener` のあとで届くことに頼る）に印が無い。最後の差分全体への反証のあとの直しで足す予定。5 節に行を足した | — | — |
+| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する。(a) macOS: 機器を失っている間、形式の枝は CHANGED を出さない。(b) iOS: 媒体のサービスを失っている間、経路の変化では何も出さず、何も公開しない（979a121 では理由 1・2・4・8 とチャンネルの切り替えで CHANGED、理由 7 で LOST）。(c) macOS（既定に従うとき）と iOS: 初期化し直し（Reconfigure）に失敗したあと、同じチャンネル数の変化でもユニットを初期化し直す（成功: CHANGED と再開。失敗: もう一度 LOST。979a121 では CHANGED を出し、ユニットは止まったまま）。(d) iOS: 割り込みが ShouldResume で終わったときと、割り込みのあとの `Start()` で、機器を失っている間はユニットを起こさない（RESUMED は出す。機器が戻ったときに起こす）。失っていないときは、ユニットを起こせたときだけ SUSPENDED を終えて RESUMED を出す（起こせなければ何も出さず、`Start()` は false。979a121 では失っていてもユニットを起こし、割り込みの終わりでは起こせなくても RESUMED を出した。最後の差分全体への反証の platform-4） | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した。(d) はコードの「失った機器は戻ったときに始める」に合わせた | 戻す |
+| `UNVERIFIED(` の印（03、最後の直し） | — | 最後の差分全体への反証のあとの直しで 7 つ足した（33 から 40）: `coreaudio_output_device.cpp:293`（読んでいる間の変化が先に足したリスナーに届く）と `:522`（作り直しの道の同じ事実）、`:492`（既定の切り替えで AUHAL の CurrentDevice がもう新しい機器を指す。O20）、`:322`・`:436`（iOS の割り込みの終わりと `Start()` の呼ぶ所）、`wasapi_endpoint_info.cpp:140`（接続先の部品の端子 0 が端点を表す）、`wasapi_notification_client.cpp:64`（「スピーカーの構成」・端子の用途の変更・名前の変更が 4 つの鍵のどれかで、開いた端点の `IMMDevice::GetId` と同じ id で届く）。5 節の表の行に場所を書いた | — | — |
+| apple-2 の直し（03）のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | macOS で機器を読む前に通知を登録する直し（apple-2）には、直しが無いと落ちるテストが無い。この決まりの例外。Apple のグルーはこの環境ではコンパイルできず、統括がブランチの外の偽の HAL で動かしただけなので、未確認のまま | Apple の SDK が無い | 実機（5.2 の `coreaudio_output_device.cpp:293` の行）で確かめる |
+| 最後の差分全体への反証のあとの直し（2026-12-05） | — | パッケージが完了したあとにコードを変えた: core-3（`core/src/output_profile.cpp` の `SameFields`: ±0 の符号だけの書き込みは切り替えにしない。07 のあと）、livelink-1（同じファイルの `RampSnapshot`: 切り替えのたびに、落ち着いていないプロファイルのスナップショットのランプを全部この切り替えの時間で引き直す。07・10 のあと）、api-2（`api/compose/device_info.cpp` の遅延の比べを「ビット列が同じか、両方 0」にする。DAZ に左右されない。05・10 のあと）、livelink-3（`livelink/src/client.cpp` の `AgeOf`: 次に出す seq も出していない seq として一番古い。10 のあと）、tooling-1（ビルドの範囲の検査を `snd/buildtool/float_conversion.hpp` に出し、ツールの `BuildFloat` が同じ範囲で断る。09・11 のあと）、tooling-2（19d の `Refresh` の行のテストを足した。コードは変えない）、platform-4（上の (d)。03 のあと）。どれにも、直しが無いと落ちるテストがある（`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md`） | 反証の指摘 | — |
 | 選択の入力（07） | — | 手動の選択で種類もプロファイルも 0 のときは「何もしないプロファイル」も持つ。記録のフラグに Neutral（8）を足した | 「今のものを保つ」を記録で表すため | — |
 | 出力段の入れ替え（07） | — | 効きが 0 になるちょうどのフレームで入れ替える | 段差を出さない | — |
 | 5.1 → 4.0 の畳み込み（08） | 文書に無い | `pan.hpp` の決まりから導いた係数（サラウンドは後ろの組に 1、センターは L / R に 1/√2、LFE は捨てる） | 決まりを写した | 係数を変える |
@@ -142,21 +147,38 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 
 ## 3. 実行したコマンドと結果
 
-すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。コードは 2cf6b7c（`Acceptance.Replay` と待ちの直しを足したコミット）。そのあとのコミットは
-文書と `STATUS.md` だけで、コードは同じ（報告の先頭は 6 節のあとの「報告のコミット」）。**この報告を書いたセッションが自分で回した。** CI
-（`.github/workflows/ci.yml` の 5 つのジョブ: gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らない
-ので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
+すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。**この報告を書いたセッションが自分で回した。** CI（`.github/workflows/ci.yml` の 5 つのジョブ:
+gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
 
-| 構成 | コマンド | 結果の行（そのまま、2cf6b7c） | 数 |
+最後の差分全体への反証のあとの直し（2026-12-23）。コードは e609b2f（ブランチでは 7ad4242 = e609b2f + 統括の文書のコミット）:
+
+| 構成 | コマンド | 結果の行（そのまま） | 数 |
 | --- | --- | --- | --- |
-| gcc 13 Debug | `cmake -S . -B build -G Ninja` → `ctest --test-dir build -j4` | `100% tests passed, 0 tests failed out of 358` | 登録 359（うち無効 1）。ctest の母数 358 = 実行 357 + スキップ 1 |
-| clang 18 Debug | `-B build-clang -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | `100% tests passed, 0 tests failed out of 358` | 同上 |
-| アドレス + 未定義動作 | `-B build-asan -DSND_SANITIZE=address,undefined` | `100% tests passed, 0 tests failed out of 358` | 同上 |
-| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | `100% tests passed, 0 tests failed out of 358` | 同上 |
-| gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358` | 同上 |
-| ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440` | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
-| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（2cf6b7c で組み直した: `[4/4] Linking CXX static library livelink/libsonus_livelink.a`。99e1bf1 からこの 2 つのターゲットのソースは変わっておらず、変異を戻したファイルの時刻で組み直しただけ）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
+| gcc 13 Debug | `cmake -S . -B build -G Ninja` → `ctest --test-dir build -j4` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 登録 359（うち無効 1）。ctest の母数 358 = 実行 357 + スキップ 1 |
+| clang 18 Debug | `-B build-clang -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 同上 |
+| アドレス + 未定義動作 | `-B build-asan -DSND_SANITIZE=address,undefined` | `100% tests passed, 0 tests failed out of 358`（7ad4242） | 同上 |
+| スレッド検査 | `-B build-tsan -DSND_SANITIZE=thread` | `100% tests passed, 0 tests failed out of 358`（7ad4242） | 同上 |
+| gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 同上 |
+| ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440`（e609b2f） | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
+| MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（7ad4242）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
+| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20 で、結果はそのあとの行に書く | 同上 |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
+
+e609b2f のその前の版（fd38495、同じコードで、新しい api のテストの死んだ代入 1 か所だけ違う）では、gcc Debug で `api_indep_runtime_test`（既知の一覧）が、
+gcc Release で `physics_playback_test`（既知の一覧）と `physics_indep_stall`（`indep_stall_test.cpp:361` の `f.Ok()`。単独で 35 回とも通った。physics は 979a121
+から変わっていない。負荷で落ちたもので、原因は分からない）が 1 回ずつ落ちた。1762f09（同じコード）のツール込みでは `physics_indep_final`（既知の一覧。979a121 でも落ちる）が落ちた。
+
+Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple の SDK は無い。作業用のディレクトリに自分で書いた型と関数の宣言だけの代わりのヘッダ
+（Apple のヘッダの写しではない。木には入れていない）を置いて、gcc 13 と clang 18 の `-fsyntax-only -Wall -Wextra -Wshadow`（clang は `-Werror` も）で、macOS の枝
+（`TARGET_OS_IPHONE` 0）と iOS の枝（1）の両方を通した。警告もエラーも無い。リンクも実行もしていないので、判定は「未確認」のまま（型と関数の形は本物の SDK と照合していない）。
+
+12 の報告の時点（2cf6b7c）の結果:
+
+| 構成 | 結果の行（そのまま、2cf6b7c） |
+| --- | --- |
+| gcc 13 Debug、clang 18 Debug、アドレス + 未定義動作、スレッド検査、gcc Release | どれも `100% tests passed, 0 tests failed out of 358` |
+| ツール込み | `100% tests passed, 0 tests failed out of 440` |
+| MinGW-w64 | 終了コード 0（`[4/4] Linking CXX static library livelink/libsonus_livelink.a`。警告は上と同じ 2 件） |
 
 失敗したもの: 2cf6b7c の 6 構成では無い。前の版（99e1bf1）では clang 18 で `physics_playback_test`（`PhysicsPlayback.HeldEmitterWaitsForTheSystem`、
 `physics/test/physics_playback_test.cpp:391` の `w.ok`。負荷で落ちることがあるテストの一覧にある）が 1 回落ち、単独で 5 回中 5 回通った。
@@ -197,7 +219,21 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。
 main が 979a121 の先へ進んだため）。
 
-**本当の実行**（2cf6b7c）。結果の行（そのまま）:
+**最後の直しの本当の実行**（e609b2f、作業ツリーはきれい）。結果の行（そのまま）:
+
+```
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2959}
+```
+
+原因は下の 2cf6b7c と同じ（Tela のヘッダの包みがこの環境に無い。Revisor の写しの外で `scan.mjs` の例外を表示させると `header package not installed on inspection host`）。
+
+**最後の直しの、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じで、e609b2f のコードの写しの中でコミットした 086ed37、push していない）:
+`status` passed、指摘 0、検査 208 本が通った、`nativeUnits` 208、`nativeScope` changed、`durationMs` 1090547。`coverage.nativeNotAnalyzed` は下と同じ 7 本
+（Windows と Apple の単位）。この参考の実行の 1 回目（同じコードの前の版）は、新しい api のテストの死んだ代入（`deadcode.DeadStores`、`api_output_device_test.cpp:1312`）
+で `failed` になったので、その行を直した（e609b2f に入っている）。テストを回しながら回した 1 回は、1 つの単位が `terminated`（時間切れ）で `error` になったので、ほかに何も
+動かしていないときに回し直した。
+
+**12 の報告の時点の本当の実行**（2cf6b7c）。結果の行（そのまま）:
 
 ```
 {"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2570}
@@ -244,10 +280,10 @@ README の「出力機器の種類の確認（実機）」の表。
 | Bluetooth ハンズフリー | BLUETOOTH_HEADSET | 未確認 |
 | Bluetooth スピーカー | BLUETOOTH_SPEAKER か BLUETOOTH | 未確認 |
 | 5.1 に設定した端点 | 配置 SURROUND_5（PhysicalSpeakers のマスク） | 未確認 |
-| 再生中に「スピーカーの構成」を変える | CHANGED が 1 つ、情報が新しくなる | 未確認 |
-| 1 つの端点に端子が複数ある機器（前面と背面のヘッドホン端子など） | 端子 0 の種類と接続（端子の数と、どれが端子 0 かを書き留める）。対応する `UNVERIFIED(` の印は、最後の差分全体への反証のあとの直しで足す | 未確認 |
-| 再生中に端子の用途を変える（ドライバの設定でライン出力 ↔ ヘッドホン） | CHANGED で新しい種類、または LOST のあと開き直し（どちらの通知が来たかを書き留める）。対応する `UNVERIFIED(` の印は、同じく最後の直しで足す | 未確認 |
-| 開いて止めている間に同じ変更 | 250 ms ほどで変化が出る（通知の端点 id のハッシュが `IMMDevice::GetId` と同じか）。「止めている」はプログラムが `snd_suspend` を呼んだ状態（README のプログラムは呼ばないので、足す）。CHANGED の行が答えになる | 未確認 |
+| 再生中に「スピーカーの構成」を変える | CHANGED が 1 つ、情報が新しくなる（`OnPropertyValueChanged` に 4 つの鍵のどれかで届くか。`UNVERIFIED(not run on Windows)`、`wasapi_notification_client.cpp:64`） | 未確認 |
+| 1 つの端点に端子が複数ある機器（前面と背面のヘッドホン端子など） | 端子 0 の種類と接続（端子の数と、どれが端子 0 かを書き留める）。`UNVERIFIED(not run on Windows)`、`wasapi_endpoint_info.cpp:140` | 未確認 |
+| 再生中に端子の用途を変える（ドライバの設定でライン出力 ↔ ヘッドホン） | CHANGED で新しい種類、または LOST のあと開き直し（どちらの通知が来たかを書き留める）。`UNVERIFIED(not run on Windows)`、`wasapi_notification_client.cpp:64` | 未確認 |
+| 開いて止めている間に同じ変更 | 250 ms ほどで変化が出る（通知の端点 id のハッシュが `IMMDevice::GetId` と同じか。`wasapi_notification_client.cpp:64` の印）。「止めている」はプログラムが `snd_suspend` を呼んだ状態（README のプログラムは呼ばないので、足す）。CHANGED の行が答えになる | 未確認 |
 | サウンドの設定で端点の名前を変える（止めている間、動いている間） | CHANGED が 1 つ、新しい名前（README のプログラムで分かる）。届く PROPERTYKEY は何か（開発者向けの行: `wasapi_notification_client.cpp` の `OnPropertyValueChanged` に表示かブレークポイントを置く） | 未確認 |
 | 読み直しの起き方 | 動いているストリームではバッファを満たしたあとだけ。ストリームが無いときは通知の時点か 250 ms の残りのあと | 未確認 |
 | プロパティの読み直しの時間（`Stats().infoRefreshMaxNs`）を周期と比べる。性質がばたつく間の途切れ（1 秒に 4 回まで）。開発者向けの行: `infoRefreshMaxNs` は内部の `PlatformOutputDevice::Stats()` にあり、`snd_stats` には無い（platform のテストのプログラムか、デバッガで読む） | 周期より十分短い | 未確認 |
@@ -273,9 +309,10 @@ README の「出力機器の種類の確認（実機）」の表。
 | AirPlay | NETWORK | 未確認 |
 | Audio MIDI 設定のスピーカー構成の変更 | PreferredChannelLayout の通知 → CHANGED、新しい配置 | 未確認 |
 | HAL が DataSource / PreferredChannelLayout の通知を出力のスコープで呼ぶか（`UNVERIFIED(HAL calls the listener …)`、`macos_device_watch.cpp:20`） | 呼ぶ | 未確認 |
-| 読んでいる間の変化が `AddPropertyListener` のあとで届くか（`coreaudio_output_device.cpp` 289〜292 行あたりのコメント。印はまだ無い） | 届く（開く途中でヘッドホンを挿すと、開いたあとに CHANGED） | 未確認 |
+| 読んでいる間の変化が `AddPropertyListener` のあとで届くか（`UNVERIFIED(not built, not run on a Mac)`、`coreaudio_output_device.cpp:293`。同じ事実に頼る作り直しの道は `:522` の印） | 届く（開く途中でヘッドホンを挿すと、開いたあとに CHANGED。選んだ機器を抜いて挿し直す途中で変えても同じ） | 未確認 |
+| 既定に従っていて既定の出力を切り替える（成功、再生中）。新しい機器は DefaultOutput の AUHAL の `kAudioOutputUnitProperty_CurrentDevice` から読む（`UNVERIFIED(not run on a Mac)`、`coreaudio_output_device.cpp:492`。O20） | 新しい種類と名前を公開してから CHANGED。そのあとの新しい機器のデータソースや配置の変化でも CHANGED | 未確認 |
 | FourCC・ラベル・ビットを SDK と照合（`UNVERIFIED(Core Audio transport FourCCs)`・`UNVERIFIED(Core Audio data source FourCCs 'ispk' / 'hdpn')`・`UNVERIFIED(AudioChannelLabel values)`・`UNVERIFIED(kAudioChannelLabel_Mono = 42)`（`device_kind.cpp:354`・`:375`・`:430`・`:466`）、`UNVERIFIED(kAudioChannelBit_* / kAudioChannelLabel_* names and positions)`（`macos_devices.cpp:59`）） | 一致し、ファイルがコンパイルできる | 未確認 |
-| ビルドしていない経路（`UNVERIFIED(not built: no Apple SDK here)`: `coreaudio_output_device.cpp:139`・`:230`・`:445`・`:468`、`macos_devices.cpp:103`・`:230`） | コンパイルでき、読み合わせどおりに動く | 未確認 |
+| ビルドしていない経路（`UNVERIFIED(not built: no Apple SDK here)`: `coreaudio_output_device.cpp:139`・`:230`・`:461`・`:484`、`macos_devices.cpp:103`・`:230`） | コンパイルでき、読み合わせどおりに動く | 未確認 |
 | 選んだ機器を抜く（LOST）→ どれかの機器のレートやバッファの大きさを変える → 同じ UID で挿し直す | 失っている間は何も出ない。戻ったら公開、CHANGED、再生 | 未確認 |
 | 既定に従っていて、形式を設定できない機器へ既定が替わる（LOST）→ 同じチャンネル数の機器へ既定が替わる | 初期化し直し、公開、CHANGED、再生（無音のまま CHANGED を出さない） | 未確認 |
 | 選んだ機器で、既定の変化とレートの変化が同じ通知で届く（R-5） | レートの変化で CHANGED | 未確認 |
@@ -295,6 +332,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 媒体のサービスを失う → リセットの前に経路が変わる → リセット | 失っている間は何も出ない。リセットのあと公開、CHANGED | 未確認 |
 | 経路の変化でチャンネルの切り替えに失敗（LOST）→ 同じチャンネル数の経路の変化 | 初期化し直し、公開、CHANGED、再生。そのあとの経路の変化もまた公開される | 未確認 |
 | 出力が複数 | MULTIPLE_OUTPUTS（5 つ以上なら UNKNOWN） | 未確認 |
+| 割り込み（電話など）が ShouldResume で終わる、媒体のサービスを失っている間に終わる、割り込みのあとにアプリが `Start()` を呼ぶ（`UNVERIFIED(not built: no Apple SDK here)`、`coreaudio_output_device.cpp:322`・`:436`。判断は `IosResumePlan`、`platform_os_glue_logic_test` の `IosResumeAfterInterruption`） | 失っていなければユニットを起こし、起きたら RESUMED（起きなければ何も出さず SUSPENDED のまま）。失っている間はユニットを起こさずに RESUMED、機器が戻ったときに起こす | 未確認 |
 | `AVAudioSessionPort*` の名前と使える版（`UNVERIFIED(AVAudioSessionPort* names and availability)`・`UNVERIFIED(not built: no Apple SDK here): FillRoute`、`ios_audio_session.mm:48`・`:77`。`UNVERIFIED(AVAudioSessionPort set)`、`device_kind.cpp:397`） | SDK と一致 | 未確認 |
 | `channelLabel` の型（`UNVERIFIED(AVAudioSessionChannelDescription.channelLabel is a Core Audio AudioChannelLabel)`、`ios_audio_session.mm:91`） | Core Audio の AudioChannelLabel | 未確認 |
 | `.mm` が `-fobjc-arc -Wall -Wextra -Werror` でコンパイルできる、`@available` の経路 | 通る | 未確認 |
@@ -304,6 +342,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 機器・場面 | 期待する種類 | 結果 |
 | --- | --- | --- |
 | どの機器でも: 配置 | UNKNOWN（マスク 0。ALSA のバックエンドはチャンネルマップを読まない。O16） | 未確認 |
+| どの機器でも: 6 / 8 チャンネルの描画のチャンネルの順 | ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。標準の順（FL FR RL RR FC LFE [SL SR]）の PCM（surround51 / surround71、HDA と HDMI、PulseAudio / PipeWire の `default`）では後ろの音がセンターと LFE に出る。WAVE の順を取る PCM（USB Audio Class など）を書き留める（O17） | 未確認 |
 | HDA のアナログ出力（`hw:`） | UNKNOWN（ヘッドホン端子の状態は読まない、O15） | 未確認 |
 | `hdmi:` と HDA の HDMI の `hw:` | HDMI（PCM の id が "HDMI n" か。`UNVERIFIED(driver PCM id)`、`device_kind.cpp:567`） | 未確認 |
 | USB DAC の `hw:` | EXTERNAL_DAC、接続 USB | 未確認 |
@@ -325,7 +364,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | Tela の「出力プロファイル」のタブ（`tool/ui/src/output_profiles_view.cpp`） | ビルドでき、表・警告・機器のふりが動く | 未確認（ビルドしていない） |
 | Praesidium の Windows / Apple の単位、Tela の単位 | passed | 未確認（4 節） |
 
-`UNVERIFIED(` の印は、この報告を書いたコミットで 33 か所ある（`grep -rn "UNVERIFIED(" --include=*.cpp --include=*.hpp --include=*.mm --include=*.h .`）。
+`UNVERIFIED(` の印は、最後の直しのコミットで 40 か所ある（`grep -rn "UNVERIFIED(" --include=*.cpp --include=*.hpp --include=*.mm --include=*.h .`）。
 上の表の行が全部を覆っている（`device_kind.cpp:3` はファイルの頭の説明で、ほかの行を指す）。
 
 ## 6. 残った穴と、オーナーに決めてほしいこと
@@ -339,11 +378,23 @@ README の「出力機器の種類の確認（実機）」の表。
 - サラウンドへの配置は 4 / 6 / 8 チャンネルの描画が要る（O14）。ゲームの途中でサラウンドの機器が現れたときも同じ。
 - Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。`SURROUND_FALLBACK` / `SURROUND_ACTIVE` は立たず、README の手順は
   作り直さない。OS のバックエンドが動いている間はゲームが配置を報告することもできない（O3）。後方への配置は描画のチャンネル数だけで決まる
-  （コードから読んだこと）ので、ゲームが自分で `output_channels` を 6 / 8 にする。チャンネルマップを読むかは O16。
+  （モックで確かめた）が、ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネル
+  マップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE [SL SR]。surround51 / surround71、HDA と HDMI、PulseAudio / PipeWire の
+  `default`）の PCM では、6 / 8 チャンネルで作っても後ろの音がセンターと LFE に出る。6 / 8 チャンネルで作って意味があるのは WAVE の順を取る
+  PCM（たとえば USB Audio Class の機器。確かめていない）だけ。チャンネルマップを読むかは O16、チャンネルの順は O17。
 - 途中から始めた記録は、プロファイルの入力は戻すが、core のほかの状態と同じく、記録の前に鳴っていたものは戻さない（C-04）。
 - Windows / macOS / iOS の実機での動きのすべて（WASAPI のプロパティの読み直しが描画スレッドで掛かる時間を含む）。
 - MSVC / clang-cl のビルド。32 ビットのビルドと実行。Tela の画面。聞こえ方。Bluetooth の遅延の正しさ。サラウンドの端点で 2 チャンネルのストリームを OS がどう変換するか。
 - Linux の機械での Praesidium による Windows / Apple の単位の解析。
+
+確かめていないこと（テストが無いもの）:
+
+- M19: 値を当てる側が、断られた `RevertCell` に `SND_OK` と答える変異（`livelink/src/value_applier.cpp:298`〜`:301`）は、どのテストも捕まえない。
+  livelink-protocol.md §9.6 の「書き戻しを断った」答えは、プロトコルからは届かない（書き戻しの記録はライブの書き込みが成功したあとにしか無く、
+  バンクの読み直しや取り外しはその前に記録を消す）。テストは足していない（統括の判断。`STATUS.md` 5 節）。
+- macOS で機器を読む前に通知を登録する直し（apple-2）には、直しが無いと落ちるテストが無い（2.3）。
+- 新しいツールの書くバグ報告の設定の文には段階 3 と 1.3 の行があり、979a121 のツールはそういう報告を断る（"bad config line"。11 の指示書の
+  とおり。`tool/include/snd/tool/recording_report.hpp` の注釈）。
 
 知っておくこと（誤りではなく、決めた作りから出ること。数は `STATUS.md` 5 節の反証の結果から）:
 
@@ -353,7 +404,7 @@ README の「出力機器の種類の確認（実機）」の表。
 - 遅れたチャンクの保留が解けるときの小さな段差は main のパンでも起きるが、バイノーラルでは 1.4 倍ほど大きい（06 の反証の結果。D-237）。
 - 仮想スピーカーの経路では `snd_binaural_info` の `voice_limit`・`voices_binaural`・`voices_full` は 0（ボイス単位のバイノーラルは動かない。D-237）。
 
-### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15 と、12 で足した O16。どれも既定のまま）
+### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15、12 で足した O16、最後の反証で足した O17〜O20。どれも既定のまま）
 
 | # | 決めること | 既定（今のコード） |
 | --- | --- | --- |
@@ -366,13 +417,17 @@ README の「出力機器の種類の確認（実機）」の表。
 | O7 | ライブリンク 1.2 の機器のふり | 入れた |
 | O8 | スナップショットの重ね方 | `min(1, ゲーム + プロファイル)` |
 | O9 | プロファイルが変わったときのコールバック | 足していない |
-| O10 | バイノーラルの定数 | Sonus が決めた値（あとで聞いて調整）。バスのエフェクト版は無い |
+| O10 | バイノーラルの定数 | 04 の指示書の値（あとで聞いて調整）。バスのエフェクト版は無い。耳介の反射の係数の出どころは O18 |
 | O11 | 1.2 のホスト用の設定の配置（384 バイト）を受け取るか | 受け取る（384 → 380 まで写す）。B-3 の範囲の検査は残っている |
 | O12 | Lorica | 使わない（D-56 と凍結の依存表） |
 | O13 | Praesidium のための既存のコードの分割 | 持ち主のパッケージが、動きを変えない分割と最小の直しを別のコミットで（8 節）。大きいものは無かった |
 | O14 | 既定の 2 チャンネルの描画でのサラウンド | 自動ではしない。照会して作り直す手順（README） |
 | O15 | Linux のヘッドホン端子の状態を読むか | 読まない |
 | O16 | Linux で ALSA のチャンネルマップ（`snd_pcm_get_chmap`）を読むか（12 の反証で出た） | 読まない（この作業では作っていない） |
+| O17 | Linux（ALSA）の出力のチャンネルの順（描画の WAVE の順をそのまま書く。標準の順の PCM では 6 / 8 チャンネルの後ろの音がセンターと LFE に出る） | 何もしない（チャンネルマップを読まず、設定せず、並べ替えない。979a121 から）。実物のカードで確かめてから決める |
+| O18 | バイノーラルの耳介の反射の係数（`dsp/include/snd/dsp/binaural.hpp` の rho・A・B・D と時間の基準 44.1 kHz）が Brown & Duda（1998）の耳介のモデルの値と同じらしいこと（二次資料で 5 行のうち 2 行を照合、原著は未確認） | 値は変えない。出どころ（原著との照合）は **未確認**。オーナーが 2026-12-23 に、出どころを書いたうえでこの値を残すと決めた（Structor の審査の記録は無い） |
+| O19 | iOS / macOS で CHANGED のあとにユニットを起こし直す 3 か所（`ReinitAndAnnounce`、iOS の媒体のリセットのあとの作り直し、macOS の作り直し）が `StartUnit` の失敗を捨てる（音が出ないまま LOST も出ない。979a121 から） | 変えない |
+| O20 | macOS で既定の出力が変わったとき、新しい機器を DefaultOutput の AUHAL の `CurrentDevice` から読む（OS の順序に頼る。確かめていない） | コードは変えず、`UNVERIFIED(` の印（`coreaudio_output_device.cpp:492`）と 5.2 の行を足した |
 
 ほかに 2.2 の表（版、Bluetooth、`TYPE_BLE_HEADSET`、Lorica、仮想スピーカーの音量、出力段の超過、A-1、`change_count`、履歴、CI の直し、
 このディレクトリ、提出の形）、main（608b615）を取り込むか（2.3）と、Praesidium と Tela の扱い（4 節）。
@@ -383,8 +438,13 @@ README の「出力機器の種類の確認（実機）」の表。
 （`Acceptance.OldConfigIsUntouched`、`core_render_baseline_test`、`api_output_profile_test` の `ShorterConfigLayoutsSoundAsBefore`）。それでも変わること:
 
 1. 機器が変わったあと、`snd_timing.audible_delay_seconds` と `output_latency_s` が新しい機器の遅延になる（文書どおりの意味）。
-2. `snd_create` が確保するメモリが少し増える（出力段。量は 7 節）。確保の回数も増える。
+2. `snd_create` の確保が 2 回増え、確保するメモリが増える。出力段とランプの分（4352 バイト、2 チャンネル）のほかに、ボイスごとの配列
+   （バイノーラルの項目と、リスナーごとの向きと距離）と固定の構造が大きくなった分がある。既定の設定・2 チャンネルで 103,048 バイト（`output_kind` MANUAL のとき。ボイスの数に比例する分を含む）（量と式は 7.2）。
 3. 1.2 のホスト用の配置（LP64 で 384 バイト）の `snd_config` を受け取るようになる（前は `SND_ERR_VERSION_MISMATCH`）。
+4. ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上のとき、`snd_create` の時点から 0 として扱い、`snd_stats.output_latency_s` と
+   `snd_timing.audible_delay_seconds` に生の値を出さない（前は生の値。NaN・無限はそのまま出ていた）。
+5. Sonus の OS のバックエンド（Windows・macOS・iOS）: `on_error(SND_ERR_NO_DEVICE)`（LOST）の回数と、初期化し直しに失敗したあとに音が戻るかが、
+   ヘッダの版にかかわらずどのゲームでも変わる（2.3 の「979a121 から変えた動き（03）」の (a)〜(d)。実機では確かめていない）。
 
 ## 7. 測定値
 
@@ -418,8 +478,9 @@ README の「出力機器の種類の確認（実機）」の表。
 - 出力段だけ、256 フレーム: 2 チャンネルで平均 19.92 µs・p99 36.83 µs・最大 137.47 µs、8 チャンネルで平均 45.32 µs・p99 69.60 µs・最大 93.35 µs。
 - 128 ボイスの描画: 出力段なし CPU 783.1 µs（14.7 %、実時間の平均 782.3 / p99 1081.2 / 最大 1241.5 µs）、COMPACT_SPEAKER を量 1 で
   CPU 679.8 µs（12.7 %、684.9 / 885.1 / 1169.3 µs）。差（−103.3 µs）は測定のばらつきより小さく、出力段の費用はこの方法では見分けられない。
-- `snd_create` で増える確保（どのモードでも同じ）: 2 チャンネル・`max_snapshots` 64 で確保 2 回・4352 バイト（スナップショットのランプ 1536 バイト `Tables`
+- `snd_create` で増える確保のうち、出力段とランプの分（どのモードでも同じ）: 2 チャンネル・`max_snapshots` 64 で確保 2 回・4352 バイト（スナップショットのランプ 1536 バイト `Tables`
   + 出力段 2816 バイト `DspPool`）、8 チャンネルで 10496 バイト（出力段 8960）、`max_snapshots` 1 で 2840 バイト。作成の確保の回数の合計は 463 回（2 チャンネル）/ 456 回（8 チャンネル）。
+- 1.3 より前のヘッダで作ったゲームから見た増え方の全体（979a121 との比べ）: 確保の回数は 2 回増え（623 → 625 回）、バイト数は既定の設定・2 チャンネル・`output_kind` MANUAL で 103,048 バイト増える（95,506,428 → 95,609,476 バイト）。内訳: ボイスごとの配列 `VoiceSpatialMix`（リスナーごとの向きと距離、1 ボイス 116 → 180 バイト）× `max_virtual_voices` で +65,536、`ItemInput`（バイノーラルの項目、1872 → 1984 バイト）×（`max_real_voices` + `fade_reserve_voices`）× 2 組で +30,464、固定の構造（core の `System::Impl` 8512 → 9920、`snd_system` 9024 → 10112）で +2,496、新しい確保（スナップショットのランプ 1536 + 出力段 2816）で +4,352、MANUAL の機器の物（`ManualOutputDevice`、288 → 488）で +200。式: 64 × `max_virtual_voices` + 224 ×（`max_real_voices` + `fade_reserve_voices`）+ 2,496 + 出力段とランプ（2 チャンネル・`max_snapshots` 64 で 4,352）+ 内蔵の機器の物の増え方（MANUAL で 200）。ほかの大きさでも式どおり: 仮想 4096・実 512 で +385,672、仮想 256・実 32 で +32,392。測り方: 979a121 の公開ヘッダだけでコンパイルした小さなゲーム（`snd_config_init`、`output_kind` = MANUAL、`output_channels` = 2、ほかは既定）が、自分の `snd_allocator` で `snd_create` の確保を数える。同じものを 979a121 と fd38495 の `sonus`（gcc 13 の Release、LP64）にリンクして比べた（2026-12-23。作業用のディレクトリだけで、木には入れていない）。`max_binaural_voices` は短い配置なので 0（バイノーラルの状態は取らない）でも、ボイスごとの配列の項目は確保する。音は変わらない。
 - 超過（D-230、2.2 の表）: 量 1 の COMPACT_SPEAKER で、立ち上がりの区間の出力 / 入力 − 1 の最悪が +0.02826、TELEVISION で +0.01828（この試験の入力で）。
 - 聞こえ方の目安（数値だけ）: 50 Hz で COMPACT_SPEAKER −22.14 dB、TELEVISION −6.86 dB。1 kHz・−40 dBFS で COMPACT_SPEAKER −0.04 dB。バーストの差 24.00 dB が
   COMPACT_SPEAKER で 13.61 dB、TELEVISION で 18.56 dB。
@@ -427,6 +488,8 @@ README の「出力機器の種類の確認（実機）」の表。
 ### 7.3 参考: 既存の描画の負荷（`core_load_test`）
 
 128 ボイス、RT ワーカー 0 本で CPU 669.4 µs（12.6 %、実時間の平均 675.4 / p99 1030.6 / 最大 1081.5 µs）、2 本で CPU 802.7 µs（15.1 %、368.8 / 569.2 / 624.5 µs）。
+979a121 との比べはしていない。この数字はビルドごとのメモリの置き場所だけで数 % 動く（最後の差分全体への反証の測定で、新しい機能を全部切ったときの
+描画の時間の差がおよそ 0〜9 %。新しいコードのせいとは辿れなかった）。
 
 ### 7.4 構造体と設定の大きさ（`contract_test` の静的な検査、LP64）
 

@@ -31,7 +31,12 @@
   どちらも自動ではバイノーラルにならない（手動の選択かバンクの行で指定する）。
 - Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。そのため、照会の状態に `SURROUND_FALLBACK` /
   `SURROUND_ACTIVE` は立たず、下の「サラウンドの機器で後方へ配置するには」の手順は作り直さない。Sonus の OS のバックエンドが
-  動いている間は、ゲームが配置を報告することもできない。後方へ配置したいゲームは、自分で `output_channels` を 6 / 8 にして作る。
+  動いている間は、ゲームが配置を報告することもできない。
+- Linux（ALSA）のバックエンドは、描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを
+  読みも設定もしない。ALSA の標準の順は FL FR RL RR FC LFE（7.1 は SL SR を足す）で、surround51 / surround71、HDA と HDMI
+  （カーネルの標準のマップ）、PulseAudio / PipeWire の `default` はこの順を取る。そういう PCM では 6 / 8 チャンネルの描画の後ろの音が
+  センターと LFE に出る。6 / 8 チャンネルで作った描画が後ろのスピーカーに届くのは、WAVE の順を取る PCM（たとえば USB Audio Class の
+  機器。確かめていない）だけ。
 - Linux（実物のサウンドカード）・Windows・macOS・iOS・Android の実機では、まだ 1 台も確かめていない（下の「出力機器の種類の確認（実機）」
   の表を埋める）。Windows のコードは MinGW でのコンパイルだけ、macOS / iOS のコードはこの環境ではビルドしていない。
 
@@ -317,9 +322,13 @@ if (wanted != 0 && info.render_channels == 2) {
 - 描画が機器より広いとき（6 チャンネルの描画を 2 チャンネルの機器へ）は、`output_downmix` が 1（既定）なら ITU の係数で畳む。
 - **Linux（ALSA）ではこの手順は作り直さない。** Sonus の ALSA のバックエンドはスピーカーの配置を読まない（マスクはいつも 0、
   配置は不明）。そのため `SURROUND_FALLBACK` も `SURROUND_ACTIVE` も立たず、Sonus の OS のバックエンドが動いている間はゲームが
-  配置を報告することもできない（`SND_ERR_UNSUPPORTED`）。後方への配置は描画のチャンネル数だけで決まる（コードから読んだこと。
-  実機では動かしていない）ので、後方へ配置したいゲームは自分で `output_channels` を 6 / 8 にして作る。ALSA のチャンネルマップを
-  読むかどうかは、オーナーが決める（受け入れの記録の O16。既定は読まない）。
+  配置を報告することもできない（`SND_ERR_UNSUPPORTED`）。後方への配置は描画のチャンネル数だけで決まる（モックの機器で確かめた。
+  実機では動かしていない）。ただし ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま
+  書き、チャンネルマップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE、7.1 は SL SR を足す。surround51 / surround71、
+  HDA と HDMI のカーネルの標準のマップ、PulseAudio / PipeWire の `default`）の PCM では、6 / 8 チャンネルで作っても後ろの音は
+  センターと LFE に出る。`output_channels` を 6 / 8 にして作るのは、WAVE の順を取る PCM（たとえば USB Audio Class の機器。確かめて
+  いない）のときだけ意味がある。ALSA のチャンネルマップを読むかどうか（O16）と、チャンネルの順をどうするか（O17）は、オーナーが
+  決める（既定はどちらも何もしない）。
 - この手順は `integration_device_profile_acceptance_test`（`Acceptance.SurroundNeedsAWideRender`）と `api_output_profile_test`
   （`SurroundRecipe`）がモックの機器で確かめている。実際の 5.1 / 7.1 の機器では未確認。
 
