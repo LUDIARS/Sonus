@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -261,15 +262,20 @@ SND_TEST(LivelinkV12Record, OutputFollowsBeginWithTheConfig) {
   SND_CHECK_EQ(o.playerOffsetSeconds, 0.0);
   SND_CHECK(ll::CheckRecordOutput(o));
   // The helper copies exactly the four values.
+  // memcmp below compares whole snd_config objects: zero every byte first and copy with memcpy, so the
+  // padding bytes (snd_config_init writes only the members) are the same in all three objects.
   snd_config host;
+  std::memset(&host, 0, sizeof(host));
   snd_config_init(&host);
-  const snd_config untouched = host;
+  snd_config untouched;
+  std::memcpy(&untouched, &host, sizeof(host));
   ll::ApplyRecordedOutputConfig(&o, &host);
   SND_CHECK_EQ(host.output_profile_mode, SND_OUTPUT_PROFILE_MANUAL);
   SND_CHECK_EQ(host.max_binaural_voices, 3u);
   SND_CHECK_EQ(host.binaural_quality, SND_BINAURAL_QUALITY_BASIC);
   SND_CHECK_EQ(host.output_profile_transition_ms, 40.0f);
-  snd_config back = host;
+  snd_config back;
+  std::memcpy(&back, &host, sizeof(host));
   back.output_profile_mode = untouched.output_profile_mode;
   back.max_binaural_voices = untouched.max_binaural_voices;
   back.binaural_quality = untouched.binaural_quality;
