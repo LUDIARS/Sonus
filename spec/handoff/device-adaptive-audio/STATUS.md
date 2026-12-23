@@ -908,6 +908,29 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 
 12-05 11:52 UTC（20:52 JST）、オーナーの指示で止めた。直しは止めた時点で push されていない。止めた時点の状態と残っている作業は 2 節「2026-12-05 に止めた時点の残作業」。
 
+### clang 18 の Release で落ちるテスト（12-23、統括が見つけた）
+
+オーナーが 12-23 に「gcc をやめて clang にできないか」と尋ねたので、gcc でしか作っていなかった構成を、統括が clang 18 で作って回した（5233aa2。コードは 2cf6b7c と同じ）。
+
+- ツール込みの構成（Debug）: ビルドは警告 0 で通り、`100% tests passed, 0 tests failed out of 440`。
+- Release（-O3）: ビルドは警告 0 で通ったが、全テストで 6 本が落ちた（`98% tests passed, 6 tests failed out of 358`）。
+  - 1 本は既知の `physics_indep_final`（`:581` の `f.Ok()`。単独では 5 回とも通った）。
+  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。どれも、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。
+    - `indep_core_output_profile_test`: `IndepOutputProfile.LatencyOffsetIsExact`（`:1351`、`:1352`）。
+    - `core_output_profile_test`: `CoreOutputProfile.InvalidVariantIsDropped`（`:960`）。
+    - `api_indep_output_profile_test`: `IndepOutputProfile.LatencyOffsetBoundariesAreAcceptedExactly`（`indep_output_profile_test.cpp:494`）。
+    - `livelink_v12_record_test`（`:1017`、`:1032`）。
+    - `livelink_indep_v12_record_test`（`indep_v12_record_test.cpp:313`、`:327`）。
+- 原因（統括が作業用の小さなプログラムで確かめた。製品の外）: `core/src/output_profile.cpp` の `EffectiveOffset`（50〜53 行）。
+  - 書いてある形は「方針が DEVICE ならプレイヤーの補正をそのまま返す。ほかはプロファイルの補正を足して返す」。
+  - clang は -O1 以上で、これを「（DEVICE なら -0.0、ほかはプロファイルの補正）+ プレイヤーの補正」の 1 つの足し算にまとめる。ふつうの浮動小数の環境では同じ結果になるので、正しい最適化である。
+  - この関数はオーディオスレッドで動き、そこでは FTZ / DAZ が立っている（`core/src/frame.cpp:42`）。DAZ の下では、非正規数に -0.0 を足すと ±0 になる。gcc は分岐を残すので、値がそのまま通る。
+  - 同じ形の小さなプログラムで、g++ の -O0 と -O3、clang の -O0 は値が通り、clang の -O1 と -O3 は ±0 になった。
+- 重さ: 軽い。非正規数の秒数は時間としては 0 と同じなので、聞こえ方は変わらない。ただし「[-1, 1] のどの値もビットのまま通る」という決まりと、記録と再生のビットの一致が、clang の最適化ありのビルドで破れる。Apple の clang、clang-cl、Android の NDK は clang なので、製品のビルドに当たる。この作業で足したコード（07）の欠陥。
+- gcc の Release と clang の Debug だけを回していたので、これまで見つからなかった。**これからの検査に clang 18 の Release の全テストを足す**（統括の判断。決まりを厳しくする側）。
+- 直し: 最後の直しの子セッションに追加の項目として頼む（直しが無いと clang の Release で上の 5 本が落ちる。同じ形がほかに無いかも調べさせる）。直しのあとの独立テストと反証の対象に入れる。
+- clang 18 での 2 つのサニタイザ（アドレス / 未定義動作、スレッド検査）も統括が回している。結果はここに書き足す。
+
 ## 6. この環境では確かめられないこと
 
 Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS / iOS のソースのコンパイル、Tela の画面、聞こえ方、Bluetooth の遅延の正しさ、Praesidium の Windows / Apple 向けの単位。12 の報告に「未確認」として書く。
