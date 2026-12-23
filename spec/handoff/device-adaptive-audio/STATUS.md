@@ -366,6 +366,12 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 - `livelink_indep_s7_live_test`（`IndepS7Handshake.OldToolOnNewGame`、`indep_s7_live_test.cpp:84` の `timings > 0u`。決まった 200 歩と 20 ms の待ちの間に、サーバーのスレッドが 10 ms ごとの BlockTiming を 1 つ送ることを確かめる検査）の続き: 2026-12-04 に 11 の独立テスト側が gcc の Release で全テストを 4 並列で回したとき（f367d3b で 2 回、24e8e2c で 1 回）に落ちた。テストのファイルは 979a121 から版の定数だけが変わり（c5d2e1b、`protocolMinor` 1 → 2）、10 で変えたサーバーの部分（`OverrideOutput`・`QueryOutput` の受け付けと、読み込みの予算の 1 フレームあたりの返事の大きさ）は BlockTiming を送る処理（`DrainProfiler`）に触っていない（統括が `git diff 979a121` で読んだ）。統括が gcc の Release のバイナリを、ブランチ（ee73acd のビルド）と 979a121 のビルドで交互に回した。このテストだけ（`--filter OldToolOnNewGame`）では、単独 100 回はどちらも 0 回、忙しいループ 2 本の横で 100 回ずつはブランチ 1 回・979a121 3 回、3 本の横ではブランチ 45 回・979a121 36 回。1 回の時間の平均はどちらも約 28 ms で同じ。バイナリ全体を 40 回ずつ回したときは、単独ではどちらも 0 回、3 本の横ではブランチ 28 回・979a121 16 回だった（どれも `:84`。ほかに `:566`・`:567` の `VoiceCount` と `ActiveAuditions` がブランチと 979a121 で 1 回ずつ）。979a121 でも同じ検査が同じくらい落ちるので、今回の作業が起こしたものではない。独立テスト側の見立てでは、足したテストのバイナリが同じ時間に動くと、4 並列の Release でこの負荷になりやすい。検査は緩めない。
 
+- `physics_indep_stall`（`IndepStall.ShortSlideKeepsRestarting`、`physics/test/indep_stall_test.cpp:361` の `f.Ok()`）: 2026-12-23 に最後の直しの子セッションが gcc の Release で全テストを回したとき（負荷あり）に 1 回落ちた（子セッションの報告。単独では 35 回とも通過）。この一覧に無かったもの。
+  - `physics/` は 979a121 から 1 行も変わっていない（`git diff 979a121 49e1394 -- physics` が空）。
+  - 繰り返し（統括、gcc Release、49e1394 のビルドと 979a121 のビルドを交互に）: 単独で 100 回ずつ、4 つの空回しの横で 150 回ずつ、8 つの空回しの横で 150 回ずつ。どちらも 0 回。再現しなかった。
+  - 原因の見立て（コードを読んだだけ。再現していない）: `f.Ok()` が偽になりうるのは、試験台（`Fx`）が `phys_rig.hpp` の `LoadBank` で非同期のバンクの読み込みを待つ所（`Advance(1)` を最大 4000 回）。上の `physics_indep_bank` と、`physics_indep_final` の `f.Ok()`（`:425`、`:581`）と同じ待ち方。残りの 2 つの条件（`snd_physics_create` と表の設定の結果）は負荷に左右されない。
+  - 検査は緩めない。落ちたら単独で 5 回回して数を報告する。
+
 - `livelink_indep_s7_live_test` の別のケース（`IndepS7Handshake.DeferredSyncDecisionWithBankList`、`indep_s7_live_test.cpp:245` の `f.StepUntil([&] { return t.c->AwaitingSync(); })`）: 2026-12-23 に統括が 141f99d のツール込みの構成で全テストを `ctest -j4` で回したときに 1 回落ちた（その回のこのテストは 9.42 秒。5 秒の待ちが切れている）。上の `:84` とは別のケース、別の行。
   - 直しの子セッションの e609b2f は `livelink/src/client.cpp` の `AgeOf` を変えたが、`AgeOf` を使うのは出力の状態の受け取り（375 行）と `WaitOutputState`（749 行）だけで、握手の経路では使われない。
   - 繰り返し（統括、gcc Debug、このケースだけを `--filter` で）: 141f99d・直しの前（110e3e1）・979a121 のビルドを交互に、単独で 150 回ずつ、4 つの空回しの横で 150 回ずつ、テスト全体を空回しの横で 40 回ずつ。どれも 0 回。再現しなかった。
@@ -1291,7 +1297,14 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 141f99d | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0。既知の `-Wnon-virtual-dtor` の警告 1 つ） |
 | 141f99d | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
 | 141f99d | clang 18 Release、全テスト | 統括 | `99% tests passed, 5 tests failed out of 358`（警告 0）。5 節「clang 18 の Release で落ちるテスト」の 5 本（4 本は項目 20 の直し待ち、1 本は独立テストの詰め物の比べ）。`physics_indep_final` はこの回は通った |
-| e609b2f | gcc Debug・ツール込み・clang 18 Debug・gcc Release、全テスト。MinGW。Praesidium | 直しの子セッション（報告） | gcc Debug 358 件、ツール込み 440 件、clang 18 Debug 358 件、gcc Release 358 件とも通った。MinGW は終了コード 0。Praesidium の実物は error、参考の写しは passed（指摘 0、208 単位）。2 つのサニタイザは回している途中（12-23 17:38 UTC の知らせ） |
+| e609b2f / 7ad4242（コードは同じ） | gcc Debug・clang 18 Debug・アドレス検査・スレッド検査・gcc Release・ツール込み、全テスト。MinGW。Praesidium。繰り返し | 直しの子セッション（報告、12-23 19:12 UTC） | gcc Debug・clang 18 Debug・アドレス検査・スレッド検査・gcc Release は 358 件とも、ツール込みは 440 件とも通った。MinGW は終了コード 0（既知の警告 2 つ）。Praesidium の実物は error（Tela のヘッダの包みが無い）、参考の写しは passed（指摘 0、208 単位）。変えた 7 つのバイナリの繰り返し（単独 50 回、4 並列 × 20 回、CI の条件で 50 回、スレッド検査で 10 回）は 0 回。途中で `physics_indep_stall` が gcc Release の負荷ありで 1 回（`:361` の `f.Ok()`。一覧に無い。単独では 35 回とも通過）、`api_indep_runtime_test` と `physics_playback_test` が 1 回ずつ落ちた（既知。単独では 5 回とも通過） |
+| 49e1394（最後の直しの文書 4d748f2 が入っている。コードの変更は `dsp/include/snd/dsp/binaural.hpp` の注釈だけ） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358`（スキップ 1、無効 1） |
+| 49e1394 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（無効 4） |
+| 49e1394 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 49e1394 | Praesidium（基準 979a121） | 統括 | error（画面の Tela の単位。これまでと同じ）。参考の写し（合格に数えない）: passed、指摘 0、208 単位 |
+| 49e1394 | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0） |
+| 49e1394 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
+| 49e1394 | clang 18 Release、全テスト | 統括 | `99% tests passed, 5 tests failed out of 358`（警告 0）。141f99d と同じ 5 本、同じ行（項目 20 の直しと、独立テストの詰め物の直しの前） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
