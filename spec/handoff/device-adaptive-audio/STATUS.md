@@ -366,6 +366,12 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 
 - `livelink_indep_s7_live_test`（`IndepS7Handshake.OldToolOnNewGame`、`indep_s7_live_test.cpp:84` の `timings > 0u`。決まった 200 歩と 20 ms の待ちの間に、サーバーのスレッドが 10 ms ごとの BlockTiming を 1 つ送ることを確かめる検査）の続き: 2026-12-04 に 11 の独立テスト側が gcc の Release で全テストを 4 並列で回したとき（f367d3b で 2 回、24e8e2c で 1 回）に落ちた。テストのファイルは 979a121 から版の定数だけが変わり（c5d2e1b、`protocolMinor` 1 → 2）、10 で変えたサーバーの部分（`OverrideOutput`・`QueryOutput` の受け付けと、読み込みの予算の 1 フレームあたりの返事の大きさ）は BlockTiming を送る処理（`DrainProfiler`）に触っていない（統括が `git diff 979a121` で読んだ）。統括が gcc の Release のバイナリを、ブランチ（ee73acd のビルド）と 979a121 のビルドで交互に回した。このテストだけ（`--filter OldToolOnNewGame`）では、単独 100 回はどちらも 0 回、忙しいループ 2 本の横で 100 回ずつはブランチ 1 回・979a121 3 回、3 本の横ではブランチ 45 回・979a121 36 回。1 回の時間の平均はどちらも約 28 ms で同じ。バイナリ全体を 40 回ずつ回したときは、単独ではどちらも 0 回、3 本の横ではブランチ 28 回・979a121 16 回だった（どれも `:84`。ほかに `:566`・`:567` の `VoiceCount` と `ActiveAuditions` がブランチと 979a121 で 1 回ずつ）。979a121 でも同じ検査が同じくらい落ちるので、今回の作業が起こしたものではない。独立テスト側の見立てでは、足したテストのバイナリが同じ時間に動くと、4 並列の Release でこの負荷になりやすい。検査は緩めない。
 
+- `physics_indep_stall`（`IndepStall.ShortSlideKeepsRestarting`、`physics/test/indep_stall_test.cpp:361` の `f.Ok()`）: 2026-12-23 に最後の直しの子セッションが gcc の Release で全テストを回したとき（負荷あり）に 1 回落ちた（子セッションの報告。単独では 35 回とも通過）。この一覧に無かったもの。
+  - `physics/` は 979a121 から 1 行も変わっていない（`git diff 979a121 49e1394 -- physics` が空）。
+  - 繰り返し（統括、gcc Release、49e1394 のビルドと 979a121 のビルドを交互に）: 単独で 100 回ずつ、4 つの空回しの横で 150 回ずつ、8 つの空回しの横で 150 回ずつ。どちらも 0 回。再現しなかった。
+  - 原因の見立て（コードを読んだだけ。再現していない）: `f.Ok()` が偽になりうるのは、試験台（`Fx`）が `phys_rig.hpp` の `LoadBank` で非同期のバンクの読み込みを待つ所（`Advance(1)` を最大 4000 回）。上の `physics_indep_bank` と、`physics_indep_final` の `f.Ok()`（`:425`、`:581`）と同じ待ち方。残りの 2 つの条件（`snd_physics_create` と表の設定の結果）は負荷に左右されない。
+  - 検査は緩めない。落ちたら単独で 5 回回して数を報告する。
+
 - `livelink_indep_s7_live_test` の別のケース（`IndepS7Handshake.DeferredSyncDecisionWithBankList`、`indep_s7_live_test.cpp:245` の `f.StepUntil([&] { return t.c->AwaitingSync(); })`）: 2026-12-23 に統括が 141f99d のツール込みの構成で全テストを `ctest -j4` で回したときに 1 回落ちた（その回のこのテストは 9.42 秒。5 秒の待ちが切れている）。上の `:84` とは別のケース、別の行。
   - 直しの子セッションの e609b2f は `livelink/src/client.cpp` の `AgeOf` を変えたが、`AgeOf` を使うのは出力の状態の受け取り（375 行）と `WaitOutputState`（749 行）だけで、握手の経路では使われない。
   - 繰り返し（統括、gcc Debug、このケースだけを `--filter` で）: 141f99d・直しの前（110e3e1）・979a121 のビルドを交互に、単独で 150 回ずつ、4 つの空回しの横で 150 回ずつ、テスト全体を空回しの横で 40 回ずつ。どれも 0 回。再現しなかった。
