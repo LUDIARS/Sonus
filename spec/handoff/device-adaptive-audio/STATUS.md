@@ -260,6 +260,12 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 - O19（platform-4 の残り）: iOS と macOS で、CHANGED のあとにユニットを起こし直す所（`coreaudio_output_device.cpp` の 248 行の `ReinitAndAnnounce`、407 行の媒体のリセットのあとの作り直し、511 行の macOS の作り直し）が `StartUnit` の失敗を捨てる。失敗すると音が出ないまま LOST も出ない（979a121 から）。既定の案: 変えない（最後の報告に書く）。LOST を出すほうが ALSA や 233〜234 行の注釈と合う。
 - O20（platform-1）: macOS で既定の出力が変わったとき、新しい機器を DefaultOutput の AUHAL の `CurrentDevice` から読む（979a121 から）。リスナーが動くまでに AUHAL が新しい機器へ移っている、という OS の順序に頼っていて、確かめていない。移っていなければ、前の機器の種類が残る。既定の案: コードは変えず、`UNVERIFIED(` の印と実機の確認表の行を足す。`MacDefaultOutputDevice()` から読む形に変える案は、実機で確かめてから。
 
+12-23 に足したもの（O21、gcc をやめて clang だけにする件。オーナーの 12-23 の問い「gcc捨ててclangに出来んか？」から）:
+
+- O21: clang 18 の 2 つのサニタイザは、979a121 からある 4 本のテスト（`api_synth_test`、`api_indep_synth_test`、`api_indep_host_output_test`、`jobs_test`）で落ちる（5 節「clang 18 のサニタイザ」）。どれもテストの書き方の問題と見ている。直せば clang だけで 5 つの構成（Debug、Release、2 つのサニタイザ、ツール込み）を回せるはずだが、この 4 本は `HANDOFF.md` 3 節も指示書も名指ししていないので、統括の判断では変えられない。スレッド検査には、共有ランタイムでリンクする指定も要る（cmake に書くなら 979a121 からあるファイルの変更）。
+  - 既定の案: この PR では 4 本のテストも cmake も変えない。2 つのサニタイザは今までどおり gcc で回す。ほかは gcc に加えて clang 18 でも回す（Release の全テストとツール込みの全テストを、統括の検査に足した）。gcc を完全にやめるのは、オーナーが「4 本のテストを直してよい」と決めてから。
+  - `.github/workflows/ci.yml`（5 つのジョブのうち 4 つが gcc-14）は変えない。main では `.github` が消えている。
+
 12-23 16:1x UTC（12-24 01:1x JST）、オーナーが答えた:「それぞれ今の通りで良いので続けて」。統括は次のように受け取り、そのとおりに進める。違っていればオーナーが直す。
 
 - O18（耳介の係数）: 値は今のまま使う。出どころは正直に書く（Brown & Duda（1998）の耳介のモデルの値と同じらしい。5 行のうち 2 行を二次資料で確かめた。原著は確かめていない）。Structor の審査の記録は無い。受け入れの報告では、出どころの判断の言葉は「未確認」のままにし、オーナーが 12-23 に今のままでよいと決めたことを横に書く。
@@ -359,6 +365,13 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 - `indep_core_fix2check_test`（`IndepFix2.ReRegisteringThreadsKeepTheirOrder`、`indep_core_fix2check_test.cpp:122` の `stopped == total`。一度は `:103` の `Stop` が `SND_ERR_INVALID_HANDLE`（-7）も返した。3 本のスレッドが登録と解除を繰り返しながら再生と停止を出し、全部が「停止」で終わることを確かめる検査）: 2026-12-04 に統括が gcc Debug で全テストを 4 並列で回したとき（63b2efa）に 1 回落ちた（360 回の再生のうち停止で終わったのは 306）。この一覧に無かったもの。テストのファイルは 979a121 から変わっておらず、core のスレッドの登録とコマンドの経路（`update.cpp` の引退した書き手の公開、`ConsumeEnds`）も変わっていない（統括が `git diff 979a121` で確かめた）。統括が同じ gcc Debug のバイナリを、ブランチ（63b2efa のビルド）と 979a121 のビルドで同じ回数ずつ回した: 単独 200 回はどちらも 0 回、CI の条件で 100 回もどちらも 0 回、4 並列 × 30 回はブランチ 1 回・979a121 0 回、8 並列 × 20 回はブランチ 1 回・979a121 2 回（停止で終わった数は 245・279。同じ検査）。979a121 にもとからある、負荷がかかると落ちる検査で、今回の作業のせいではない。落ちる仕組みは確かめていない（統括の見立て: 持ち主のスレッドが遅れるとコマンドの領域があふれ、再生が `SND_END_REJECTED` で終わる）。検査は緩めない。
 
 - `livelink_indep_s7_live_test`（`IndepS7Handshake.OldToolOnNewGame`、`indep_s7_live_test.cpp:84` の `timings > 0u`。決まった 200 歩と 20 ms の待ちの間に、サーバーのスレッドが 10 ms ごとの BlockTiming を 1 つ送ることを確かめる検査）の続き: 2026-12-04 に 11 の独立テスト側が gcc の Release で全テストを 4 並列で回したとき（f367d3b で 2 回、24e8e2c で 1 回）に落ちた。テストのファイルは 979a121 から版の定数だけが変わり（c5d2e1b、`protocolMinor` 1 → 2）、10 で変えたサーバーの部分（`OverrideOutput`・`QueryOutput` の受け付けと、読み込みの予算の 1 フレームあたりの返事の大きさ）は BlockTiming を送る処理（`DrainProfiler`）に触っていない（統括が `git diff 979a121` で読んだ）。統括が gcc の Release のバイナリを、ブランチ（ee73acd のビルド）と 979a121 のビルドで交互に回した。このテストだけ（`--filter OldToolOnNewGame`）では、単独 100 回はどちらも 0 回、忙しいループ 2 本の横で 100 回ずつはブランチ 1 回・979a121 3 回、3 本の横ではブランチ 45 回・979a121 36 回。1 回の時間の平均はどちらも約 28 ms で同じ。バイナリ全体を 40 回ずつ回したときは、単独ではどちらも 0 回、3 本の横ではブランチ 28 回・979a121 16 回だった（どれも `:84`。ほかに `:566`・`:567` の `VoiceCount` と `ActiveAuditions` がブランチと 979a121 で 1 回ずつ）。979a121 でも同じ検査が同じくらい落ちるので、今回の作業が起こしたものではない。独立テスト側の見立てでは、足したテストのバイナリが同じ時間に動くと、4 並列の Release でこの負荷になりやすい。検査は緩めない。
+
+- `livelink_indep_s7_live_test` の別のケース（`IndepS7Handshake.DeferredSyncDecisionWithBankList`、`indep_s7_live_test.cpp:245` の `f.StepUntil([&] { return t.c->AwaitingSync(); })`）: 2026-12-23 に統括が 141f99d のツール込みの構成で全テストを `ctest -j4` で回したときに 1 回落ちた（その回のこのテストは 9.42 秒。5 秒の待ちが切れている）。上の `:84` とは別のケース、別の行。
+  - 直しの子セッションの e609b2f は `livelink/src/client.cpp` の `AgeOf` を変えたが、`AgeOf` を使うのは出力の状態の受け取り（375 行）と `WaitOutputState`（749 行）だけで、握手の経路では使われない。
+  - 繰り返し（統括、gcc Debug、このケースだけを `--filter` で）: 141f99d・直しの前（110e3e1）・979a121 のビルドを交互に、単独で 150 回ずつ、4 つの空回しの横で 150 回ずつ、テスト全体を空回しの横で 40 回ずつ。どれも 0 回。再現しなかった。
+  - 原因（統括がコードを読み、作業用の写しで確かめた）: テスト自身の競合。244 行でクライアントを起こした直後に `DecideSync(SendDiffs)` を 1 回呼び（結果は見ない。コメントは「まだ待っていないかもしれない」）、245 行で「判断待ち」（`AwaitingSync`）になるのを 5 秒待つ。クライアントのスレッドとサーバーのスレッド（`snd-livelink`）はメインスレッドと関係なく握手を進めるので、メインスレッドが 244 行の前で少し止まると握手が先に終わり、244 行の `DecideSync` が効いて Ready になる。そのあと `AwaitingSync` が真になることは無い。
+  - 確かめ: 979a121 と 110e3e1 の作業用の写しで、244 行の前に 200 ms の待ちを 1 行入れて作ると（push しない。確かめたあと元に戻した）、どちらも 5 回中 5 回、同じ検査で落ちた。待ちを外して作り直すと通る。
+  - テストのファイルは 979a121 から版の定数 2 行だけが変わっている。握手の所は 979a121 のまま。直しとは関係がない。指示書が名指ししていないテストなので、変えない。
 
 - `physics_indep_bank`（`IndepBank.CreateFromBankAndMapping`、`physics/test/indep_bank_test.cpp:45` の `s.LoadBank("phys.sndb", ...)`。非同期のバンクの読み込みが終わるのを、`phys_rig.hpp` の `LoadBank` が `Advance(1)` を最大 4000 回回して待つ検査）: 2026-12-05 に 11 の実装側が gcc Debug で全テストを回したとき（eb8e00b）に 1 回落ちた。単独では 5 回中 5 回通り、2 回目の全体は通った。`physics/` は 979a121 から変わっていない（`git diff --stat 979a121 eb8e00b -- physics/` が空）。統括が gcc Debug のバイナリを、ブランチ（eb8e00b のビルド）と 979a121 のビルドで交互に回した。単独 100 回、忙しいループ 3 本・4 本の横で 100 回ずつ、4・8・16 本を同時に 30 回ずつ（120・240・480 回）、CI の条件で 100 回、CI の条件で 1 つのコアに 4 本同時を 20 回（80 回）は、どれもブランチ 0 回・979a121 0 回。ツール込みの構成の全テスト（`ctest -j4`）の横で 1097 回ずつ回したときは、ブランチ 0 回・979a121 1 回（同じ `:45`）。979a121 でも同じ検査が落ちるので、今回の作業が起こしたものではない。落ちる仕組みは確かめていない（統括の見立て: 待ちが時間でなく回数なので、読み込みのスレッドが負荷で遅れると先に尽きる）。検査は緩めない。
 
@@ -915,7 +928,7 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - ツール込みの構成（Debug）: ビルドは警告 0 で通り、`100% tests passed, 0 tests failed out of 440`。
 - Release（-O3）: ビルドは警告 0 で通ったが、全テストで 6 本が落ちた（`98% tests passed, 6 tests failed out of 358`）。
   - 1 本は既知の `physics_indep_final`（`:581` の `f.Ok()`。単独では 5 回とも通った）。
-  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。どれも、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。
+  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。下の 4 本は、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。5 本目（`livelink_indep_v12_record_test`）は原因が別（この節の最後の「訂正」）。
     - `indep_core_output_profile_test`: `IndepOutputProfile.LatencyOffsetIsExact`（`:1351`、`:1352`）。
     - `core_output_profile_test`: `CoreOutputProfile.InvalidVariantIsDropped`（`:960`）。
     - `api_indep_output_profile_test`: `IndepOutputProfile.LatencyOffsetBoundariesAreAcceptedExactly`（`indep_output_profile_test.cpp:494`）。
@@ -929,7 +942,28 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - 重さ: 軽い。非正規数の秒数は時間としては 0 と同じなので、聞こえ方は変わらない。ただし「[-1, 1] のどの値もビットのまま通る」という決まりと、記録と再生のビットの一致が、clang の最適化ありのビルドで破れる。Apple の clang、clang-cl、Android の NDK は clang なので、製品のビルドに当たる。この作業で足したコード（07）の欠陥。
 - gcc の Release と clang の Debug だけを回していたので、これまで見つからなかった。**これからの検査に clang 18 の Release の全テストを足す**（統括の判断。決まりを厳しくする側）。
 - 直し: 最後の直しの子セッションに追加の項目として頼む（直しが無いと clang の Release で上の 5 本が落ちる。同じ形がほかに無いかも調べさせる）。直しのあとの独立テストと反証の対象に入れる。
-- clang 18 での 2 つのサニタイザ（アドレス / 未定義動作、スレッド検査）も統括が回している。結果はここに書き足す。
+- clang 18 での 2 つのサニタイザの結果は、次の「clang 18 のサニタイザ」。
+- **訂正（12-23 17:4x UTC）**: 最初、統括は 5 本とも遅延の補正が原因だと書いた。これは誤りで、直しの子セッションが見つけた。`livelink_indep_v12_record_test`（`IndepV12Record.ApplyRecordedOutputConfigTouchesOnlyItsFields`、`:313` と `:327`）は別の原因で落ちる。統括がテストと製品のコード（`livelink/src/replayer.cpp:110-121`）とログを読んで確かめた。
+  - 製品の `ApplyRecordedOutputConfig` は、決まりどおり 4 つのフィールド（記録が無いときは 2 つ）だけを書く。製品の欠陥ではない。
+  - テストは `snd_config` を丸ごと `memcmp` で比べる。比べる元は、値で返る `lltest::Config()` の戻り値を `memcpy` したもので、構造体の詰め物のバイト（子セッションの報告では 21 バイト）の値が決まっていない。clang の -O3 はこの詰め物を別々の値として扱えるので、比べが合わない。
+  - これは 10 の独立テスト（この作業で足したテスト）の欠陥。直しの子セッションには触らせない。直しへの独立テストの子セッションに、指示書で名指しして直させる（値の決まったバイトだけを比べ、比べるフィールドは減らさない）。
+  - 項目 20 の直しのあとも、このテストを直すまでは、clang 18 の Release はこの 1 本で落ちる。
+
+### clang 18 のサニタイザ（12-23、統括が回した。5233aa2）
+
+この環境には clang のサニタイザのランタイムが無かったので、`libclang-rt-18-dev`（Ubuntu のパッケージ）を入れた。木は変えていない。
+
+- アドレス / 未定義動作の検査（`-DSND_SANITIZE=address,undefined`、clang 18）: ビルドは警告 0 で通り、全テストで 3 本が落ちた（`99% tests passed, 3 tests failed out of 358`）。
+  - `api_synth_test`（`api_synth_test.cpp:36`）、`api_indep_synth_test`（`indep_synth_test.cpp:45`）、`api_indep_host_output_test`（`indep_host_output_test.cpp:48`）。どれも `stack-use-after-scope`。
+  - 3 本とも 979a121 からあるテストで、この作業では変えていない。979a121 のコードを同じ構成で作っても、3 本とも 3 回回して 3 回とも同じ行で落ちた。
+  - 原因（統括がコードと検査の報告を読んだ）: テストが、コールバックに渡すローカル変数（`Recorder` / `Log` / `Gate`）を、音声システムを持つ変数（`Rig`）のあとに宣言している。スコープを抜けるとき、あとに宣言した変数が先に終わり、そのあと `Rig` のデストラクタ（`snd_destroy`）やオーディオスレッドがコールバックを呼んで、終わった変数を読む。gcc の同じ検査はこれを報告しない。
+  - 製品のコードの欠陥ではなく、テストの宣言の順番の問題。直すなら宣言の順番を入れ替えるだけで、検査は弱まらない。ただし `HANDOFF.md` 3 節も指示書も名指ししていないテストなので、この作業では変えない（下の O21）。
+- スレッド検査（`-DSND_SANITIZE=thread`、clang 18）: そのままではリンクできない。テストの試験台（`tests/framework/src/rt_hooks_new.cpp`、979a121 から）が `operator new` / `operator delete` を置き換えていて、clang のスレッド検査のランタイム（静的リンク）の同じ関数と二重定義になる。
+  - ランタイムを共有ライブラリにすればリンクできる（cmake の実行時に `-DCMAKE_EXE_LINKER_FLAGS="-shared-libsan -Wl,-rpath,<clang のランタイムの場所>"` を渡す。木は変えない）。こうして作ると、ビルドは警告 0 で通り、全テストで 1 本が落ちた（`99% tests passed, 1 tests failed out of 358`）。
+  - 落ちたのは `jobs_test`。`jobs/test/job_contract_test.cpp:98` でデータ競合の報告が 4 つ出る。979a121 からあるテストで、`jobs/` はこの作業で変えていない（979a121 のコードでは回していない）。
+  - 報告の中身: メインスレッドがスタックに `std::vector<std::thread>` を作る書き込みと、その前にワーカーが同じ番地へした `fetch_add`（`job_contract_test.cpp:36`、`memory_order_relaxed`）。番地は、前のテスト関数が数え用の変数を置いていた所。
+  - 原因の見立て（確かめていない）: スタックの同じ場所を別の変数が使い回し、relaxed の原子操作は検査の上で順序を作らないので、競合に見える。テストの書き方の問題で、製品のコードの競合ではないと見ている。
+- まとめ: clang 18 で今すぐ全部が通る構成は、Debug（CI の clang-debug と子セッションの報告）とツール込み。Release は上の項目 20 の直しのあとに通るはず（まだ確かめていない）。2 つのサニタイザは、979a121 からある 4 本のテスト（上の 3 本と `jobs_test`）を直さないと通らない。MinGW はもともと gcc のクロスコンパイラで、clang に替えるには別のツールチェーンを持ち込むことになる。CI の Opus 無しの構成は、clang では試していない。
 
 ## 6. この環境では確かめられないこと
 
@@ -1250,6 +1284,14 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 5233aa2 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
 | 5233aa2 | Praesidium（基準 979a121） | 統括 | error（a05e9d9 と同じ文。画面の Tela の単位） |
 | 2799a88（12 の独立テストの追いの報告。f222385・5233aa2 は文書だけ） | gcc Debug・clang 18・アドレス検査・Release・ツール込み・スレッド検査 | 12 の独立テスト側 | gcc Debug・clang 18・アドレス検査・Release は `100% tests passed, 0 tests failed out of 358`、ツール込みは `… out of 440`。スレッド検査は `99% tests passed, 1 tests failed out of 358`（`livelink_indep_s7_live_test`。負荷で落ちる既知のテスト（5 節）。単独では 5 回中 5 回通った）。変えたバイナリ 2 つの繰り返し: 単独 100 回・4 並列 120 回・CI の条件 100 回・スレッド検査 20 回、失敗 0。Praesidium は error（durationMs 2327）、参考の写し（push していない）は passed・単位 208 |
+| 141f99d（最後の直しのコード e609b2f と 7ad4242 が入っている。141f99d は文書だけ足したもの） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 358`（スキップ 1、無効 1） |
+| 141f99d | ツール込みの構成（gcc）、全テスト | 統括 | `99% tests passed, 1 tests failed out of 440`。`livelink_indep_s7_live_test`（`DeferredSyncDecisionWithBankList`、`:245`）。テスト自身の競合で 979a121 からある（5 節「負荷がかかると落ちることがあるテスト」）。単独と負荷ありの繰り返しでは 0 回 |
+| 141f99d | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 141f99d | Praesidium（基準 979a121） | 統括 | error（画面の Tela の単位。これまでと同じ）。参考の写し（Tela の単位を除いたもの。合格に数えない）: passed、指摘 0、208 単位 |
+| 141f99d | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0。既知の `-Wnon-virtual-dtor` の警告 1 つ） |
+| 141f99d | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 440`（警告 0） |
+| 141f99d | clang 18 Release、全テスト | 統括 | `99% tests passed, 5 tests failed out of 358`（警告 0）。5 節「clang 18 の Release で落ちるテスト」の 5 本（4 本は項目 20 の直し待ち、1 本は独立テストの詰め物の比べ）。`physics_indep_final` はこの回は通った |
+| e609b2f | gcc Debug・ツール込み・clang 18 Debug・gcc Release、全テスト。MinGW。Praesidium | 直しの子セッション（報告） | gcc Debug 358 件、ツール込み 440 件、clang 18 Debug 358 件、gcc Release 358 件とも通った。MinGW は終了コード 0。Praesidium の実物は error、参考の写しは passed（指摘 0、208 単位）。2 つのサニタイザは回している途中（12-23 17:38 UTC の知らせ） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
