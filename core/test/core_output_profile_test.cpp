@@ -1825,3 +1825,62 @@ SND_TEST(CoreOutputProfile, LatencyOffsetSumDoesNotDependOnDaz) {
     }
   }
 }
+
+// Round 2, item 21 (review core-1): a live write that only flips the sign of a zero in the active row's
+// stageAmount cell is no switch (change_count, TRANSITIONING and the OutputProfile events stay, item 1),
+// and the published stage_amount carries the cell's bits at once (the applied selection is stored).
+// Both directions: +0 -> -0 and -0 -> +0. A dev bank with one OPRF row (live link on: the cell layer).
+SND_TEST(CoreOutputProfile, SignOnlyStageAmountWriteIsPublished) {
+  snd::buildtool::TableBuilder oprf(bf::chunk::OPRF);
+  const std::uint32_t row = oprf.AddRow();
+  oprf.U32(bf::col::OPRF_id, row, HashId("Zero"));
+  oprf.U32(bf::col::OPRF_kindMask, row, 1u << SND_DEVICE_KIND_SPEAKERS);
+  oprf.U32(bf::col::OPRF_stagePreset, row, SND_OUTPUT_STAGE_TELEVISION);
+  oprf.F32(bf::col::OPRF_stageAmount, row, 0.5f);
+  oprf.F32(bf::col::OPRF_transitionMs, row, 20.0f);
+  snd::buildtool::BankWriter w;
+  w.AddTable(oprf);
+  snd::buildtool::BankHeaderInfo info;
+  info.bankId = HashId("Zero");
+  info.flags = bf::kFileDevBuild;
+  snd_config cfg = Config();
+  cfg.livelink.enabled = 1;
+  Rig r(cfg);
+  SND_REQUIRE_EQ(r.created, SND_OK);
+  SND_REQUIRE_EQ(r.sys->GetBankState(r.Load("Zero.sndb", w.Finish(info))), SND_BANK_STATE_LOADED);
+  SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+  r.Step();
+  SND_REQUIRE_EQ(r.State().profile, HashId("Zero"));
+  snd::core::LiveCell cell{};
+  SND_REQUIRE_EQ(r.sys->LiveFindCells(HashId("Zero"), bf::chunk::OPRF, 0, &cell, 1), 1u);
+  const auto write = [&](std::uint32_t bits) {
+    SND_REQUIRE_EQ(r.sys->LiveWriteCell(cell, bf::chunk::OPRF, bf::col::OPRF_stageAmount, bits, nullptr, true), SND_OK);
+  };
+  const auto settle = [&] {
+    for (std::uint32_t k = 0; k < 400 && Transitioning(r.State()); ++k) r.Step();
+    SND_REQUIRE(!Transitioning(r.State()));
+  };
+  for (const std::uint32_t first : {0x00000000u, 0x80000000u}) {
+    write(0x3F000000u);  // back to 0.5 (a real switch when it was a zero)
+    r.Step();
+    settle();
+    write(first);  // 0.5 -> a zero: a real switch
+    r.Step();
+    settle();
+    SND_REQUIRE_EQ(std::bit_cast<std::uint32_t>(r.State().stage_amount), first);
+    const std::uint32_t other = first ^ 0x80000000u;
+    const std::uint32_t count = r.State().change_count;
+    const std::size_t events = r.ProfileEvents().size();
+    write(other);  // the sign only
+    for (std::uint32_t k = 0; k < 4; ++k) {
+      r.Step();
+      const snd_output_profile_state s = r.State();
+      SND_CHECK_MSG(std::bit_cast<std::uint32_t>(s.stage_amount) == other,
+                    "%08x -> %08x, block %u: stage_amount bits %08x", first, other, k,
+                    std::bit_cast<std::uint32_t>(s.stage_amount));
+      SND_CHECK_EQ(s.change_count, count);
+      SND_CHECK(!Transitioning(s));
+    }
+    SND_CHECK_EQ(r.ProfileEvents().size(), events);
+  }
+}

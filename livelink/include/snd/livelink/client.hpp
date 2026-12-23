@@ -248,8 +248,10 @@ class Client {
   // 1.2: the latest OutputState (*replySeq: the QueryOutput seq it answered); false before the first.
   // "Latest" is by the order in which this client issued the query seqs, not by arrival: a state
   // that answers an older query than the stored one (it came later through the game's bulk queue) is
-  // not kept, so the stored state never goes back; a seq this client never issued counts as the
-  // oldest. Sequences().outputStates counts every OutputState received.
+  // not kept, so the stored state never goes back; a state whose seq this client had not issued when
+  // the state arrived counts as the oldest: kept only while nothing is stored, replaced by any state
+  // whose seq was issued at its arrival, and never an answer for WaitOutputState (it stays readable
+  // here). Sequences().outputStates counts every OutputState received.
   bool LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq = nullptr,
                          std::uint64_t* receivedNs = nullptr) const noexcept;
   // Waits until the latest OutputState answers QueryOutput `seq` or a later query (false on timeout).

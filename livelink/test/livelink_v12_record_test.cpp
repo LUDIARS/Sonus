@@ -8,6 +8,7 @@
 // §9.4), the selection rules (headphones -> binaural, capacity 0 -> BINAURAL_FALLBACK), and the lead
 // block formula with the config defaults: shortFadeFrames = round(5 ms x 48 kHz) = 240, block 256 ->
 // 1 + ceil(240 / 256) = 2.
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -1056,6 +1057,41 @@ SND_TEST(LivelinkV12Record, OlderSnapshotFadeEndsBeforeAMidRunRecording) {
   }
   SND_CHECK_MSG(blocks == 0u, "%zu of %zu recorded blocks differ (%zu samples)", blocks, rp.states.size(),
                 AudioDifferences(m.rec, rp));
+}
+
+// Round 2, item 21 (review core-1): a live write that only flips the sign of a zero in the active row's
+// stageAmount cell, then a mid-run recording. The recorded run publishes the cell's bits at once, so the
+// replay (whose start state holds the same cell) shows the same state in every recorded block; without
+// storing the selection on the Refresh path the recorded run kept the old zero and every block differed.
+// Both directions: +0 -> -0 and -0 -> +0.
+SND_TEST(LivelinkV12Record, SignOnlyCellWriteBeforeAMidRunRecordingReplaysTheSameState) {
+  for (const std::uint32_t first : {0x00000000u, 0x80000000u}) {
+    MidRun m;
+    MidRunPlan plan;
+    plan.rows = true;
+    plan.before = [&](Fixture& f, ll::Client& c, const std::function<std::int32_t(std::uint32_t)>& ack) {
+      SND_REQUIRE_EQ(f.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_TRANSPORT_ANALOG,
+                                                SND_SPEAKER_LAYOUT_STEREO, 2)),
+                     SND_OK);
+      const auto f32 = static_cast<std::uint32_t>(ll::ValueType::F32);
+      SND_CHECK_EQ(ack(c.SetValue(OprfValue(kHpRow, co::OPRF_stageAmount, f32, first))), SND_OK);
+      SND_REQUIRE(UntilT(f, m.rec.track, [&] {
+        const snd_output_profile_state s = StateOf(*f.sys);
+        return s.profile == kHpRow && std::bit_cast<std::uint32_t>(s.stage_amount) == first &&
+               (s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+      }));
+      SND_CHECK_EQ(ack(c.SetValue(OprfValue(kHpRow, co::OPRF_stageAmount, f32, first ^ 0x80000000u))), SND_OK);
+      for (int i = 0; i < 3; ++i) StepT(f, m.rec.track);
+    };
+    RecordMidRunWith(plan, &m);
+    Replayed rp;
+    Replay(m.rec, BaseConfig(), true, &rp, true, true);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    SND_REQUIRE(rp.states.size() >= 49u);
+    SND_CHECK_EQ(std::bit_cast<std::uint32_t>(rp.states.front().stage_amount), first ^ 0x80000000u);
+    SND_CHECK_MSG(StateDifferences(m.rec, rp, true, true) == 0u, "%08x -> %08x: %zu of %zu blocks of state differ", first,
+                  first ^ 0x80000000u, StateDifferences(m.rec, rp, true, true), rp.states.size());
+  }
 }
 
 // Findings replay-4 and replay-3 (M9, M13): a mid-run recording whose only non-default input is the

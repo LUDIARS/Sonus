@@ -442,6 +442,9 @@ void UpdateOutputProfile(Impl& im) noexcept {
     } else if (!SameResolved(r, p.active) || p.request.mode != p.shownMode) {
       Restate(im, r, offset);
     } else {
+      // SameResolved holds: only the sign of a zero in the three floats can differ (SameValue). The
+      // published state follows the cell (a sign-only write is no switch, but it is what is applied).
+      p.active = r;
       Refresh(im, offset);
     }
   }
