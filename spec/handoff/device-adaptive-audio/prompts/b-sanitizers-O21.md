@@ -28,7 +28,8 @@ You are a child session of the Sonus task "機器の種類の検知と音の自�
 
 ## Files
 - Yours: `api/test/api_synth_test.cpp`, `api/test/indep_synth_test.cpp`, `api/test/indep_host_output_test.cpp`, the sources of the `jobs_test` target under `jobs/test/`, `cmake/SonusOptions.cmake`, the one place in the README, and your report `spec/handoff/device-adaptive-audio/reports/O21-clang-sanitizers.md`.
-- Not yours: every product source (`*/src`, `*/include`, `contract/`), `tests/framework/`, every other test, `praesidium.json` (no translation unit is added), the rest of `spec/handoff/`.
+- Not yours: every product source (`*/src`, `*/include`, `contract/`), `tests/framework/`, every other test, the rest of `spec/handoff/`.
+- `praesidium.json`: additions only. The four changed test files had no unit (they were not changed by this task before), and a changed file without a unit makes Praesidium return `native.configuration-required`: append one unit per changed file at the end of the `native` list, with the `standard`, `includes` and `defines` the build really uses for that file (from `compile_commands.json`). No existing unit changes. (Corrected on 2026-12-23 after the child asked: the first version of this brief listed the file as not yours.)
 - Two other sessions work on the branch (a fixer on documents and on `core/test/core_binaural_load_test.cpp`, an independent tester on `*/test/indep_final_fixes_test.cpp`): `git fetch` + `git merge` before every push; never force-push or rebase.
 
 ## Report back

@@ -86,7 +86,8 @@ class AudioDriver {
   // filled the render-ahead, then calls the device's Start() again (2.6).
   // On time-out it waits for the block being rendered to return, renders no
   // more, leaves the device stopped and returns false (Resume may be
-  // retried). The device posts RESUMED when it plays again. When the OS
+  // retried). The device posts RESUMED when its suspension ends (a device that
+  // is lost at that moment plays again only after its next CHANGED). When the OS
   // resumes by itself (RESUMED without Resume(), e.g. iOS ShouldResume) the
   // prefill cannot be awaited: a short ring is handled as an underrun
   // (fade-in, lostFrames). The SUSPENDED event is forwarded to `listener` as
