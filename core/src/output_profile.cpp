@@ -65,9 +65,10 @@ double FloatToDoubleExact(float f) noexcept {
 // turn "DEVICE ? player : profile + player" into one addition ((DEVICE ? -0.0 : profile) + player;
 // clang 18 at -O1 and above does), which with DAZ on reads a subnormal player as 0. So a player offset
 // that is +-0 or subnormal never goes through floating-point arithmetic: its result is chosen on the
-// bits. For a normal player the addition does not depend on FTZ/DAZ: the profile (read from its bits) is 0 or a float value
-// (|x| >= 2^-149), so no input is subnormal and the exact sum is 0 or at least 2^-201 in magnitude
-// (never a subnormal result); there, folding the branch into the addition gives the same bits.
+// bits. For a normal player the addition does not depend on FTZ/DAZ: the profile (read from its bits) is +-0 or a float value
+// (|x| >= 2^-149), so no input is subnormal, and the exact sum is 0, the player itself (profile +-0, a normal double) or at
+// least 2^-202 in magnitude (never a subnormal result: x and a player with |p| >= 2^-150 are both multiples of 2^-202; a
+// smaller player leaves |x + p| > 2^-150); there, folding the branch into the addition gives the same bits.
 double EffectiveOffset(const profile::Resolved& r, double player) noexcept {
   const bool device = r.fields.latency == SND_LATENCY_POLICY_DEVICE;
   const std::uint64_t pb = std::bit_cast<std::uint64_t>(player);

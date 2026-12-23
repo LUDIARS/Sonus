@@ -15,8 +15,8 @@
 // rows were compared there, the original paper was not checked, and no Structor
 // review record exists for them. The owner decided on 2026-12-23 to keep these
 // values, with the source stated (owner decision O18; no other outside source
-// was consulted). The other constants are
-// Sonus-defined. All of them are tuning values (FINAL O10): change them only
+// was consulted). The other constants are Sonus-defined (the head-shadow
+// numbers 1.05 / 0.95 / 1.2 belong to the form credited above). All of them are tuning values (FINAL O10): change them only
 // together with the analytic tests in dsp/test/binaural_test.cpp.
 //
 // Deliberately NOT modelled: individual HRTFs, concha / ear-canal resonance,
@@ -41,7 +41,7 @@
 
 namespace snd::dsp {
 
-// ---- Sonus-defined constants ----
+// ---- Constants (where they come from: see the top of this file) ----
 inline constexpr double kHeadRadiusM = 0.0875;       // head radius a (m)
 inline constexpr double kBinauralSoundSpeed = 343.0;  // c (m/s); fixed, independent of Config.speed_of_sound
 // Woodworth ITD at 90 deg: (a / c)(pi / 2 + 1) = 6.558e-4 s (31.5 frames at 48 kHz).

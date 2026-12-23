@@ -43,7 +43,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | サラウンド: 手順とフラグ | 確認済み（モック） | 既定の 2 チャンネルの描画では後方へ配置しない（`SURROUND_FALLBACK`）。照会して `output_channels` 6 / 8 で作り直すと `SURROUND_ACTIVE` で後方から鳴る: `Acceptance.SurroundNeedsAWideRender`、`api_output_profile_test`（`SurroundRecipe`） |
 | | サラウンド: Linux（ALSA）のバックエンドが配置を公開しないこと | 確認済み | ALSA のバックエンドが公開するマスクは 0（配置は不明）: `platform_alsa_test`（`Alsa.OpenPublishesTheDeviceInfoOnce`）、`platform_indep_device_kind_test`（`IndepDeviceKind.AlsaRows`）。そのためどちらのフラグも立たず、手順は作り直さない。オーナーの決定 O16（6.2） |
 | | サラウンド: 後方への配置は描画のチャンネル数だけで決まる（報告された配置には左右されない） | 確認済み（モック） | `tests/integration/indep_device_profile_acceptance_spatial_test.cpp`（`RearPlacementFollowsTheRenderOnly`） |
-| | サラウンド: Linux の実物のカード | 未確認 | 実物のカードでは動かしていない。ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE、7.1 は SL SR を足す）を取る PCM（surround51 / surround71、HDA と HDMI のカーネルの標準のマップ、PulseAudio / PipeWire の `default`）では、6 / 8 チャンネルの描画の後ろの音がセンターと LFE に出る（O17、6.2。5.4 の表） |
+| | サラウンド: Linux の実物のカード | 未確認 | 実物のカードでは動かしていない。ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE、7.1 は SL SR を足す）を取る PCM（surround51 / surround71、HDA のアナログ出力と HDA の HDMI（既定の対応）、PulseAudio / PipeWire の `default`）では、6 / 8 チャンネルの描画の後ろの音がセンターと LFE に出る。HDMI でもドライバによって順が違う（カーネルのソース v6.6 では、ASoC の HDMI は CEA の順 FL FR LFE FC RL RR で、センターと LFE が入れ替わる。古い NVIDIA の HDA の HDMI は FL FR FC LFE RL RR）。どの PCM がどの順を取るかは実物のカードでは確かめていない。（O17、6.2。5.4 の表） |
 | | サラウンド: 実際の 5.1 / 7.1 の機器 | 未確認 | 5 節 |
 | | 実機の抜き差し | 未確認 | 5 節 |
 | ヘッドホンのときバイノーラルで鳴り、予算内に収まる | 種類がヘッドホン・ヘッドセット・Bluetooth ヘッドホンと分かったとき | 確認済み（モック） | `Acceptance.BinauralOnHeadphones`（ヘッドホン。右の音で右耳が 0.667 ms 先）、`api_indep_output_profile_test`（`BinauralFallbackConditions`、ヘッドセットの場合）、`core_output_profile_select_test`（`BuiltinTableAllKindsAndLayouts`: HEADPHONES・HEADSET・BLUETOOTH_HEADPHONES がバイノーラル）、`api_output_profile_test`（`SwitchesWithoutAnyCallback`: Bluetooth ヘッドホン）、`integration_indep_output_profile_pipeline_test`（接続の条件の付いた行）、`core_binaural_test`、`dsp_test` / `dsp_test_scalar` の `Binaural.*` |
@@ -115,10 +115,12 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | --- | --- | --- | --- | --- |
 | 03 のテスト | 03 は「新しいテストは無い」 | OS の型が要らない判断を Linux でコンパイルできるヘッダの純関数にし、`platform_os_glue_logic_test` を足した | この環境で確かめられる範囲を広げる | — |
 | Apple の「失った」状態（03） | — | 失っている間は CHANGED も公開もしない。開き直し / 初期化し直しに成功したときだけ、公開 → CHANGED → 再開。iOS で媒体のサービスを失っている間の理由 7 は何も出さない。iOS は媒体のサービスを失うたびに LOST（979a121 と同じ。macOS は繰り返さない） | S2、D-62 の決まりを厳しいほうで | — |
-| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する。(a) macOS: 機器を失っている間、形式の枝は CHANGED を出さない。(b) iOS: 媒体のサービスを失っている間、経路の変化では何も出さず、何も公開しない（979a121 では理由 1・2・4・8 とチャンネルの切り替えで CHANGED、理由 7 で LOST）。(c) macOS（既定に従うとき）と iOS: 初期化し直し（Reconfigure）に失敗したあと、同じチャンネル数の変化でもユニットを初期化し直す（成功: CHANGED と再開。失敗: もう一度 LOST。979a121 では CHANGED を出し、ユニットは止まったまま）。(d) iOS: 割り込みが ShouldResume で終わったときと、割り込みのあとの `Start()` で、機器を失っている間はユニットを起こさない（RESUMED は出す。機器が戻ったときに起こす）。失っていないときは、ユニットを起こせたときだけ SUSPENDED を終えて RESUMED を出す（起こせなければ何も出さず、`Start()` は false。979a121 では失っていてもユニットを起こし、割り込みの終わりでは起こせなくても RESUMED を出した。最後の差分全体への反証の platform-4） | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した。(d) はコードの「失った機器は戻ったときに始める」に合わせた | 戻す |
+| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する。(a) macOS: 機器を失っている間、形式の枝は CHANGED を出さない。(b) iOS: 媒体のサービスを失っている間、経路の変化では何も出さず、何も公開しない（979a121 では理由 1・2・4・8 とチャンネルの切り替えで CHANGED、理由 7 で LOST）。(c) macOS（既定に従うとき）と iOS: 初期化し直し（Reconfigure）に失敗したあと、同じチャンネル数の変化でもユニットを初期化し直す（成功: CHANGED と再開。失敗: もう一度 LOST。979a121 では CHANGED を出し、ユニットは止まったまま）。(d) iOS: 割り込みが ShouldResume で終わったときと、割り込みのあとの `Start()` で、機器を失っている間はユニットを起こさない（RESUMED は出す。機器が戻ったときに起こす）。失っていないときは、ユニットを起こし、起こせたときだけ SUSPENDED を終えて RESUMED を出す（起こせなければ何も出さず、`Start()` は false）。ただし割り込みの終わりで、アプリが再生を求めていないとき（`Start()` の前、または `Stop()` のあと）は、ユニットを起こさずに RESUMED を出す（979a121 と同じ）。（979a121 では失っていてもユニットを起こし、割り込みの終わりでは起こせなくても RESUMED を出した。最後の差分全体への反証の platform-4） | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した。(d) はコードの「失った機器は戻ったときに始める」に合わせた | 戻す |
 | `UNVERIFIED(` の印（03、最後の直し） | — | 最後の差分全体への反証のあとの直しで 7 つ足した（33 から 40）: `coreaudio_output_device.cpp:293`（読んでいる間の変化が先に足したリスナーに届く）と `:522`（作り直しの道の同じ事実）、`:492`（既定の切り替えで AUHAL の CurrentDevice がもう新しい機器を指す。O20）、`:322`・`:436`（iOS の割り込みの終わりと `Start()` の呼ぶ所）、`wasapi_endpoint_info.cpp:140`（接続先の部品の端子 0 が端点を表す）、`wasapi_notification_client.cpp:64`（「スピーカーの構成」・端子の用途の変更・名前の変更が 4 つの鍵のどれかで、開いた端点の `IMMDevice::GetId` と同じ id で届く）。5 節の表の行に場所を書いた | — | — |
 | apple-2 の直し（03）のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | macOS で機器を読む前に通知を登録する直し（apple-2）には、直しが無いと落ちるテストが無い。この決まりの例外。Apple のグルーはこの環境ではコンパイルできず、統括がブランチの外の偽の HAL で動かしただけなので、未確認のまま | Apple の SDK が無い | 実機（5.2 の `coreaudio_output_device.cpp:293` の行）で確かめる |
 | 最後の差分全体への反証のあとの直し（2026-12-05） | — | パッケージが完了したあとにコードを変えた: core-3（`core/src/output_profile.cpp` の `SameFields`: ±0 の符号だけの書き込みは切り替えにしない。07 のあと）、livelink-1（同じファイルの `RampSnapshot`: 切り替えのたびに、落ち着いていないプロファイルのスナップショットのランプを全部この切り替えの時間で引き直す。07・10 のあと）、api-2（`api/compose/device_info.cpp` の遅延の比べを「ビット列が同じか、両方 0」にする。DAZ に左右されない。05・10 のあと）、livelink-3（`livelink/src/client.cpp` の `AgeOf`: 次に出す seq も出していない seq として一番古い。10 のあと）、tooling-1（ビルドの範囲の検査を `snd/buildtool/float_conversion.hpp` に出し、ツールの `BuildFloat` が同じ範囲で断る。09・11 のあと）、tooling-2（19d の `Refresh` の行のテストを足した。コードは変えない）、platform-4（上の (d)。03 のあと）。どれにも、直しが無いと落ちるテストがある（`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md`） | 反証の指摘 | — |
+| 最後の直しのあとの追加の直し（2026-12-23） | — | 項目 20（07 のあと）: `core/src/output_profile.cpp` の `EffectiveOffset`。プレイヤーの補正が ±0 か非正規数のときは浮動小数の計算をせずビット列で決め、プロファイルの補正（float）はビット列から倍精度にする。直しが無いと clang 18 の Release で `indep_core_output_profile_test`・`core_output_profile_test`・`api_indep_output_profile_test`・`livelink_v12_record_test` が落ち、新しいテスト `CoreOutputProfile.LatencyOffsetSumDoesNotDependOnDaz` は clang 18 の Release で 46 件、gcc Debug でも 32 件落ちる（ゼロか非正規数の float のプロファイルと非正規数のプレイヤーの和を、どのコンパイラでも 0 にしていた）。2 回目の反証の直し: 項目 21（07 と最後の直しのあと）、同じファイルの分類の最後の枝で選択を持ってから `Refresh` する（符号だけの書き込みのあと、公開する `stage_amount` がセルのビット列に従う。テスト `CoreOutputProfile.SignOnlyStageAmountWriteIsPublished` と `LivelinkV12Record.SignOnlyCellWriteBeforeAMidRunRecordingReplaysTheSameState`。直しが無いと後者は 49 ブロックのうち 49 で状態が違う。gcc Debug）。項目 22（10 のあと）: `livelink/src/client.cpp` の `OutputState` と `WaitOutputState`。状態が届いた時点でその seq を出していたかを覚え、出していなかった状態は照会の答えにしない（テスト `LivelinkV12Compat.StateOfASeqNotIssuedAtArrivalNeverAnswersAQuery`、直しが無いと 3 つの場合とも落ちる。gcc Debug）。項目 23（11 のあと、979a121 からの関数）: `tool/src/document.cpp` の `JsonSameMeaning` を倍精度のビット列で比べる（DAZ の下で非正規数を 0 と読まない。`MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame` の DAZ の段と `NumbersOfTheSameMeaningAreDecidedOnTheBits`、ツール込みの gcc Debug）。項目 24（11 のあと）: `tool/ui/src/output_profiles_view.cpp:38` の名前空間の別名（下の行の例外） | 反証の指摘 | — |
+| 項目 24 のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | Tela の画面の単位（`tool/ui`）は、この環境でも CI でもどの構成もコンパイルしないので、直しが無いと落ちるテストを木に置けない。この決まりの例外（apple-2 と同じ扱い）。証拠は作業用のディレクトリでの構文だけの検査（Tela のヘッダの代わりに中身の空のヘッダを自分で置いた。Tela からは何も写していない。木には入れていない）: 直しの前は gcc 13 と clang 18 の両方で `output_profiles_view.cpp:189`・`:190`（`kMaxLatencyOffsetMs`）と `:223`（`kMaxTransitionMs`）が `snd::bank_format::check` に無いと出て、直しのあとは出ない。`tool/ui/src` のほかのファイルで Tela の名前から来ない診断は無かった（残ったものは、どれも Tela の型を使う行）。Tela のタブは「書いたがビルドしていない」まま（未確認） | Tela のヘッダがこの環境に無い | Tela のヘッダを持ち込む（Structor）か、Tela の単位を検査できる機械で確かめる |
 | 選択の入力（07） | — | 手動の選択で種類もプロファイルも 0 のときは「何もしないプロファイル」も持つ。記録のフラグに Neutral（8）を足した | 「今のものを保つ」を記録で表すため | — |
 | 出力段の入れ替え（07） | — | 効きが 0 になるちょうどのフレームで入れ替える | 段差を出さない | — |
 | 5.1 → 4.0 の畳み込み（08） | 文書に無い | `pan.hpp` の決まりから導いた係数（サラウンドは後ろの組に 1、センターは L / R に 1/√2、LFE は捨てる） | 決まりを写した | 係数を変える |
@@ -347,7 +349,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 媒体のサービスを失う → リセットの前に経路が変わる → リセット | 失っている間は何も出ない。リセットのあと公開、CHANGED | 未確認 |
 | 経路の変化でチャンネルの切り替えに失敗（LOST）→ 同じチャンネル数の経路の変化 | 初期化し直し、公開、CHANGED、再生。そのあとの経路の変化もまた公開される | 未確認 |
 | 出力が複数 | MULTIPLE_OUTPUTS（5 つ以上なら UNKNOWN） | 未確認 |
-| 割り込み（電話など）が ShouldResume で終わる、媒体のサービスを失っている間に終わる、割り込みのあとにアプリが `Start()` を呼ぶ（`UNVERIFIED(not built: no Apple SDK here)`、`coreaudio_output_device.cpp:322`・`:436`。判断は `IosResumePlan`、`platform_os_glue_logic_test` の `IosResumeAfterInterruption`） | 失っていなければユニットを起こし、起きたら RESUMED（起きなければ何も出さず SUSPENDED のまま）。失っている間はユニットを起こさずに RESUMED、機器が戻ったときに起こす | 未確認 |
+| 割り込み（電話など）が ShouldResume で終わる、媒体のサービスを失っている間に終わる、割り込みのあとにアプリが `Start()` を呼ぶ（`UNVERIFIED(not built: no Apple SDK here)`、`coreaudio_output_device.cpp:322`・`:436`。判断は `IosResumePlan`、`platform_os_glue_logic_test` の `IosResumeAfterInterruption`） | 失っていなければユニットを起こし、起きたら RESUMED（起きなければ何も出さず SUSPENDED のまま）。アプリが再生を求めていないときの割り込みの終わりは、起こさずに RESUMED。失っている間はユニットを起こさずに RESUMED、機器が戻ったときに起こす | 未確認 |
 | `AVAudioSessionPort*` の名前と使える版（`UNVERIFIED(AVAudioSessionPort* names and availability)`・`UNVERIFIED(not built: no Apple SDK here): FillRoute`、`ios_audio_session.mm:48`・`:77`。`UNVERIFIED(AVAudioSessionPort set)`、`device_kind.cpp:397`） | SDK と一致 | 未確認 |
 | `channelLabel` の型（`UNVERIFIED(AVAudioSessionChannelDescription.channelLabel is a Core Audio AudioChannelLabel)`、`ios_audio_session.mm:91`） | Core Audio の AudioChannelLabel | 未確認 |
 | `.mm` が `-fobjc-arc -Wall -Wextra -Werror` でコンパイルできる、`@available` の経路 | 通る | 未確認 |
@@ -357,7 +359,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 機器・場面 | 期待する種類 | 結果 |
 | --- | --- | --- |
 | どの機器でも: 配置 | UNKNOWN（マスク 0。ALSA のバックエンドはチャンネルマップを読まない。O16） | 未確認 |
-| どの機器でも: 6 / 8 チャンネルの描画のチャンネルの順 | ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。標準の順（FL FR RL RR FC LFE [SL SR]）の PCM（surround51 / surround71、HDA と HDMI、PulseAudio / PipeWire の `default`）では後ろの音がセンターと LFE に出る。WAVE の順を取る PCM（USB Audio Class など）を書き留める（O17） | 未確認 |
+| どの機器でも: 6 / 8 チャンネルの描画のチャンネルの順 | ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを読みも設定もしない。標準の順（FL FR RL RR FC LFE [SL SR]）の PCM（surround51 / surround71、HDA のアナログ出力と HDA の HDMI（既定の対応）、PulseAudio / PipeWire の `default`）では後ろの音がセンターと LFE に出る。HDMI でもドライバによって順が違う（カーネルのソース v6.6 では、ASoC の HDMI は CEA の順 FL FR LFE FC RL RR で、センターと LFE が入れ替わる。古い NVIDIA の HDA の HDMI は FL FR FC LFE RL RR）。どの PCM がどの順を取るかは実物のカードでは確かめていない。WAVE の順や CEA の順を取る PCM（USB Audio Class、HDA 以外の HDMI など）を書き留める（O17） | 未確認 |
 | HDA のアナログ出力（`hw:`） | UNKNOWN（ヘッドホン端子の状態は読まない、O15） | 未確認 |
 | `hdmi:` と HDA の HDMI の `hw:` | HDMI（PCM の id が "HDMI n" か。`UNVERIFIED(driver PCM id)`、`device_kind.cpp:567`） | 未確認 |
 | USB DAC の `hw:` | EXTERNAL_DAC、接続 USB | 未確認 |
@@ -394,8 +396,8 @@ README の「出力機器の種類の確認（実機）」の表。
 - Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。`SURROUND_FALLBACK` / `SURROUND_ACTIVE` は立たず、README の手順は
   作り直さない。OS のバックエンドが動いている間はゲームが配置を報告することもできない（O3）。後方への配置は描画のチャンネル数だけで決まる
   （モックで確かめた）が、ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネル
-  マップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE [SL SR]。surround51 / surround71、HDA と HDMI、PulseAudio / PipeWire の
-  `default`）の PCM では、6 / 8 チャンネルで作っても後ろの音がセンターと LFE に出る。6 / 8 チャンネルで作って意味があるのは WAVE の順を取る
+  マップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE [SL SR]。surround51 / surround71、HDA のアナログ出力と HDA の HDMI（既定の
+  対応）、PulseAudio / PipeWire の `default`）の PCM では、6 / 8 チャンネルで作っても後ろの音がセンターと LFE に出る。HDMI でもドライバによって順が違う（カーネルのソース v6.6 では、ASoC の HDMI は CEA の順 FL FR LFE FC RL RR で、センターと LFE が入れ替わる。古い NVIDIA の HDA の HDMI は FL FR FC LFE RL RR）。どの PCM がどの順を取るかは実物のカードでは確かめていない。6 / 8 チャンネルで作って意味があるのは WAVE の順を取る
   PCM（たとえば USB Audio Class の機器。確かめていない）だけ。チャンネルマップを読むかは O16、チャンネルの順は O17。
 - 途中から始めた記録は、プロファイルの入力は戻すが、core のほかの状態と同じく、記録の前に鳴っていたものは戻さない（C-04）。
 - Windows / macOS / iOS の実機での動きのすべて（WASAPI のプロパティの読み直しが描画スレッドで掛かる時間を含む）。
@@ -456,9 +458,10 @@ README の「出力機器の種類の確認（実機）」の表。
 2. `snd_create` の確保が 2 回増え、確保するメモリが増える。出力段とランプの分（4352 バイト、2 チャンネル）のほかに、ボイスごとの配列
    （バイノーラルの項目と、リスナーごとの向きと距離）と固定の構造が大きくなった分がある。既定の設定・2 チャンネルで 103,048 バイト（`output_kind` MANUAL のとき。ボイスの数に比例する分を含む）（量と式は 7.2）。
 3. 1.2 のホスト用の配置（LP64 で 384 バイト）の `snd_config` を受け取るようになる（前は `SND_ERR_VERSION_MISMATCH`）。
-4. ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上のとき、`snd_create` の時点から 0 として扱い、`snd_stats.output_latency_s` と
-   `snd_timing.audible_delay_seconds` に生の値を出さない（前は生の値。NaN・無限はそのまま出ていた）。
-5. Sonus の OS のバックエンド（Windows・macOS・iOS）: `on_error(SND_ERR_NO_DEVICE)`（LOST）の回数と、初期化し直しに失敗したあとに音が戻るかが、
+4. ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上のとき、その値を使わない。`snd_create` では 0 として扱い、そのあとの読み直し（CHANGED）では
+   直前の値のままにする。どちらでも `snd_stats.output_latency_s` と `snd_timing.audible_delay_seconds` に生の値を出さない（前は `snd_create` で読んだ
+   生の値。NaN・無限はそのまま出ていた）。
+5. Sonus の OS のバックエンド（macOS・iOS）: `on_error(SND_ERR_NO_DEVICE)`（LOST）の回数と、初期化し直しに失敗したあとに音が戻るかが、
    ヘッダの版にかかわらずどのゲームでも変わる（2.3 の「979a121 から変えた動き（03）」の (a)〜(d)。実機では確かめていない）。
 
 ## 7. 測定値
