@@ -921,7 +921,7 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - ツール込みの構成（Debug）: ビルドは警告 0 で通り、`100% tests passed, 0 tests failed out of 440`。
 - Release（-O3）: ビルドは警告 0 で通ったが、全テストで 6 本が落ちた（`98% tests passed, 6 tests failed out of 358`）。
   - 1 本は既知の `physics_indep_final`（`:581` の `f.Ok()`。単独では 5 回とも通った）。
-  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。どれも、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。
+  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。下の 4 本は、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。5 本目（`livelink_indep_v12_record_test`）は原因が別（この節の最後の「訂正」）。
     - `indep_core_output_profile_test`: `IndepOutputProfile.LatencyOffsetIsExact`（`:1351`、`:1352`）。
     - `core_output_profile_test`: `CoreOutputProfile.InvalidVariantIsDropped`（`:960`）。
     - `api_indep_output_profile_test`: `IndepOutputProfile.LatencyOffsetBoundariesAreAcceptedExactly`（`indep_output_profile_test.cpp:494`）。
@@ -936,6 +936,11 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - gcc の Release と clang の Debug だけを回していたので、これまで見つからなかった。**これからの検査に clang 18 の Release の全テストを足す**（統括の判断。決まりを厳しくする側）。
 - 直し: 最後の直しの子セッションに追加の項目として頼む（直しが無いと clang の Release で上の 5 本が落ちる。同じ形がほかに無いかも調べさせる）。直しのあとの独立テストと反証の対象に入れる。
 - clang 18 での 2 つのサニタイザの結果は、次の「clang 18 のサニタイザ」。
+- **訂正（12-23 17:4x UTC）**: 最初、統括は 5 本とも遅延の補正が原因だと書いた。これは誤りで、直しの子セッションが見つけた。`livelink_indep_v12_record_test`（`IndepV12Record.ApplyRecordedOutputConfigTouchesOnlyItsFields`、`:313` と `:327`）は別の原因で落ちる。統括がテストと製品のコード（`livelink/src/replayer.cpp:110-121`）とログを読んで確かめた。
+  - 製品の `ApplyRecordedOutputConfig` は、決まりどおり 4 つのフィールド（記録が無いときは 2 つ）だけを書く。製品の欠陥ではない。
+  - テストは `snd_config` を丸ごと `memcmp` で比べる。比べる元は、値で返る `lltest::Config()` の戻り値を `memcpy` したもので、構造体の詰め物のバイト（子セッションの報告では 21 バイト）の値が決まっていない。clang の -O3 はこの詰め物を別々の値として扱えるので、比べが合わない。
+  - これは 10 の独立テスト（この作業で足したテスト）の欠陥。直しの子セッションには触らせない。直しへの独立テストの子セッションに、指示書で名指しして直させる（値の決まったバイトだけを比べ、比べるフィールドは減らさない）。
+  - 項目 20 の直しのあとも、このテストを直すまでは、clang 18 の Release はこの 1 本で落ちる。
 
 ### clang 18 のサニタイザ（12-23、統括が回した。5233aa2）
 
