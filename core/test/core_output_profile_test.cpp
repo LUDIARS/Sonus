@@ -24,6 +24,7 @@
 #include "../src/core_impl.hpp"
 #include "harness.hpp"
 #include "snd/core/output_profile.hpp"
+#include "snd/platform/cpu.hpp"
 
 using namespace coretest;
 using snd::HashId;
@@ -1780,4 +1781,47 @@ SND_TEST(CoreOutputProfile, SettledSnapshotIsLeftAloneBySwitches) {
   SND_CHECK_MSG(changed == 0u, "%zu samples changed", changed);
   r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
   r.Step();
+}
+
+// Final review item 20: the published latency offset of DEVICE_PLUS_OFFSET and OFFSET_ONLY is the sum
+// profile + player as computed without FTZ/DAZ, whatever the compiler makes of EffectiveOffset (the
+// audio thread runs with FTZ/DAZ on). Expected: the IEEE double sum of the profile's float value and
+// the player offset, computed here on the test thread with DAZ off (checked); DEVICE gives the player's
+// bits. The cases a DAZ thread would get wrong: a subnormal player with a zero profile (the sum is the
+// player), a subnormal float profile (a normal double, the CPU's conversion reads it as 0 under DAZ),
+// signed zeros (-0 only when both are -0).
+SND_TEST(CoreOutputProfile, LatencyOffsetSumDoesNotDependOnDaz) {
+  if (snd::platform::GetCpuFeatures().denormalControl) SND_REQUIRE(!snd::platform::FlushDenormalsEnabled());
+  const float fsub = std::numeric_limits<float>::denorm_min();
+  const double dsub = std::numeric_limits<double>::denorm_min();
+  const float profiles[] = {0.0f, -0.0f, 0.25f, -0.125f, fsub, -fsub, std::numeric_limits<float>::min()};
+  const double players[] = {0.0, -0.0, dsub, -dsub, std::numeric_limits<double>::min(), 1e-9, -0.5,
+                            0x1.0000000000001p-149};
+  for (const std::uint32_t policy : {SND_LATENCY_POLICY_DEVICE, SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET,
+                                     SND_LATENCY_POLICY_OFFSET_ONLY}) {
+    for (const float profile : profiles) {
+      Rig r(Config());
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      pf::Candidate row = Row(0x91u, SND_DEVICE_KIND_SPEAKERS);
+      row.fields.latency = policy;
+      row.fields.latencyOffsetSeconds = profile;
+      r.sys->SetOutputProfileRowsForTesting(&row, 1u);
+      SND_REQUIRE_EQ(r.sys->SetOutputDevice(Dev(SND_DEVICE_KIND_SPEAKERS)), SND_OK);
+      r.Step();
+      SND_REQUIRE_EQ(r.State().profile, 0x91u);
+      for (const double player : players) {
+        SND_REQUIRE_EQ(r.sys->SetOutputLatencyOffset(player), SND_OK);
+        r.Step();
+        const double expect = policy == SND_LATENCY_POLICY_DEVICE ? player : static_cast<double>(profile) + player;
+        const double got = r.State().latency_offset_seconds;
+        SND_CHECK_MSG(std::bit_cast<std::uint64_t>(got) == std::bit_cast<std::uint64_t>(expect),
+                      "policy %u, profile %08x, player %016llx: offset %016llx, expected %016llx", policy,
+                      std::bit_cast<std::uint32_t>(profile), static_cast<unsigned long long>(std::bit_cast<std::uint64_t>(player)),
+                      static_cast<unsigned long long>(std::bit_cast<std::uint64_t>(got)),
+                      static_cast<unsigned long long>(std::bit_cast<std::uint64_t>(expect)));
+      }
+      r.sys->SetOutputProfileRowsForTesting(nullptr, 0u);
+      r.Step();
+    }
+  }
 }

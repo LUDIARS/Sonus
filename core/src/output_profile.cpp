@@ -51,10 +51,38 @@ bool ValidDevice(const profile::DeviceInput& d) noexcept {
          d.channels <= 0xFFu;
 }
 
-// Latency offset of the status: DEVICE -> player; DEVICE_PLUS_OFFSET / OFFSET_ONLY -> profile + player.
+// The double of a float, from its bits: a float subnormal (a normal double) is converted exactly
+// whatever the thread's DAZ (with DAZ on, the CPU's float -> double conversion reads it as 0).
+double FloatToDoubleExact(float f) noexcept {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(f);
+  if ((b & 0x7F800000u) != 0u || (b & 0x007FFFFFu) == 0u) return static_cast<double>(f);  // not subnormal
+  const double m = static_cast<double>(b & 0x007FFFFFu) * 0x1p-149;  // exact: integer times a power of 2
+  return (b & 0x80000000u) != 0u ? -m : m;
+}
+
+// Latency offset of the status: DEVICE -> player; DEVICE_PLUS_OFFSET / OFFSET_ONLY -> profile + player,
+// the sum as computed without FTZ/DAZ. It runs on the audio thread (FTZ/DAZ on), and the optimiser may
+// turn "DEVICE ? player : profile + player" into one addition ((DEVICE ? -0.0 : profile) + player;
+// clang 18 at -O1 and above does), which with DAZ on reads a subnormal player as 0. So a player offset
+// that is +-0 or subnormal never goes through floating-point arithmetic: its result is chosen on the
+// bits. For a normal player the addition does not depend on FTZ/DAZ: the profile (read from its bits) is 0 or a float value
+// (|x| >= 2^-149), so no input is subnormal and the exact sum is 0 or at least 2^-201 in magnitude
+// (never a subnormal result); there, folding the branch into the addition gives the same bits.
 double EffectiveOffset(const profile::Resolved& r, double player) noexcept {
-  if (r.fields.latency == SND_LATENCY_POLICY_DEVICE) return player;
-  return static_cast<double>(r.fields.latencyOffsetSeconds) + player;
+  const bool device = r.fields.latency == SND_LATENCY_POLICY_DEVICE;
+  const std::uint64_t pb = std::bit_cast<std::uint64_t>(player);
+  if ((pb & 0x7FF0000000000000ull) == 0u) {  // player +-0 or subnormal
+    const std::uint32_t fb = std::bit_cast<std::uint32_t>(r.fields.latencyOffsetSeconds);
+    if (device || (fb & 0x7FFFFFFFu) != 0u) {
+      // DEVICE: the player's bits. A nonzero profile x: x + tiny rounds to x exactly (x is a float
+      // value, so a subnormal is far below half an ulp of x), and x + +-0 = x.
+      return device ? player : FloatToDoubleExact(r.fields.latencyOffsetSeconds);
+    }
+    // A profile +-0: a nonzero player is the sum; two zeros sum to -0 only when both are -0.
+    const std::uint64_t zb = (fb & 0x80000000u) != 0u ? 0x8000000000000000ull : 0u;
+    return std::bit_cast<double>((pb << 1) != 0u ? pb : (pb & zb));
+  }
+  return device ? player : FloatToDoubleExact(r.fields.latencyOffsetSeconds) + player;
 }
 
 // Seqlock write of the status (audio thread, or the creating thread before any audio thread runs).
