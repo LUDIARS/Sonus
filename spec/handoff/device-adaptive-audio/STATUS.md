@@ -260,6 +260,14 @@ git clone https://github.com/LUDIARS/Revisor ../Revisor && git -C ../Revisor che
 - O19（platform-4 の残り）: iOS と macOS で、CHANGED のあとにユニットを起こし直す所（`coreaudio_output_device.cpp` の 248 行の `ReinitAndAnnounce`、407 行の媒体のリセットのあとの作り直し、511 行の macOS の作り直し）が `StartUnit` の失敗を捨てる。失敗すると音が出ないまま LOST も出ない（979a121 から）。既定の案: 変えない（最後の報告に書く）。LOST を出すほうが ALSA や 233〜234 行の注釈と合う。
 - O20（platform-1）: macOS で既定の出力が変わったとき、新しい機器を DefaultOutput の AUHAL の `CurrentDevice` から読む（979a121 から）。リスナーが動くまでに AUHAL が新しい機器へ移っている、という OS の順序に頼っていて、確かめていない。移っていなければ、前の機器の種類が残る。既定の案: コードは変えず、`UNVERIFIED(` の印と実機の確認表の行を足す。`MacDefaultOutputDevice()` から読む形に変える案は、実機で確かめてから。
 
+12-23 16:1x UTC（12-24 01:1x JST）、オーナーが答えた:「それぞれ今の通りで良いので続けて」。統括は次のように受け取り、そのとおりに進める。違っていればオーナーが直す。
+
+- O18（耳介の係数）: 値は今のまま使う。出どころは正直に書く（Brown & Duda（1998）の耳介のモデルの値と同じらしい。5 行のうち 2 行を二次資料で確かめた。原著は確かめていない）。Structor の審査の記録は無い。受け入れの報告では、出どころの判断の言葉は「未確認」のままにし、オーナーが 12-23 に今のままでよいと決めたことを横に書く。
+- O1〜O15、O16、O17、O19、O20、-0 の公開: 既定の案のまま。
+- Praesidium の Tela の画面の単位: Tela のヘッダは持ち込まない。実物の行は error のままで、参考の写しの結果を横に書く。passed とは書かない。11 と 12 の状態は「完了」ではなく「検証済み（Praesidium の実物の行は未確認）」と書く。
+- main（今は dd91f2f）: 作業の間は取り込まない。最後の報告で知らせる。
+- `spec/handoff/device-adaptive-audio/`: 消さない。
+
 ### 01（契約 1.3）の反証の結果
 
 ヘッダ、配置、設定の受け取り、仮の関数、モック、手を入れたテストに誤りは見つからなかった。反証の側で確かめたこと:
@@ -899,6 +907,29 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 最後の直しの子セッション（`session_01K4Pd9SLvWdsKNVBBnv67GZ`）を 12-05 11:22 UTC（20:22 JST）に起動した（7 節の子セッションの表）。直しが入ったら、直しの差分に独立テスト（新しい子セッション、文書から書く）と、直しの差分への反証（観点を絞る）をかける。直しが動きを変えるので、最後の差分全体への反証のあとに出た直しも反証にかける（厳しいほうの決まり）。そのあと CI の 5 つのジョブ、Praesidium、PR #17 の本文、最後の報告。
 
 12-05 11:52 UTC（20:52 JST）、オーナーの指示で止めた。直しは止めた時点で push されていない。止めた時点の状態と残っている作業は 2 節「2026-12-05 に止めた時点の残作業」。
+
+### clang 18 の Release で落ちるテスト（12-23、統括が見つけた）
+
+オーナーが 12-23 に「gcc をやめて clang にできないか」と尋ねたので、gcc でしか作っていなかった構成を、統括が clang 18 で作って回した（5233aa2。コードは 2cf6b7c と同じ）。
+
+- ツール込みの構成（Debug）: ビルドは警告 0 で通り、`100% tests passed, 0 tests failed out of 440`。
+- Release（-O3）: ビルドは警告 0 で通ったが、全テストで 6 本が落ちた（`98% tests passed, 6 tests failed out of 358`）。
+  - 1 本は既知の `physics_indep_final`（`:581` の `f.Ok()`。単独では 5 回とも通った）。
+  - 残りの 5 本は、単独で 3 回回して 3 回とも落ちた。どれも、非正規数（±4.94e-324）の遅延の補正が ±0 になって出てくる。
+    - `indep_core_output_profile_test`: `IndepOutputProfile.LatencyOffsetIsExact`（`:1351`、`:1352`）。
+    - `core_output_profile_test`: `CoreOutputProfile.InvalidVariantIsDropped`（`:960`）。
+    - `api_indep_output_profile_test`: `IndepOutputProfile.LatencyOffsetBoundariesAreAcceptedExactly`（`indep_output_profile_test.cpp:494`）。
+    - `livelink_v12_record_test`（`:1017`、`:1032`）。
+    - `livelink_indep_v12_record_test`（`indep_v12_record_test.cpp:313`、`:327`）。
+- 原因（統括が作業用の小さなプログラムで確かめた。製品の外）: `core/src/output_profile.cpp` の `EffectiveOffset`（50〜53 行）。
+  - 書いてある形は「方針が DEVICE ならプレイヤーの補正をそのまま返す。ほかはプロファイルの補正を足して返す」。
+  - clang は -O1 以上で、これを「（DEVICE なら -0.0、ほかはプロファイルの補正）+ プレイヤーの補正」の 1 つの足し算にまとめる。ふつうの浮動小数の環境では同じ結果になるので、正しい最適化である。
+  - この関数はオーディオスレッドで動き、そこでは FTZ / DAZ が立っている（`core/src/frame.cpp:42`）。DAZ の下では、非正規数に -0.0 を足すと ±0 になる。gcc は分岐を残すので、値がそのまま通る。
+  - 同じ形の小さなプログラムで、g++ の -O0 と -O3、clang の -O0 は値が通り、clang の -O1 と -O3 は ±0 になった。
+- 重さ: 軽い。非正規数の秒数は時間としては 0 と同じなので、聞こえ方は変わらない。ただし「[-1, 1] のどの値もビットのまま通る」という決まりと、記録と再生のビットの一致が、clang の最適化ありのビルドで破れる。Apple の clang、clang-cl、Android の NDK は clang なので、製品のビルドに当たる。この作業で足したコード（07）の欠陥。
+- gcc の Release と clang の Debug だけを回していたので、これまで見つからなかった。**これからの検査に clang 18 の Release の全テストを足す**（統括の判断。決まりを厳しくする側）。
+- 直し: 最後の直しの子セッションに追加の項目として頼む（直しが無いと clang の Release で上の 5 本が落ちる。同じ形がほかに無いかも調べさせる）。直しのあとの独立テストと反証の対象に入れる。
+- clang 18 での 2 つのサニタイザ（アドレス / 未定義動作、スレッド検査）も統括が回している。結果はここに書き足す。
 
 ## 6. この環境では確かめられないこと
 
