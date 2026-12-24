@@ -3,7 +3,9 @@
 機器適応オーディオ（2026-12-01 の依頼）の実装の進み具合と、続きを別のセッションや別のアカウントで進めるための手順を書く。
 設計は `FINAL.md`、作業パッケージごとの指示は `wp/WP-nn-*.md` にある。この文書は進めた人が更新する。
 
-最終更新: 2026-12-23 15:3x UTC（アカウント B の統括セッション）
+最終更新: 2026-12-24 06:4x UTC（アカウント B の統括セッション）
+
+**決定の番号の付け替え（2026-12-24）**: main（dd91f2f）を取り込んだとき、この作業が `spec/interface/CONTRACTS.md` に書いた決定 D-220〜D-224 は、main の D-220（Web Audio の出力）・D-221〜D-224（衝突音）と重なったので、D-240〜D-244 に付け替えた（D-220 → D-240 契約の版 1.3、D-221 → D-241 機器の種類、D-222 → D-242 スピーカーの並び、D-223 → D-243 機器の情報、D-224 → D-244 機器の通知。D-225〜D-239 はそのまま）。付け替えたのは `spec/handoff/device-adaptive-audio/` の外（コード、テスト、設計書、契約の文書）。このディレクトリの文書は書いた時点の記録なので、取り込み（先頭 22890e4、2026-12-24 06:21 UTC）より前に書いた部分の D-220〜D-224 は古い番号のままにしてある。読むときは上の対応で読み替える。取り込みより後に書いた部分は新しい番号を使い、紛らわしいところには「取り込みの前は D-22x」と添える。
 
 **2026-12-02 23:50 UTC ごろ、オーナーの指示で、アカウント A の統括と子セッションを全部止めた。再開しない。** 止めた時点の状態と残っていることは `HANDOFF.md`、続きを進めるセッションへの指示は `NEXT-SESSION.md` にある。07〜10 は担当が空いているので、どのアカウントでも取れる。
 
@@ -440,6 +442,7 @@ Praesidium の下調べ（今回触る既存ファイルを登録して解析し
 - `dsp_indep_s7d_test`（`_scalar` でない方。上の `dsp_indep_s7d_test_scalar` と同じ検査 `indep_convolution_test.cpp:1253`）: 2026-12-24 に O21 の子セッションが clang 18 のアドレス + 未定義動作の検査で全テストを回したとき（fbdb46c）に 1 回落ちた（子セッションの報告。単独では通った）。上の項目と同じ扱い。
 - `livelink_v12_record_test`（`LivelinkV12Record.UnknownVariantAndOverrideKindAreRefused`、`livelink_v12_record_test.cpp:414` の `ack(c->StartRecording(true)) == SND_OK`、左辺 3）: 12-24、3 回目の反証の途中で 1 回（clang 18 Release、3 並列 × 240 回のうち 1 回、ほかの確かめも動いていた）。直後の 25 回は 0 件。原因（統括が読み、実験で確かめた）: 左辺の 3 は、補助の `ack` が「`UntilT` の 4000 ステップのうちに Ack が来なかった」ときに返す値で、Ack は live link のクライアントの本物のスレッドから来る。スレッドが止められているあいだに 4000 ステップが過ぎると落ちる（回数で決めた待ち。`physics/test/phys_rig.hpp:102` と同じ種類）。待ちの回数は変えていない。この失敗のあとプロセスがセグメンテーション違反で落ちたのは別の欠陥（失敗したときにクライアントを壊さずに戻る）で、直す（「範囲を絞った反証（3 回目）」、項目 47）。この作業の 10 で足したテスト。
 - `api_indep_device_test`（`IndepDevice.UnderrunsAreCaughtUpOnTheCommonClock`）: 負荷で落ちることがあるのは `indep_device_test.cpp:297` と `:302`〜`:304` の検査（`HANDOFF.md` 2 節と `prompts/b-common.md` の一覧にある）。clang のアドレス検査が出す `stack-use-after-scope`（`:237`、`gate` を rig のあとに宣言している）は、それとは別の、原因の分かっている欠陥で、負荷のせいにしない（12-24 に直す。「範囲を絞った反証（3 回目）」の sanitizers-1）。
+- `core_binaural_test`（`CoreBinaural.InfoIsOneBlocksValues`、`core/test/core_binaural_test.cpp:1587` の「読む側が 200000 回に届かなかった」と `:1592` の `last.kernelPeak == 8u`。**この作業が 5b08c93 で足したテスト**）: 2026-12-24、統括の clang 18 Release の全テスト（0b365ba、`nice ctest -j4`）で `:1587` が 1 回落ちた（`200000000 publishes; reads 259480 / 81367; mixed 0 / 0`。書く側が上限の 2 億回に先に届いた。混ざった読みは 0 で、確かめたい性質は破れていない）。単独で 14 回、重いテスト 3 本と並べて 46 回、空回り 4〜16 個と並べて 22 回回して、`:1587` は再現しなかった。並べた 46 回のうち 1 回は別の落ち方: `0 publishes; reads 2413267 / 2037694` のあと `:1592`（読む側 2 つが、書く側のスレッドが動き出す前に回数に届いた。この回は、書き込みと重なった読みが 1 つも無い）。どちらもスレッドの割り当てによる。`:1587` の原因は統括の読み（実験では示せていない）: `GetBinauralInfo` は 64 回続けて読み直すと、そのあとは読み直すたびに `yield` する。テストの書く側は休まず書くので、ぶつかり続けた読む側が CPU を手放すあいだに書く側が上限に届く。製品では書く側は 1 ブロックに 1 回しか書かない。検査は緩めず、スレッドの割り当てによらない形に直す（直しの項目 49。`prompts/b-fixer-FINAL-2.md`）。
 
 ### 06（core へのバイノーラルの組み込み）の反証の結果
 
@@ -1201,6 +1204,28 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
   - 子セッションが挙げただけで変えていないもの（統括の決め: 変えない。失敗した検査のあとにしか通らない道で、S5 のときと同じ扱い。最後の報告に書く）: `livelink_v12_record_test.cpp` の `Replay` ヘルパーは、`:148` の `SND_REQUIRE` が落ちると `Replayer` を壊さずに戻る（漏れるだけで、落ちない）。同じ形（`Client::Create` と `Client::Destroy` のあいだに `SND_REQUIRE`）: この作業の独立テストの `indep_v12_fuzz_test.cpp`・`indep_v12_protocol_test.cpp`・`indep_v12_reply_test.cpp`、979a121 からある `indep_s7_fuzz_test.cpp`・`indep_s7_live_test.cpp`・`livelink_v11_live_test.cpp`。
   - 子セッションは 4d2c41f で 8 構成・MinGW・Praesidium を回している。そのあとの数え直しは、main の取り込みのあとの最後の先頭でもう一度行う。
 - 統括が回している 0b365ba には、項目 42・43・44〜46 と項目 47（7685864）が入っている（`git merge-base --is-ancestor` で確かめた）。入っていないのは S6・S7（189dbd1）と文書の 29c9bbd だけ（次の検査で入る）。
+- **main の取り込みが入った（12-24 06:34 UTC の知らせ。先頭 22890e4。強制の push は無い）**。コミット: 3111d94（取り込みのコミット。親は 2b2c478 と dd91f2f）、52b1e1d と 9a85937（そのあいだに進んだ作業ブランチの先頭 e822cf0 と 508810d を入れた）、22890e4（`tool/test/patch_editor_test.cpp` の Praesidium の単位）。main は dd91f2f のまま（統括が fetch して確かめた）。
+  - 子セッションの証拠（統括はまだ回していない。統括の検査は 06:41 UTC から 22890e4 で回している）: 9a85937 で gcc Debug `100% tests passed, 0 tests failed out of 368`、ツール込み（gcc）`100% … out of 456`。22890e4 は 9a85937 に単位を 1 つ足しただけ。テストの名前は両方を合わせたものとちょうど同じ（gcc Debug 363 + 309 → 369、ツール込み 452 + 386 → 460）。ほかの構成（gcc Release、clang 18、2 つのサニタイザ、Opus 無し、MinGW、dd91f2f だけの木）は push のあとに回している。報告 `reports/MERGE-main.md` はそのあと。
+  - **統括がスクリプトで確かめたこと**（`979a121`・取り込む直前のブランチ 508810d・main dd91f2f・結果 22890e4 の 4 つの木を、ファイルごとに比べた）:
+    - main だけが変えたファイル 85: うち 81 は main と 1 バイトも違わない。違う 4 つは `.augur/domain-tests.json`・`.augur/tests.jsonl`・`.augur/timing-tests.json`（台帳に作業ブランチのテストを足した）と `platform/src/web/web_audio_output_device.hpp`（コメント 6 行: この出力は機器の情報を公開しない、ここではビルドできていない = `UNVERIFIED(`）。
+    - ブランチだけが変えたファイル 323: うち 286 はブランチと同じ、14 は D-22x → D-24x の置き換えだけで説明できる。残りの 23 を統括が読んだ: 番号の範囲の書き方の直し（例: 「D-220〜D-239」→「D-225〜D-244」、「D-223..D-226」→「D-225, D-226, D-243, D-244」、テストの中の印 `[d221]` → `[d241]`）と、`api/test/api_output_device_test.cpp` に足したテスト 1 つ（`WebAudioBackendIsPlatformAndUnknown`。出どころは PLATFORM、種類・接続・並び・名前は不明、遅延の報告の印は無し、`snd_report_output_device` は UNSUPPORTED）と、そのための `api/test/fake_platform_device.hpp` の変更（出力の種類を選べる）。検査が消えた行は無い。
+    - `contract/public` で変わった行（どれもこの作業で足したコメントの行。宣言は変わっていない）: `sonus.h` の節の見出しのコメント 1 行、`sonus.hpp` のコメント 2 行、`types.h` の節の見出しのコメント 1 行、`config.h` の番号の置き換え。
+    - 両方が変えたファイル 21（ぶつかった 8 つと、git が自動で合わせた 13）。統括が読んだもの: `platform_output_device.hpp`（`OutputBackend::WebAudio = 6` が入り、コメントに Web Audio を足した）と `platform_output_device.cpp`（名前 `"webaudio"`）。残りは 4 回目の反証で読む。
+    - `.github/workflows/ci.yml` は作業ブランチのまま残っている（O25）。main が消したファイルで結果に残っているのはこれだけ。どちらの側のファイルも、結果から消えていない。
+    - `praesidium.json`: 単位は 979a121 が 48、ブランチ 211、main 64、結果 254。ブランチの単位も main の単位も、結果に全部ある。main の単位は 1 つも変わっていない。ブランチの単位のうち 83 は中身（インクルードの道の並びなど）が変わった（main の道具 `tools/augur/sync_ledger.mjs` の出力の形にそろえたため）。どちらにも無かった単位が 30（main が 979a121 から変えたファイルと、`tool/test/patch_editor_test.cpp`）。この中身が解析に足りるかは、統括の Praesidium の実行と 4 回目の反証で確かめる。
+  - **Praesidium は、取り込んだあとの PR を 1 回では判定できない**（取り込みの子セッションの知らせ。統括が元を確かめた）: Revisor 89ebdab の `src/praesidium/native.mjs:27` に `const UNIT_LIMIT = 256`、`:1456` と `:1459` で超えると `native analysis unit limit` で止まる。子セッションの数えでは、この PR は dd91f2f に対して 265 単位、979a121 に対して 309 単位。4 つに分けた参考の実行（push しない作業用のコミット）では指摘 0（3 つは通り、4 つ目は `preview_engine.hpp` だけが、Tela の単位を外した写しでは `core/include` の無い単位を通って解析されて落ちた。`preview_engine.cpp` の単位を通せば通る、とのこと）。Tela と Web Audio の単位はここでは解析できない。**実物の行はこれまでどおり「未確認」**。上限を下回らせるために `praesidium.json` を変えることはしない（子セッションへ伝えた）。最後の報告に書く。
+  - 子セッションが挙げたこと: (1) テストを足したり変えたりしたら `tools/augur/sync_ledger.mjs` で台帳を作り直す決まりだが、Linux の出力はそのままコミットできない（Linux だけのテストが入り、Windows の定義が落ちる）。足したテストは取り込みの子セッションへ知らせ、最後にまとめて作り直す（`prompts/b-common.md` に書いた）。(2) main の README の Windows のコマンド 3 つにタブ文字が入っている（`build\platform<TAB>est\...`。`\test\` のつもり）。main のままにした（main の文書の誤り。最後の報告に書く）。(3) CI: main の `buildtool_*_locale_posix_test` 2 本は、小数点がコンマのロケールか、動く `localedef` が要る。
+- **取り込みを待つあいだの調整（12-24 06:06〜06:34 UTC）**: 取り込みの子セッションの頼みで、コードの push を止めるよう独立テスト（T7 は手元に保留）と直しの子セッションへ伝え、統括の文書の push も止めた。取り込みが入ったあと、3 つへ先頭 22890e4 を知らせた: 独立テストは取り込んだ木の上で T7 を push、直しは数え直しを待つ（そのあいだ、取り込みで変える必要のある文書の箇所を挙げる）、O21 は 22890e4 で clang の 2 つのサニタイザを 1 回回す（下見。数える実行は最後の先頭で）。
+- **`CoreBinaural.InfoIsOneBlocksValues` の落ち方（12-24、統括）**: 上の「負荷がかかると落ちることがあるテスト」に書いた。直しの項目 49 として `prompts/b-fixer-FINAL-2.md` に足した（検査は緩めない。3 つのスレッドを同時に始め、書き込みと重なった読みだけを数える。機械の速さや負荷によらない上限にする。WP-07 の変異 M13・M14 が直したあとも落ちることを gcc Debug と clang 18 Release で示す。製品の `GetBinauralInfo` は変えない）。独立テストの `indep_core_binaural_info_test.cpp` にも同じ種類のテストがあるので、直しの子セッションに読んで知らせてもらう（変えるのは独立テストの子セッション）。
+- **決定の番号の対応の注（統括）**: このディレクトリの `README.md`・`STATUS.md`・`HANDOFF.md`・`NEXT-SESSION.md`・`FINAL.md` の冒頭と、`prompts/b-common.md` に書いた。このディレクトリの中の D-220〜D-224（64 行、22 ファイル）は書き換えない（書いた時点の記録）。
+- 定期確認（12-24 06:26 UTC）: 子セッション 4 つとも Opus の系列のまま。
+- **独立テストの T7 と seq の一周のテスト（fa4d01f、12-24 07:01 UTC の知らせ。先頭 87bca6f）**: 統括が差分を読んだ。足しただけ: `livelink/test/indep_final_fixes_test.cpp` はテスト 7 → 9（`AnswersAcrossTheWrapKeepTheOrderOfTheQueries`、`AfterTheWrapTheNextSeqIsTheOldest`）、検査の行 77 → 107。`tool/test/indep_final_fixes_test.cpp` はテスト 3 → 4（`LiteralsThatUnderflowADoubleAreRewritten`。3 つのメンバー × 6 つの数（`1e-400`・`2e-324`・`0.1e-399` と、その負）× DAZ の切と入を、前からある `CheckNumber` で見る）。消えた行は「seq の一周のテストは無い」というコメント 1 行だけ。テストの対象は増えていない（Praesidium の単位も増えない）。
+  - 子セッションの証拠（統括は回していない）: d73c3b7 の前の `document.cpp` を入れると T7 が `:144` で落ちる（「stageAmount 1e-400 set to 0 (DAZ 0): 0 undo steps, expected 1」）。`wrapped ||` を外すと `:612`、`AgeOf` だけを戻すと `:642` で落ちる（項目 4 が、また単独で押さえられた）。7262c00（main が入っている）で gcc Debug 368/368、ツール込み（gcc）456/456。fa4d01f（main の前）で clang 18 Release 362/362。繰り返し（単独 50、8 並列 80、CI の条件 30）で落ちは 0。
+  - 子セッションが判断を求めたこと: `AfterTheWrapTheNextSeqIsTheOldest` は `livelink-protocol.md` §9.3 の読み（一周のあとは 0 でないどの seq も「出したもの」。次に出す seq は一周前に出したものだから最も古い）に立っている。文書はその言葉では書いていない。**統括の決め**: この読みは §9.3（「最新」はクライアントが seq を出した順）から出ると見て、受け取る。4 回目の反証で、この読みそのものを攻めさせる。
+  - 統括が頼んだこと（07:03 UTC）: `CoreBinaural.InfoIsOneBlocksValues` と同じ 2 つの落ち方（書く側が先に上限に届く／読む側が書く側より先に終わり、書き込みと重なった読みが 1 回も無い）が、独立テストの `core/test/indep_core_binaural_info_test.cpp` にあるかを読んで知らせる。あれば検査を緩めずに直し、WP-07 の変異 M13・M14 で落ちることを示す。無ければ理由を書いて、変えない。
+  - 変異の表は、項目 49 と 4 回目の反証のあとの先頭で回す（87bca6f は最後の先頭ではないと伝えた）。
+- **取り込んだ木のテストの名前（統括、12-24 07:04 UTC、22890e4）**: `ctest -N` の名前を、取り込む前のブランチ（cea2886 の一覧）と main（dd91f2f の一覧）の和集合と比べた。gcc Debug: ブランチ 363、main 309、和集合 369、取り込んだ木 369。欠けは 0、余りは 0。ツール込み: ブランチ 449、main 386、和集合 457、取り込んだ木 460。欠けは 0、余りは 3（項目 36 で分けた `tool_output_profile_live_columns_test`・`tool_output_profile_live_test`・`tool_output_profile_resolve_test`。cea2886 のあとに足したもの）。どちらの側のテストも、名前の上では 1 本も消えていない。
+- **Praesidium の上限を統括が確かめた（12-24 07:06 UTC、22890e4）**: 実物の実行も、Tela を外した参考の写しも `status: error`（出力の理由は「inspection incomplete」だけ）。作られるエラーの文を書き出す読み込み用の小さいスクリプトを付けて回すと（統括の機械の中だけ。どこへも push しない）、基準が 979a121 でも dd91f2f でも `native analysis unit limit` の 1 件だけだった。PR 全体を 1 回で回す実行は、ここでは結果が出ない。これからの参考の実行は、変わったファイルを 100 個ずつに分けて回す（基準は PR の基準 dd91f2f。Tela の部分は基準の版に戻した写し。写しは push しない。通ったとは数えない）。`praesidium.json` の単位を減らして上限に収めることはしない。
 - **取り込みの前の基準（統括、12-24 04:43 UTC）**: main（dd91f2f）だけを別の作業ツリーで設定して（ビルドはしていない）、登録されているテストの名前を取った。gcc Debug 309、ツール込み 386。作業ブランチ（cea2886 のビルド）は 363 と 449。main にだけある名前は、gcc Debug で 6 つ（`api_host_fs_symlink_test`、`buildtool_build_edge_posix_test`、`buildtool_build_locale_posix_test`、`buildtool_json_locale_posix_test`、`physics_impact_test`、`platform_web_audio_backend_test`）、ツール込みではさらに 2 つ（`tool_suggest_test`、`tool_suggest_render_test`）。取り込んだあとの名前の一覧は、「取り込む直前の作業ブランチの名前」と「main の名前」を合わせたものと同じでなければならない（統括が自分で比べる）。
 - 定期確認（12-24 04:38 UTC）: 子セッション 4 つとも動いていて、モデルは Opus の系列のまま。直し・独立テスト・O21 の 3 つは手元にコミットがあり、push はまだ。統括の機械のディスクが残り 5.6 GB だったので、終わった反証 2 回分（1 回目と 2 回目）の作業用のビルドの生成物（実行ファイル、`.o`、`.a`）を消した（ソースと記録は残した。報告は `reports/` にある）。
 - 確かめられないもの（見込み）: Web Audio の出力（Emscripten がここに無ければコンパイルできない）、画面（Tela）、Windows（`scripts/verify.cmd`、clang-cl）。最後の報告に「未確認」「コンパイルのみ」で書く。
@@ -1585,6 +1610,20 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | dab9e8d | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0、警告 0） |
 | dab9e8d | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（警告 0） |
 | dab9e8d | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（警告 0） |
+| 0b365ba（直しの項目 36〜47、T1〜T6、S1〜S5 が入っている。S6・S7 は入っていない。12-24 05:46〜06:36 UTC） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（スキップ 1、無効 1） |
+| 0b365ba | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 448`（無効 4。項目 36 で 3 本増えた） |
+| 0b365ba | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 0b365ba | Praesidium（基準 979a121） | 統括 | **error（`native.configuration-required`）**。実物も参考の写しも同じ。項目 42 が初めて変えた 979a121 のファイル `tool/test/patch_editor_test.cpp` に単位が無かった（統括がスクリプトで確かめた: 変えた `.cpp` で単位が無いのはこの 1 つだけ。`ios_audio_session.mm` は前から解析できない 1 つ）。単位は main の取り込みの子セッションが 22890e4 で足した |
+| 0b365ba | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ（`audio_driver.hpp` のコメントの変更で WASAPI のファイルが組み直された。**49e1394 から dab9e8d までの行の「警告 0」は、WASAPI のファイルが組み直されなかった回の数**で、警告が消えたのではない） |
+| 0b365ba | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 448`（警告 0） |
+| 0b365ba | clang 18 Release、全テスト | 統括 | `99% tests passed, 1 tests failed out of 362`（警告 0）。落ちたのは `core_binaural_test` の `CoreBinaural.InfoIsOneBlocksValues`（`:1587`）。スレッドの割り当てによる落ち方で、5 節の「負荷がかかると落ちることがあるテスト」に書いた。単独で 14 回回して全部通った。直しは項目 49 |
+| 22890e4（main の dd91f2f を取り込んだ木。項目 36〜48、T1〜T6、S1〜S7 が入っている。T7 は入っていない。12-24 06:40〜07:14 UTC） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（登録 369、無効 1） |
+| 22890e4 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（登録 460、無効 4） |
+| 22890e4 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 22890e4 | Praesidium（基準 979a121 と dd91f2f） | 統括 | **error（`native analysis unit limit`）**。実物も、Tela を外した参考の写しも同じ。1 回に調べられる 256 単位の上限を、取り込んだあとの PR が超える（5 節）。指摘が出たのではなく、結果が出ない。分けて回す参考の実行は下の行 |
+| 22890e4 | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ |
+| 22890e4 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
+| 22890e4 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0）。0b365ba で 1 回落ちた `core_binaural_test` は、この回は通った（直しは項目 49） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 

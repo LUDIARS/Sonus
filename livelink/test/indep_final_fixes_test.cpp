@@ -6,7 +6,7 @@
 //    blocks after the last one settles must replay exactly (design.md 4.7: no older snapshot fade goes on).
 //  - livelink-3 (§9.3): the client keeps the answer of the latest query it issued; a seq it has not issued counts as
 //    the oldest, the next one it will issue included. WaitOutputState(seq) needs an answer to seq or a later query.
-//    §9.3 says nothing about the wrap of the u32 seq, so there is no test of it.
+//    The wrap of the 32-bit seq is reached with Client::SetNextSeqForTesting (client.hpp).
 //  - core-3 through the live link's own edit path (SetValue's command LiveSetValue): a flipped zero is no switch.
 //  - item 20 (STATUS.md 5): the published latency offset keeps its bits through a recording and its replay.
 #include <algorithm>
@@ -592,4 +592,60 @@ SND_TEST(IndepFinalFixesLivelink, OnlyTheFirstUnissuedStateIsKeptAndSeqZeroIsUni
     SND_REQUIRE(p.Answer(99, 0u));  // nor does seq 0 replace a real answer
     SND_CHECK(p.Latest(&seq) == 1u && seq == q1);
   }
+}
+
+// The 32-bit seq wraps (0 is skipped). "Latest" is still the order in which the client issued the queries, so an answer to
+// a query from before the wrap is an answer, and answers to later queries are the later ones although their seqs are smaller.
+SND_TEST(IndepFinalFixesLivelink, AnswersAcrossTheWrapKeepTheOrderOfTheQueries) {
+  Pair p;
+  SND_REQUIRE(p.ok);
+  std::uint32_t seq = 0;
+  snd_output_profile_state got{};
+  p.c->SetNextSeqForTesting(0xFFFFFFFEu);
+  const std::uint32_t a = p.c->QueryOutput(false), b = p.c->QueryOutput(false), c = p.c->QueryOutput(false),
+                      d = p.c->QueryOutput(false);
+  SND_CHECK_EQ(a, 0xFFFFFFFEu);
+  SND_CHECK_EQ(b, 0xFFFFFFFFu);
+  SND_CHECK_EQ(c, 1u);  // 0 means "not sent": it is skipped
+  SND_CHECK_EQ(d, 2u);
+  SND_REQUIRE(p.Answer(1, a));  // issued before the wrap, answered after it
+  SND_CHECK(p.c->WaitOutputState(a, 20000, &got));
+  SND_CHECK_EQ(got.profile, 1u);
+  SND_CHECK(!p.c->WaitOutputState(b, 50, &got));
+  SND_CHECK(!p.c->WaitOutputState(c, 50, &got));
+  SND_REQUIRE(p.Answer(3, c));
+  SND_CHECK(p.Latest(&seq) == 3u && seq == c);
+  SND_CHECK(p.c->WaitOutputState(b, 20000, &got));  // a later query's answer
+  SND_CHECK_EQ(got.profile, 3u);
+  SND_CHECK(!p.c->WaitOutputState(d, 50, &got));
+  SND_REQUIRE(p.Answer(2, b));  // the older query's answer comes last: not kept
+  SND_CHECK(p.Latest(&seq) == 3u && seq == c);
+  SND_REQUIRE(p.Answer(4, d));
+  SND_CHECK(p.Latest(&seq) == 4u && seq == d);
+}
+
+// §9.3: once every non-zero seq has been issued, "0 でないどの seq も出したもの". The seq the client will issue next was then
+// last issued a whole round ago, so a state that carries it is the oldest: it does not replace the answer that is held.
+SND_TEST(IndepFinalFixesLivelink, AfterTheWrapTheNextSeqIsTheOldest) {
+  Pair p;
+  SND_REQUIRE(p.ok);
+  std::uint32_t seq = 0;
+  snd_output_profile_state got{};
+  p.c->SetNextSeqForTesting(0xFFFFFFFFu);
+  SND_CHECK_EQ(p.c->QueryOutput(false), 0xFFFFFFFFu);
+  const std::uint32_t q = p.c->QueryOutput(false);
+  SND_CHECK_EQ(q, 1u);
+  SND_REQUIRE(p.Answer(1, q));
+  std::uint32_t tag = 50;
+  for (std::uint32_t ahead : {1u, 2u, 1000u}) {
+    SND_REQUIRE(p.Answer(tag++, q + ahead));
+    SND_CHECK_MSG(p.Latest(&seq) == 1u && seq == q, "a state of the seq %u ahead replaced the answer that is held (state %u)", ahead,
+                  p.Latest(&seq));
+  }
+  const std::uint32_t next = p.c->QueryOutput(false);
+  SND_CHECK_EQ(next, q + 1u);
+  SND_CHECK(!p.c->WaitOutputState(next, 50, &got));
+  SND_REQUIRE(p.Answer(2, next));
+  SND_CHECK(p.c->WaitOutputState(next, 20000, &got));
+  SND_CHECK_EQ(got.profile, 2u);
 }
