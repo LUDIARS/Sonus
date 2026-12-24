@@ -1617,6 +1617,13 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 0b365ba | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ（`audio_driver.hpp` のコメントの変更で WASAPI のファイルが組み直された。**49e1394 から dab9e8d までの行の「警告 0」は、WASAPI のファイルが組み直されなかった回の数**で、警告が消えたのではない） |
 | 0b365ba | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 448`（警告 0） |
 | 0b365ba | clang 18 Release、全テスト | 統括 | `99% tests passed, 1 tests failed out of 362`（警告 0）。落ちたのは `core_binaural_test` の `CoreBinaural.InfoIsOneBlocksValues`（`:1587`）。スレッドの割り当てによる落ち方で、5 節の「負荷がかかると落ちることがあるテスト」に書いた。単独で 14 回回して全部通った。直しは項目 49 |
+| 22890e4（main の dd91f2f を取り込んだ木。項目 36〜48、T1〜T6、S1〜S7 が入っている。T7 は入っていない。12-24 06:40〜07:14 UTC） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（登録 369、無効 1） |
+| 22890e4 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（登録 460、無効 4） |
+| 22890e4 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| 22890e4 | Praesidium（基準 979a121 と dd91f2f） | 統括 | **error（`native analysis unit limit`）**。実物も、Tela を外した参考の写しも同じ。1 回に調べられる 256 単位の上限を、取り込んだあとの PR が超える（5 節）。指摘が出たのではなく、結果が出ない。分けて回す参考の実行は下の行 |
+| 22890e4 | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ |
+| 22890e4 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
+| 22890e4 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0）。0b365ba で 1 回落ちた `core_binaural_test` は、この回は通った（直しは項目 49） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
