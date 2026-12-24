@@ -10,6 +10,7 @@
 // LOD is off unless a test says otherwise; the mode is driven by System::SetSpatialModeForTesting.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -1538,29 +1539,59 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
   im.bin.modeTarget = kSets[0].requested;
   im.bin.modeWeight = kSets[0].weight;
   snd::core::BinauralPublishInfo(im, kSets[0].limit, kSets[0].binaural, kSets[0].full);
-  constexpr std::uint64_t kReadsWanted = 200000;      // per reader
-  constexpr std::uint64_t kMaxPublishes = 200000000;  // bound on the writer
-  std::atomic<std::uint32_t> done{0};
-  std::atomic<std::uint64_t> reads[2] = {0, 0}, mixed[2] = {0, 0}, fullAboveBinaural{0};
+  // Round 2, item 49: independent of how the threads are scheduled. The three threads start together. A read
+  // counts only when the writer published while it ran or since the reader's previous read (the publish counter
+  // moved), so each counted read can see a newer publish than the last one, and a run in which the readers read
+  // while the writer did not publish cannot pass. The writer runs until both readers have kReadsWanted such reads
+  // (no bound on its publishes that a fast writer could reach first). It publishes in bursts of kBurst and lets
+  // each reader complete a read between two bursts, so the readers progress however the threads are scheduled; a
+  // wall-clock limit far above what the reads need ends the test with a failure, not a hang, if a reader cannot.
+  constexpr std::uint64_t kReadsWanted = 200000;  // per reader, counted only while the writer publishes
+  constexpr auto kLimit = std::chrono::seconds(600);  // below CTest's 1500 s
+  constexpr std::uint32_t kBurst = 16;       // publishes back to back, then a short wait for the readers
+  constexpr std::uint32_t kWaitSpins = 4096;  // the wait is bounded: a reader that is not running is not waited for
+  std::atomic<std::uint32_t> ready{0}, done{0};
+  std::atomic<std::uint64_t> reads[2] = {0, 0}, allReads[2] = {0, 0}, mixed[2] = {0, 0}, fullAboveBinaural{0};
   std::atomic<std::uint64_t> publishes{0};
+  std::atomic<bool> timedOut{false};
+  auto startTogether = [&] {
+    ready.fetch_add(1u, std::memory_order_acq_rel);
+    while (ready.load(std::memory_order_acquire) < 3u) std::this_thread::yield();
+  };
   std::thread writer([&] {
+    startTogether();
+    const auto end = std::chrono::steady_clock::now() + kLimit;
     std::uint64_t i = 0;
-    while (i < kMaxPublishes && (reads[0].load(std::memory_order_relaxed) < kReadsWanted ||
-                                 reads[1].load(std::memory_order_relaxed) < kReadsWanted)) {
-      const Set& s = kSets[i & 1u];
-      im.bin.modeTarget = s.requested;
-      im.bin.modeWeight = s.weight;
-      snd::core::BinauralPublishInfo(im, s.limit, s.binaural, s.full);
-      ++i;
+    while (!timedOut.load(std::memory_order_relaxed) &&
+           (reads[0].load(std::memory_order_relaxed) < kReadsWanted || reads[1].load(std::memory_order_relaxed) < kReadsWanted)) {
+      // A burst of publishes back to back (the reads that run meanwhile collide with them) ...
+      for (std::uint32_t k = 0; k < kBurst; ++k, ++i) {
+        const Set& s = kSets[i & 1u];
+        im.bin.modeTarget = s.requested;
+        im.bin.modeWeight = s.weight;
+        snd::core::BinauralPublishInfo(im, s.limit, s.binaural, s.full);
+        publishes.store(i + 1u, std::memory_order_release);
+      }
+      // ... then each reader completes a read before the next burst: a reader that keeps colliding with a writer
+      // that never pauses gives its processor away (GetBinauralInfo yields after 64 retries) while the writer runs
+      // on; the audio thread publishes once per block, not back to back.
+      const std::uint64_t a0 = allReads[0].load(std::memory_order_acquire), a1 = allReads[1].load(std::memory_order_acquire);
+      for (std::uint32_t spin = 0; spin < kWaitSpins && (allReads[0].load(std::memory_order_acquire) == a0 ||
+                                                          allReads[1].load(std::memory_order_acquire) == a1);
+           ++spin) {
+      }
+      if ((i & 0xFFFFu) == 0u && std::chrono::steady_clock::now() > end) timedOut.store(true);
     }
-    publishes.store(i);
     done.store(1u);
   });
   std::thread readers[2];
   for (int t = 0; t < 2; ++t) {
     readers[t] = std::thread([&, t] {
+      startTogether();
+      std::uint64_t previous = 0;  // the publish counter at the end of this reader's previous read
       while (done.load(std::memory_order_relaxed) == 0u) {
         const snd::core::System::BinauralInfo v = h.sys->GetBinauralInfo();
+        const std::uint64_t after = publishes.load(std::memory_order_acquire);
         bool one = false;
         for (const Set& s : kSets) {
           one = one || (v.requested == s.requested && v.modeWeight == s.weight && v.voiceLimit == s.limit &&
@@ -1571,20 +1602,24 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
                           static_cast<double>(v.modeWeight), v.voiceLimit, v.voicesBinaural, v.voicesFull);
         }
         if (v.voicesFull > v.voicesBinaural) fullAboveBinaural.fetch_add(1u, std::memory_order_relaxed);
-        reads[t].fetch_add(1u, std::memory_order_relaxed);
+        allReads[t].fetch_add(1u, std::memory_order_relaxed);
+        if (after != previous) reads[t].fetch_add(1u, std::memory_order_relaxed);  // the writer published meanwhile
+        previous = after;
       }
     });
   }
   writer.join();
   for (std::thread& r : readers) r.join();
-  snd::test::Note("%llu publishes; reads %llu / %llu; mixed %llu / %llu; voices_full > voices_binaural %llu",
+  snd::test::Note("%llu publishes; reads during publishes %llu / %llu (all reads %llu / %llu); mixed %llu / %llu; "
+                  "voices_full > voices_binaural %llu",
                   static_cast<unsigned long long>(publishes.load()), static_cast<unsigned long long>(reads[0].load()),
-                  static_cast<unsigned long long>(reads[1].load()), static_cast<unsigned long long>(mixed[0].load()),
+                  static_cast<unsigned long long>(reads[1].load()), static_cast<unsigned long long>(allReads[0].load()),
+                  static_cast<unsigned long long>(allReads[1].load()), static_cast<unsigned long long>(mixed[0].load()),
                   static_cast<unsigned long long>(mixed[1].load()),
                   static_cast<unsigned long long>(fullAboveBinaural.load()));
   SND_CHECK_MSG(reads[0].load() >= kReadsWanted && reads[1].load() >= kReadsWanted,
-                "the readers did not reach %llu reads within %llu publishes", static_cast<unsigned long long>(kReadsWanted),
-                static_cast<unsigned long long>(kMaxPublishes));
+                "the readers did not reach %llu reads during the writer's publishes (%s)",
+                static_cast<unsigned long long>(kReadsWanted), timedOut.load() ? "time limit reached" : "writer stopped");
   SND_CHECK_EQ(mixed[0].load() + mixed[1].load(), 0u);
   SND_CHECK_EQ(fullAboveBinaural.load(), 0u);
   // The values the queries rely on come back intact (the last set the writer published).
