@@ -248,7 +248,8 @@ class Client {
   // 1.2: the latest OutputState (*replySeq: the QueryOutput seq it answered); false before the first.
   // "Latest" is by the order in which this client issued the query seqs, not by arrival: a state
   // that answers an older query than the stored one (it came later through the game's bulk queue) is
-  // not kept, so the stored state never goes back; a state whose seq this client had not issued when
+  // not kept, so the stored state never goes back (a state that carries the stored seq again replaces the
+  // stored one); a state whose seq this client had not issued when
   // the state arrived counts as the oldest: kept only while nothing is stored, replaced by any state
   // whose seq was issued at its arrival, and never an answer for WaitOutputState (it stays readable
   // here). seq is 32 bits: once this client has issued all 2^32 - 1 non-zero seqs, every non-zero seq has
@@ -256,7 +257,8 @@ class Client {
   // received.
   bool LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq = nullptr,
                          std::uint64_t* receivedNs = nullptr) const noexcept;
-  // Waits until the latest OutputState answers QueryOutput `seq` or a later query (false on timeout).
+  // Waits until the latest OutputState answers QueryOutput `seq` or a later query (false on timeout). 0 (what
+  // QueryOutput returns when nothing was sent) is no query: false after the timeout.
   bool WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept;
   ClientSequences Sequences() const noexcept;
   // Test only (like core's ...ForTesting functions): sets the seq the next frame this client sends takes (0 is

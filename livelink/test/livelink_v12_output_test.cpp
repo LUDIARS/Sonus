@@ -1896,3 +1896,48 @@ SND_TEST(LivelinkV12Compat, OutputStateOrderAcrossTheWrapOfTheSeq) {
   SND_CHECK(r.c->WaitOutputState(q2, 2000, &got));
   SND_CHECK_EQ(got.profile, 2u);
 }
+
+// Round 2, item 50: after the wrap, seq 0 is still never issued. A state of seq 0 that arrives right after the
+// wrap does not replace the stored answer to the query issued just before it (with `wrapped ||` taken in front of
+// `seq != 0u` it would: AgeOf(0) is younger than that answer's age).
+SND_TEST(LivelinkV12Compat, StateOfSeqZeroAfterTheWrapIsNotIssued) {
+  SeqRig r;
+  SND_REQUIRE(r.Open());
+  ll::SetValue cell{};
+  cell.chunk = bf::chunk::OPRF;
+  cell.column = bf::col::OPRF_id;
+  cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+  r.c->SetNextSeqForTesting(0xFFFFFFFFu);
+  const std::uint32_t q1 = r.c->QueryOutput(false);
+  SND_REQUIRE_EQ(q1, 0xFFFFFFFFu);
+  SND_REQUIRE_EQ(r.c->ReadCell(cell, false), 1u);  // after the wrap
+  SND_REQUIRE(r.SendState(1u, q1));
+  snd_output_profile_state got{};
+  SND_REQUIRE(r.c->WaitOutputState(q1, 2000, &got));
+  SND_REQUIRE_EQ(got.profile, 1u);
+  SND_REQUIRE(r.SendState(2u, 0u));
+  std::uint32_t replySeq = 0;
+  SND_CHECK_MSG(r.Latest(2, &replySeq) == 1u, "a state of seq 0 after the wrap replaced the answer to q1");
+  SND_CHECK_EQ(replySeq, q1);
+}
+
+// Round 2, item 51: (e) a state that carries the stored, issued seq again replaces the stored one (with `<` in
+// place of `<=` it would be dropped); (f) WaitOutputState(0) is no query: false after the timeout even with an
+// issued state stored (without `if (seq != 0u)` it would be true).
+SND_TEST(LivelinkV12Compat, TheSameSeqAgainReplacesAndSeqZeroIsNoQuery) {
+  SeqRig r;
+  SND_REQUIRE(r.Open());
+  const std::uint32_t q = r.c->QueryOutput(false);
+  SND_REQUIRE(q != 0u);
+  SND_REQUIRE(r.SendState(1u, q));
+  std::uint32_t replySeq = 0;
+  SND_CHECK_EQ(r.Latest(1, &replySeq), 1u);
+  SND_CHECK_EQ(replySeq, q);
+  SND_REQUIRE(r.SendState(2u, q));  // the same seq, another payload
+  SND_CHECK_MSG(r.Latest(2, &replySeq) == 2u, "(e) a second state of the stored seq was dropped");
+  SND_CHECK_EQ(replySeq, q);
+  snd_output_profile_state got{};
+  SND_CHECK(r.c->WaitOutputState(q, 2000, &got));
+  SND_CHECK_EQ(got.profile, 2u);
+  SND_CHECK_MSG(!r.c->WaitOutputState(0u, 50, &got), "(f) WaitOutputState(0) answered");
+}

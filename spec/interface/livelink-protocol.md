@@ -392,7 +392,7 @@ BlockTiming と BlockDetail は historySeconds × 120、メータは historySeco
 SND_ERR_OUT_OF_BUDGET（"OutputState did not fit the send buffer"）で答え、ツールは送り直す。バルクへ回った `OutputState` は、
 あとの照会の制御で送った答えより遅れて届くことがある。`Client` は最新の 1 つを持つ（`LatestOutputState`、`WaitOutputState(seq)`、
 `ClientSequences::outputStates`）。「最新」は届いた順ではなく `Client` が照会の `seq` を出した順で、持って
-いるものより古い照会への答えは持たない（答えが届いた時点で `Client` がまだ出していない `seq` は一番古いとみなす: 何も持っていないときだけ持ち、
+いるものより古い照会への答えは持たない（持っているものと同じ `seq` を運ぶ状態がもう一度届けば、それで置き換わる。答えが届いた時点で `Client` がまだ出していない `seq` は一番古いとみなす: 何も持っていないときだけ持ち、
 届いた時点で出していた `seq` の答えが来ればその古さにかかわらず置き換わり、`WaitOutputState` の答えにはならない。`LatestOutputState` では読める。数は `outputStates` に入る。`seq` は 32 ビットなので、1 つの `Client` が 0 でない `seq` を 2^32 − 1 個すべて出したあとは、0 でないどの `seq` も出したものになり、この区別は働かない）。`WaitOutputState(seq)` は `seq` かそれより後の照会への
 答えを持てば true。照会でないフレーム（`ReadCell` など）の出した `seq` を運ぶ状態は、出した `seq` として扱うので、それより前の照会への答えを置き換える（届いた順でなく `seq` で比べる決まりの限界。変えていない）。
 
