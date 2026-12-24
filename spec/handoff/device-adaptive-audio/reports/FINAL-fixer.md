@@ -292,3 +292,81 @@ The other units of `tool/test` and the large test files this task added (more th
 
 The other configurations (clang 18 Debug and Release, gcc Release, asan, tsan, MinGW) were not rerun at 8ce9dc1: their last results are those at 011c3aa above (all 100 %, MinGW exit 0); between 011c3aa and 8ce9dc1 only comments, documents and the tool tests (built only by tool-core) changed. Counts at 8ce9dc1: 339 files changed since 979a121, 195 added (all under a domain `pathPattern`), frozen-header lines removed or changed 10, `praesidium.json` 209 units (no duplicate, none missing); registered tests 363 (tool-core 452).
 
+
+## Round 2, added on 2026-12-24: items 42–48 (from the third narrow review)
+
+### Commits
+
+- d73c3b7 — item 42 (`tool/src/document.cpp` `JsonSameMeaning`, changed after package 11 was complete; tests in `output_profile_values_test.cpp` and `patch_editor_test.cpp`; comments in `document.cpp`, `document.hpp`, `output_profile_editor.hpp`).
+- 7e52998 — item 43 (the test-only `Client::SetNextSeqForTesting` in `livelink/include/snd/livelink/client.hpp` / `livelink/src/client.cpp`; tests in `livelink_v12_output_test.cpp`; the sentence in `livelink-protocol.md` §9.3 and `client.hpp`).
+- 7685864 — item 47 (`ClientGuard` in `livelink_v12_common.hpp`, used in six places).
+- 1ca4884 — items 44, 45 and most of 46 (comments and documents).
+- the documents commit after the verification — item 48's table, the acceptance report's head and the rest of item 46.
+
+### Item 42: `JsonSameMeaning` reads numbers the way the build does
+
+Before: both texts read with `strtod`; a literal that underflows a double (`1e-400`, `-1e-400`, `2e-324`, `-2e-324`) read as the zero of its sign, while the build (`json::Value::AsDouble`: `from_chars`, finite) refuses it. So `SetStage` / `SetLatency` / `SetTransitionMs` given that zero returned true, wrote nothing, and the document still did not build. After: identical texts are the same; if either text is refused by `AsDouble`, not the same; otherwise compare the doubles' bits (the reviewer's form). The same holds for every caller: the curve points of `PatchEditor::SetCurve` (D-177b), `ProjectDocument::Modify` (an edit that writes a refused literal over a value that only looks equal is now a change; before it was dropped as "no change" — that is why the patch test starts its point at 0.5) and `SetNumber`.
+
+Tests (they fail without the fix; each was run with the old line put back):
+- `OutputProfileEditor.MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame`: for each of the three float members, `1e-400` and `2e-324` set to `+0.0f`, `-1e-400` and `-2e-324` set to `-0.0f` (signs matched, so the case is a real test of the fix), with MXCSR 0x0000, 0x0040, 0x8040: one undo step, the zero's text, a document that builds. Without the fix: 120 failed lines, e.g. `output_profile_values_test.cpp:395: FAILED: doc.UndoCount() == steps + 1u  MXCSR 0000, latencyOffsetMs -1e-400 -> -0: 0 steps`.
+- `OutputProfileEditor.NumbersOfTheSameMeaningAreDecidedOnTheBits`: `1e-400` is not the same as `0`, `-1e-400` not as `-0`, `1e400` not as `2e400`; two identical texts are, in the three CSR states.
+- `PatchEditor.ACurvePointTheBuildRefusesIsRewrittenWhenTheSameCurveIsSet`: a curve point `1e-400` (the build refuses it: `AsDouble` false), then `SetCurve` with that point at 0: one undo step, the point written `0`. Behaviour before: the setter returned true and wrote nothing (`patch_editor_test.cpp:230: FAILED: doc.UndoCount() == steps + 1u  0 steps`, `:233`, `:234`); after: rewritten.
+
+`strtod` after the fix: `JsonSameMeaning` no longer uses it. It remains in `FormatNumber` (`document.cpp`: the shortest text whose `strtod` gives the same bits back — writing, decided on the bits), in `NumberFor` (`output_profile_editor.cpp`: only normal floats reach it), in `OutOfBank` (`document.cpp`, from 979a121: non-finite or beyond the largest float) and in `recording_report.cpp` (not output profiles). The reviewer's unchecked sentence "`JsonSameMeaning`'s 'whatever the thread's FTZ / DAZ state' is shown on glibc only (it rests on `strtod` …)" becomes: "shown by the DAZ / FTZ tests with gcc 13's libstdc++ `from_chars` (both compilers here use libstdc++); other standard libraries not checked" — the same words are now in `output_profile_editor.hpp`.
+
+### Item 43: the clauses of item 22 that no test pinned
+
+The test-only `Client::SetNextSeqForTesting(next)` writes the client's next seq under the client's mutex and nothing else (0 is skipped by `NextSeq` as always); the tool does not call it (`grep` finds it only in `client.hpp`, `client.cpp` and the test); a client that does not call it behaves as before. Tests in `livelink_v12_output_test.cpp` (long heartbeat and timeout, as in item 22), each clause removed alone:
+
+| clause removed | test that fails (line at the run) |
+| --- | --- |
+| `issued &&` in the `OutputState` handler | `StatesOfSeqsNotIssuedAndOfSeqZeroAreTheOldest` (a): `:1820: FAILED: r.Latest(2, &replySeq) == 1u  (a) a second state of a seq not issued replaced the first`, `:1821`; also (b) `:1831`, `:1832` |
+| `seq != 0u &&` in `Issued` | (b): `:1831: FAILED: … (b) a state of seq 0 replaced a stored one`, `:1832`, `:1846 … (b) a second state of seq 0 replaced the first` |
+| `wrapped ||` in `Issued` | `OutputStateOrderAcrossTheWrapOfTheSeq` (c1): `:1880: FAILED: r.c->WaitOutputState(q1, 2000, &got)  (c1) the answer to the query issued before the wrap did not answer it`, `:1881` |
+| `AgeOf` back to `seqOut - seq` | (c2): `:1890: FAILED: r.Latest(3, &replySeq) == 2u  (c2) the state of the next seq replaced the real answer`, `:1891`, `:1893` |
+
+(c3): after `0xFFFFFFFF` the next frame takes seq 1, and the game receives the frames with those seqs. What the documents say about the seq across a second handshake: nothing (`livelink-protocol.md` says only "送信側の通し番号"; `client.hpp` says senders return "seq or 0"); so I added no test that `wrapped` stays set over a second handshake (the code never resets `seqOut` or `wrapped`). (d): the sentence "seq is 32 bits; once this client has issued all 2^32 − 1 non-zero seqs, every non-zero seq has been issued and the distinction no longer applies" is in §9.3 and in `client.hpp`.
+
+### Item 44: `Resume()` in `audio_driver.hpp`
+
+Now: when the suspension ends the device posts RESUMED, unless it ends in the loss of the device: then LOST and no RESUMED, playing again after its next CHANGED (ALSA: `-ESTRPIPE` posts SUSPENDED; when `snd_pcm_resume` and `snd_pcm_prepare` both fail, LOST — `alsa_output_device.cpp:246–267`, read); iOS posts RESUMED also while the device is lost and plays again only after its next CHANGED. Comment only; `api/compose` not changed.
+
+### Item 45: head radius and speed of sound
+
+`binaural.hpp`, D-236, the proposal §2.7 and the acceptance report (§2.1 row 7): `kHeadRadiusM` (0.0875 m) and `kBinauralSoundSpeed` (343 m/s) are commonly used textbook figures (the head radius is the average the public head models use), not values Sonus chose; the pole `2c / a` and the Woodworth ITD are the public models' forms; no paper was read; the task's records name no other outside source. `git diff -- dsp` of this item: comments only.
+
+### Item 46: documents
+
+- docs-rules-1: the acceptance report's header and Praesidium paragraph now name the head each row ran on and the non-document commits after it (no more 「そのあとのコミットは文書だけ」 where it was false; bafb14f, a0ce7af, 794069d, b47f28d, cce2575, 89dab76 are test or build commits of other sessions).
+- docs-rules-4: the item 20 section now says "0, the player itself (profile ±0) or at least 2^-202", as the code comment does. Item 35's row said "the same in the acceptance report": the acceptance report has no sentence on the sum or its rounding, so nothing changed there; the row now says so.
+- docs-rules-3: the round 2 commits paragraph now says "one existing test changed (dff1aa8)" with before / after / reason.
+- `livelink_v12_record_test.cpp:1092` is `:1100` at the final head (noted next to the line); the item 22 row names the wrap clause and the tests of item 43; the `physics_indep_recheck` line says that the list names the test with another line (`:113`) and that `:274` was first seen on 2026-12-24.
+
+### Item 47: the client outlives its fixture after a failed `SND_REQUIRE`
+
+`ClientGuard` (in `livelink_v12_common.hpp`) destroys the client on every way out of the scope; declared after the fixture / link (and after a `RawGame` declared right after the client), so the client goes first. Used in: `livelink_v12_record_test.cpp` `RecordMidRun`, `RecordMidRunWith`; `livelink_v12_output_test.cpp` `NewToolAgainstAnOlderGameSendsNothingNew`, `LatestOutputStateNeverGoesBack`, `OutputStateOfASeqNeverIssuedIsTheOldest`, `OutputStateOfTheNextSeqIsTheOldest`. The other clients of these files are in `Game` and `SeqRig`, whose destructors already destroy them before their members. The explicit `ll::Client::Destroy(c)` became `guard.Destroy()` (same moment). No check line, expected value or wait bound changed; the 4000-step wait of `UntilT` is not lengthened (for the orchestrator's list of load-sensitive tests: `livelink_v12_record_test` `:414`, cause: the fixed 4000-step wait for the Ack under load).
+
+Proof (scratch copy, `:415` at the head — the line the review calls `:414` — forced to fail with `+ 1`): with the guards, gcc Debug and address + undefined both end with `18 test(s) run, 5 failed` and exit code 1, no crash (under the address sanitizer the leak check then reports 729,504 bytes in 32 allocations: the `Replay` helper of the same file creates a `Replayer` at `:140` and returns at its failed `SND_REQUIRE` at `:148` without destroying it — a leak on the failure path only, no crash; not changed, since item 47 is about clients; listed for the orchestrator); without them, gcc Debug ends with `Segmentation fault` (exit 139) at the start of `OprfStartCellWithDefaultInputsIsSnapped`, and the address sanitizer reports `stack-use-after-return … livelink/src/client.cpp:464 in snd::livelink::Client::Impl::Run()`.
+
+Other files with the same shape (a bare `Client::Create` … `Client::Destroy` with `SND_REQUIRE`s between; not changed, not mine): `livelink/test/indep_v12_fuzz_test.cpp` (:281–:314), `indep_v12_protocol_test.cpp` (:326–:384), `indep_v12_reply_test.cpp` (:371–:448) (added by this task's tester); `indep_s7_fuzz_test.cpp` (:368–:428) and `indep_s7_live_test.cpp` (:111–:168) (from 979a121); and three clients in `livelink_v11_live_test.cpp` (:32, :163, :183; the file is from 979a121, this task changed five other lines of it). `indep_final_fixes_test.cpp` destroys its client in a destructor (fine).
+
+### Item 48: every fix reverted alone, at 0b365ba
+
+Each product fix was put back to its earlier form by itself (a scratch script edits the one file, rebuilds, runs `ctest -R 'output_profile|output_device|v12|os_glue|final_fixes|patch_editor|document|device_hook|api_create|output_stage|device_profile'`, then restores the file; the tree was clean afterwards). Code at 0b365ba (the code of the final head; only documents after it). gcc 13 Debug for every item; clang 18 Release (-O3) also for the items whose result depends on the compiler or on floating point (1, 2, 20, 21). The tool items (5, 23, 42) in tool-core (gcc). The first failing line of each implementer test is given (independent tests that also fail are named).
+
+| item (revert) | gcc Debug | clang 18 Release |
+| --- | --- | --- |
+| 1 core-3 (`SameValue` → equal bits only) | `core_output_profile_test.cpp:1881: s.change_count == count (3 vs 2)`, `:1882`, `:1884`; `livelink_v12_output_test.cpp:1576: … stageAmount -> 80000000, block 0: change_count 3 (before 2)`, `:1580 an OutputProfile event was posted`; also `indep_core_final_fixes_test`, `livelink_indep_final_fixes_test` | the same four binaries (`core_output_profile_test.cpp:1881`, `livelink_v12_output_test.cpp:1578`; clang reports the last line of a multi-line check) |
+| 2 api-2 (`SameLatency` → `a == b`, both sites) | `api_output_device_test.cpp:1326: rec.calls.size() == calls + 1u  DAZ 1, kind change 0, bits 0000000000000001: 0 callbacks (expected 1)`, `:1334 … device_latency_seconds bits 0000000000000000, expected 0000000000000001`; also `api_indep_final_fixes_test` | the same (`:1327`, `:1336`) |
+| 3 livelink-1 (`RampSnapshot` as at 110e3e1) | `core_output_profile_test.cpp:1748: changed == 0u  chain 1: 64000 samples of 250 blocks changed after TRANSITIONING cleared`, `:1751`; `livelink_v12_record_test.cpp:1066: blocks == 0u  49 of 49 recorded blocks differ`; also `indep_core_final_fixes_test`, `livelink_indep_final_fixes_test` | not run (no floating-point mode involved) |
+| 4 livelink-3 (`AgeOf` → `seqOut - seq`) | `livelink_v12_output_test.cpp:1894: r.Latest(3, &replySeq) == 2u  (c2) the state of the next seq replaced the real answer`, `:1895`, `:1897` (item 43's test; before item 43 no test failed, as the review found) | not run |
+| 5 tooling-1 (no range in `BuildFloat`) | `output_profile_values_test.cpp:316: doc.UndoCount() == steps + 1u  stageAmount 1.0000000000000002 -> 1: 0 steps`, `:319`, `:322`, `:358` (the DAZ pass); also `tool_indep_final_fixes_test` | tool not built there |
+| 6 tooling-2 | test only (no product code to revert) | — |
+| 7 platform-4 (the decision functions return the 979a121 behaviour) | `os_glue_logic_test.cpp:581: … end: lost 0 want 1 startOk 0 -> start 1 resumed 1`, `:590`, `:595`, `:597`–`:599`; also `platform_indep_final_fixes_test`. The two Apple call sites are compiled by nothing here (未確認) | not run |
+| 20 `EffectiveOffset` (as at 7ad4242) | `core_output_profile_test.cpp:1817: … policy 2, profile 00000000, player 0000000000000001: offset 0000000000000000, expected 0000000000000001`; also `indep_core_final_fixes_test`, `livelink_indep_final_fixes_test` | six binaries: `core_output_profile_test.cpp:961`, `:1821`; `livelink_v12_record_test.cpp:1120` (required), `:1135 … replayed 0x0p+0`; also `indep_core_output_profile_test.cpp:1351`, `api_indep_output_profile_test` `:494`, `indep_core_final_fixes_test`, `livelink_indep_final_fixes_test` |
+| 21 (no `p.active = r`) | `core_output_profile_test.cpp:1878: … 00000000 -> 80000000, block 0: stage_amount bits 00000000`; `livelink_v12_record_test.cpp:1100: StateDifferences(...) == 0u  … 49 of 49 blocks of state differ`; also the two independent binaries | the same (`:1880`, `:1101`) |
+| 22 (handler and `WaitOutputState` as at 3632714) | `livelink_v12_output_test.cpp:1760: !r.c->WaitOutputState(q1, 50, &got)  (a) the early state answered q1`, `:1781`, `:1782`, `:1785`, `:1801`, `:1824`, `:1835`; also `livelink_indep_final_fixes_test` | not run |
+| 23 (bits → `x == y && signbit`) | `output_profile_values_test.cpp:358: … MXCSR 0040, stageAmount -1e-320 -> -0: 0 steps`, `:361`, `:364`, `:414`, `:415`; also `tool_indep_final_fixes_test` | tool not built there |
+| 42 (`AsDouble` → `strtod`) | `output_profile_values_test.cpp:395: … MXCSR 0000, latencyOffsetMs 1e-400 -> 0: 0 steps`, `:398`, `:401`, `:425`–`:428`; `patch_editor_test.cpp:230`, `:233`, `:234` | tool not built there |
+
+So every product fix of items 1–7, 20–23 and 42 has an implementer test that fails without it (item 6 changed no product code). The test-only function of item 43 is not a fix. For platform-4 the test covers the decision functions; the two Apple call sites are only read.
