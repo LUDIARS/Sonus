@@ -292,7 +292,7 @@ The change: the readers read in bursts of 64 with only the store of the copy in 
 | M13, the retry removed | 20 / 20 | 20 / 20 (both scenes each time) |
 | M14, `voices_full` read outside the retry | 20 / 20 | 20 / 20 (by the fast writer; 2 to 25 mixed reads a run) |
 
-The rate of the old test for these mutations in clang 18 Release was not measured.
+These rates were measured on an otherwise idle machine only. Under load the clang 18 Release rates of this version are lower; the section on T10 has them, and those of the old test.
 
 Failures / runs of the changed test: alone 0 / 200, next to `core_binaural_load_test`, `core_fx_load_test` and `core_g4_load_test` (gcc Debug, in a loop, under `nice`) 0 / 200; each 100 in clang 18 Release and 100 in gcc Debug. The fewest hits of a reader: alone 252, loaded 100, which is the minimum itself, so there the additional blocks were used. CI condition on one core: 1 run in each of the two, passed. Thread sanitizer (gcc): 3 runs, no report.
 
@@ -346,3 +346,49 @@ Each mutation is caught in gcc Debug and in clang 18 Release, by the tests named
 - Both binaries, in gcc Debug and in clang 18 Release each, failures / runs: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30. Address + undefined (gcc): passed. No compiler warning.
 - 6ba5774: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`.
 - Praesidium, reference only, never counted as passed: the two files against cef8dae: passed, findings 0, 2 units.
+
+## Independent tester: T10, the binaural info readers under load (2026-12-24, account B)
+
+Commit 2a231f4, merged as e3b27f3; only `core/test/indep_core_binaural_info_test.cpp` changed. The review showed that my version of 9a92273 was worse than the old test in clang 18 Release on a busy machine. The table confirms it next to 3 busy loops (M13 19 against 20 of 20, M14 12 against 19). Next to 3 heavy test binaries it was not worse than the old test, but missed M14 in 6 of 20 runs.
+
+Cause: in 9a92273 the value returned by `GetBinauralInfo` was copied into the burst array between two reads, and that copy takes time in which no read runs. The new version builds the returned value directly in the array element (placement new), so there is no copy. No check, count or bound changed.
+
+Caught / runs. "Old" = 9a92273^, "9a92273", "new" = 2a231f4; the product code is the same except for the mutation. In brackets: mixed reads of the fast writer in one run, lowest / median / highest. The versions took turns, so each met the same load. Measured on a virtual machine with 4 cores, Intel Xeon at 2.10 GHz.
+
+| condition | mutation | old | 9a92273 | new |
+| --- | --- | --- | --- | --- |
+| clang 18 Release, idle | M13 | 19 / 20 (0 / 3 / 11) | 20 / 20 (13 / 59 / 110) | 20 / 20 (2029 / 3017.5 / 4961) |
+| clang 18 Release, idle | M14 | 13 / 20 (0 / 1 / 2) | 20 / 20 (4 / 16 / 30) | 20 / 20 (302 / 522.5 / 719) |
+| clang 18 Release, next to 3 busy loops | M13 | 20 / 20 (5 / 13 / 26) | 19 / 20 (0 / 3.5 / 10) | 20 / 20 (84 / 111.5 / 134) |
+| clang 18 Release, next to 3 busy loops | M14 | 19 / 20 (0 / 2 / 8) | 12 / 20 (0 / 1 / 3) | 20 / 20 (18 / 25 / 41) |
+| clang 18 Release, next to 3 heavy test binaries | M13 | 20 / 20 (1 / 5 / 9) | 20 / 20 (0 / 7 / 14) | 20 / 20 (120 / 203.5 / 371) |
+| clang 18 Release, next to 3 heavy test binaries | M14 | 10 / 20 (0 / 0.5 / 3) | 14 / 20 (0 / 1 / 8) | 20 / 20 (12 / 41 / 96) |
+| gcc Debug, idle | M13 | 20 / 20 (12 / 24.5 / 319) | 20 / 20 (527 / 1141.5 / 1687) | 20 / 20 (603 / 1057 / 1742) |
+| gcc Debug, idle | M14 | 17 / 20 (0 / 3 / 6) | 20 / 20 (16 / 90 / 183) | 20 / 20 (24 / 103.5 / 205) |
+
+The heavy binaries were `core_binaural_load_test`, `core_fx_load_test` and `core_g4_load_test` (gcc Debug, in a loop, under `nice`). In all 480 runs the exit code and the mixed reads agree: every failing run had at least one, no passing run had any. 20 of 20 is what was measured, not a proof that the test can never miss one.
+
+Seconds for one run, lowest / median / highest (M13 and M14 together, 40 runs a cell):
+
+| condition | old | 9a92273 | new |
+| --- | --- | --- | --- |
+| clang 18 Release, idle | 0.6 / 0.7 / 1.0 | 12.1 / 12.1 / 12.1 | 12.1 / 12.1 / 12.1 |
+| clang 18 Release, next to 3 busy loops | 11.2 / 20.3 / 25.3 | 12.0 / 20.4 / 27.8 | 12.1 / 18.4 / 26.9 |
+| clang 18 Release, next to 3 heavy test binaries | 1.5 / 3.5 / 4.7 | 12.0 / 12.0 / 12.1 | 12.0 / 12.0 / 12.1 |
+| gcc Debug, idle | 3.0 / 3.3 / 5.5 | 12.1 / 12.1 / 12.1 | 12.1 / 12.1 / 12.1 |
+
+What shows that the copy is the cause (clang 18 Release, mixed reads of the fast writer in one run, 3 or 4 runs each; separate from the table above):
+
+| condition | mutation | old | 9a92273 | new | new, but one read at a time |
+| --- | --- | --- | --- | --- | --- |
+| 3 busy loops | M13 | 9 to 19 | 1 to 4 | 94 to 196 | 1 to 3 |
+| 3 busy loops | M14 | 1 to 4 | 0 to 1 | 20 to 29 | 0 to 6 |
+
+On an idle machine, M13, 3 runs: new 2009 to 3107; new with the copy put back 95 to 121. The compiled loop of 9a92273 copies the 44 bytes with three 16-byte loads from the temporary that was just written. That those loads wait for the stores is my inference; only the effect of the copy is measured.
+
+The unmutated test, 2a231f4:
+
+- Failures / runs, gcc Debug and clang 18 Release each: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30 (four at a time, each on its own core). Thread sanitizer and address + undefined (gcc): 3 runs each, no report. No compiler warning.
+- gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. Praesidium, reference only, never counted as passed: this one file: passed, findings 0, 1 unit.
+
+Not measured: whether the new test catches M13 and M14 when everything runs on one core (the CI condition). There the unmutated test was only shown to pass.
