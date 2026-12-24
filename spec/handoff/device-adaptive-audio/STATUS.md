@@ -1188,6 +1188,8 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
   - Augur の台帳: main の道具（`tools/augur/sync_ledger.mjs`）はここで動くが、main に入っているのは Windows で作った出力（POSIX / ALSA のテストが無く、定義が Windows のもの）。子セッションは Linux の出力をその形にそろえた。`sync_ledger.mjs --check` は Linux では「古い」と報告する（dd91f2f だけでも同じ）。push されたら統括が中身を読む。
   - **CI の注意**: main の 2 本のテスト（`buildtool_build_locale_posix_test`、`buildtool_json_locale_posix_test`）は、小数点がコンマのロケールが無く、`localedef` でも作れないと、飛ばさずに落ちる。`ci.yml` は locales のパッケージを入れていないので、CI の機械の中身しだい。落ちたら、手を加えずにオーナーへ知らせる（`ci.yml` は変えない決まり）。
 - 定期確認（12-24 05:34 UTC）: 子セッション 4 つとも動いていて、モデルは Opus の系列のまま。dab9e8d の検査は clang 18 の段まで進んだ（gcc Debug・ツール込み・Release のビルド・Praesidium の参考の実行・MinGW は済み。結果は 7 節に書く）。
+- **直しの子セッションの項目 44・45・46（1ca4884、12-24 05:36 UTC。先頭 0b365ba）**: 統括が差分を読んだ。コードの側はコメントだけ: `audio_driver.hpp` の `Resume()` の説明（サスペンドが機器の喪失で終わるときは LOST を出して RESUMED は出さない。ALSA と iOS の場合を書いた）と、`binaural.hpp` の頭の半径と音速の書き方（よく使われる数で、Sonus が決めた値ではない。原著は読んでいない）。数値は変わっていない。文書は `CONTRACTS.md`、受け入れの報告、提案、`reports/FINAL-fixer.md`。残りは項目 47・48 と最後の数え直し。
+- 統括の検査: dab9e8d は全部通った（7 節）。12-24 05:48 UTC から 0b365ba（T1〜T6、S1〜S5、項目 36〜46 が入っている）を回している。
 - **取り込みの前の基準（統括、12-24 04:43 UTC）**: main（dd91f2f）だけを別の作業ツリーで設定して（ビルドはしていない）、登録されているテストの名前を取った。gcc Debug 309、ツール込み 386。作業ブランチ（cea2886 のビルド）は 363 と 449。main にだけある名前は、gcc Debug で 6 つ（`api_host_fs_symlink_test`、`buildtool_build_edge_posix_test`、`buildtool_build_locale_posix_test`、`buildtool_json_locale_posix_test`、`physics_impact_test`、`platform_web_audio_backend_test`）、ツール込みではさらに 2 つ（`tool_suggest_test`、`tool_suggest_render_test`）。取り込んだあとの名前の一覧は、「取り込む直前の作業ブランチの名前」と「main の名前」を合わせたものと同じでなければならない（統括が自分で比べる）。
 - 定期確認（12-24 04:38 UTC）: 子セッション 4 つとも動いていて、モデルは Opus の系列のまま。直し・独立テスト・O21 の 3 つは手元にコミットがあり、push はまだ。統括の機械のディスクが残り 5.6 GB だったので、終わった反証 2 回分（1 回目と 2 回目）の作業用のビルドの生成物（実行ファイル、`.o`、`.a`）を消した（ソースと記録は残した。報告は `reports/` にある）。
 - 確かめられないもの（見込み）: Web Audio の出力（Emscripten がここに無ければコンパイルできない）、画面（Tela）、Windows（`scripts/verify.cmd`、clang-cl）。最後の報告に「未確認」「コンパイルのみ」で書く。
@@ -1565,6 +1567,13 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | cea2886 | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0、警告 0） |
 | cea2886 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（警告 0） |
 | cea2886 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（警告 0） |
+| dab9e8d（O21 の S1〜S5 が入っている。12-24 04:59〜05:46 UTC） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（スキップ 1、無効 1） |
+| dab9e8d | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（無効 4） |
+| dab9e8d | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| dab9e8d | Praesidium（基準 979a121） | 統括 | error（画面の Tela の単位。これまでと同じ）。参考の写し（合格に数えない）: passed、指摘 0、219 単位（`api/test/indep_device_test.cpp` の単位が増えた）。`terminated` は無い（cea2886 で時間切れになった `tool/test/output_profile_editor_test.cpp` は、この回は 120 秒に収まった。項目 36 で分ける前のファイル） |
+| dab9e8d | MinGW、コンパイルだけ | 統括 | 通った（終了コード 0、警告 0） |
+| dab9e8d | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 445`（警告 0） |
+| dab9e8d | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 362`（警告 0） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
