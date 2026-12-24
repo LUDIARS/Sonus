@@ -26,8 +26,11 @@
 できないこと・確かめていないこと（くわしくは `spec/interface/acceptance/device-adaptive-audio.md`）:
 
 - Linux の既定の機器（PulseAudio / PipeWire 経由）とアナログ出力は「不明」になる（ヘッドホン端子の状態は読まない）。
-- Web（Emscripten）では、ブラウザが出力先の機器を教えないので、種類・接続・配置・名前はいつも「不明」になる。Web Audio の
-  バックエンドが動いている間は、ゲームが機器を報告することもできない（手動の選択 `snd_select_output_profile` は使える）。
+- Web（Emscripten）では、ブラウザが出力先の機器を教えないので、種類・接続・配置・名前はいつも「不明」になる。遅延
+  （`output_latency_seconds`）は描画の 1 量子（周期のフレーム数 / レート。128 / 48000 なら約 2.67 ms）で、ブラウザ自身の出力の遅延を
+  含まない。Web Audio のバックエンドが動いている間は、ゲームが機器を報告することもできないので、照会で返る遅延の値は差し替えられない。
+  補正は `snd_set_output_latency_offset` か、バンクの `outputProfile` の行の遅延の方針と補正値でする。手動の選択
+  `snd_select_output_profile` は使える。未確認（ビルドしていない）。
 - Android はバックエンドが無い。ホストが `AudioDeviceInfo` の値を `snd_report_output_device` で渡したときだけ分かる。
 - Bluetooth の形（ヘッドホンかスピーカーか）が分からず `BLUETOOTH` になるもの: iOS の A2DP と Bluetooth LE、Android の A2DP、
   macOS の Bluetooth の機器すべて。macOS / iOS / Linux の USB の機器は、何がつながっていても `EXTERNAL_DAC`。
