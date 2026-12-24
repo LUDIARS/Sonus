@@ -421,3 +421,19 @@ M13 (the retry removed) and M14 (`voices_full` read outside the retry) with the 
 The product code: in real use the audio thread publishes once per rendered block, so a reader collides at most with one write per block; a reader that collides 64 times yields and retries. I found nothing that shows a reader starved by the product code (the starvation needed a writer publishing back to back), so nothing is reported there.
 
 The independent tester's `core/test/indep_core_binaural_info_test.cpp` ("churn", "fast writer"), read only: mode 1 cannot happen there in the same form — the writer renders real blocks and after each block waits until every reader has completed a read (up to 20,000,000 yields; a starved reader fails with "completed no read … within 20000000 yields", a bound counted in yields, which depends on load in the same way); mode 2: at 7e300d3 the readers read in bursts of 64 and count "hits" (neighbouring reads of different tuples), and the writer goes on until every reader has `kMinHits` = 100 (bounded by 120 s), so a run without reads next to writes no longer passes there either (before 7e300d3 it could pass without such reads; M13 failed 20/20 in "fast writer" and 12/20 in "churn" in the tester's runs).
+
+### Item 53: the acceptance report at e3b27f3
+
+Sections 3 and 4 of the acceptance report now start with the results this session ran on e3b27f3; the results at 8ce9dc1, 011c3aa and earlier are under the records of earlier points. The commits after e3b27f3 change only documents under `spec/`.
+
+| configuration | result at e3b27f3 (last line of ctest) |
+| --- | --- |
+| gcc 13 Debug, clang 18 Debug, clang 18 Release, gcc Release, gcc address + undefined | `100% tests passed, 0 tests failed out of 368` each (369 registered, 1 disabled, 1 skipped) |
+| tool-core with gcc, with clang 18 | `100% tests passed, 0 tests failed out of 456` each (460 registered, 4 disabled, 1 skipped) |
+| gcc thread | **`99% tests passed, 1 tests failed out of 368`**: `livelink_indep_s7_live_test`, `IndepS7Audition.StopAllStopsOnlyAuditions`, `indep_s7_live_test.cpp:546`, `VoiceCount(f) == 3u` with 2. No sanitizer report in the log. Alone: 20 of 20 passed, and once with ctest |
+| MinGW, compile only | exit 0, the two known `-Wnon-virtual-dtor` warnings |
+
+- The first thread-sanitizer run was cut off at 95 of 369 tests by a 2-hour limit on the whole batch, with no failure up to there. The row above is a complete run from the start, on the tree of 1552deb (only `spec/` differs from e3b27f3). A whole thread-sanitizer run at 100 % on e3b27f3 was not made by this session. The cause of the `:546` failure is the orchestrator's finding (`STATUS.md` section 5), not checked here beyond reading the order of the two calls in `server.cpp`.
+- Praesidium, unmodified, clean copy of e3b27f3: `error` with both bases (dd91f2f and 979a121). **Not passed.** Causes: more units than the limit of 256 (267 and 311), and the Tela units.
+- Praesidium reference in three chunks (not a pass): chunk 1 passed (101 units), chunk 2 passed (93 units, the 7 Windows / Apple units not analysed), chunk 3 `failed`: 55 of 56 passed, `preview_engine.hpp` `compiler-failed`. No findings in any. The failure comes from the reduced copy: the first unit that sees the header there is `tool/preview/cli/sonus_suggest.cpp`, which has no `core/include`. Running the header with only its own source file still failed for the same reason; with the three `tool/preview/cli/` units removed as well it passed.
+- `git diff --name-only dd91f2f e3b27f3`: 350 files; against 979a121: 431. `UNVERIFIED(`: 41. The other counts are in the acceptance report.

@@ -2,7 +2,7 @@
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
 - 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）。この作業を始めた時点の main は 979a121。2026-12-24 に main の dd91f2f を取り込んだ（3111d94）ので、今の木は dd91f2f を含み、PR の基準は dd91f2f
-- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。追加の項目 36〜41 はテストの分け方が c5f3596、コメントと文書が 1b99051。3 回目と 4 回目の反証のあとの項目 42〜51 は 2.3 の行。main の取り込みは 3111d94。**最後のコードの先頭は e3b27f3** で、【途中】3 節の最初の表と 4 節の最初の結果は、まだ前の先頭（8ce9dc1 と 011c3aa）のもの。e3b27f3 での実行は進行中で、終わったら入れ替える
+- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。追加の項目 36〜41 はテストの分け方が c5f3596、コメントと文書が 1b99051。3 回目と 4 回目の反証のあとの項目 42〜51 は 2.3 の行。main の取り込みは 3111d94。**最後のコードの先頭は e3b27f3** で、3 節の最初の表と 4 節の最初の結果は、この報告を書いたセッションが e3b27f3 で回した。そのあとのコミットで変わったのは `spec/` の中の文書だけ。それより前のコミットの結果は、コミットを書いて「前の時点の記録」に分けてある
 - 日付: 2026-12-05（最後の直しの分は 2026-12-23、e3b27f3 での数え直しは 2026-12-24）
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
   サウンドカードは無い。Windows・macOS・iOS・Android の機械と、Web 用の Emscripten の道具立ては無い。32 ビットのビルドと実行はしていない（未確認）。
@@ -55,7 +55,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | 聞こえ方 | 未確認 | 人が聞いて決めること |
 | 契約・バンク形式の版が上がり、変更履歴と提案 md がある。`contract_test` と全テストが通る | 版 | 確認済み | `contract_test`（`Contract13.VersionIsOnePointThree`、`BankFormat.Format22OutputProfiles`）、`livelink_v12_output_test`（`LivelinkV12.Constants`）、`contract_indep13_test`、`bank_indep_oprf_test`、`livelink_indep_v12_protocol_test` |
 | | 変更履歴・`CONTRACTS.md` の冒頭の行・提案の md | 未確認（テストではない。読んで確かめた） | `CONTRACTS.md` の冒頭（1.3 / 2.2 / 1.2）、7 節の 3 行、`## 契約 1.3` の節、提案 `spec/interface/proposals/2026-12-01-device-adaptive-audio.md` |
-| | `contract_test` と全テスト | 確認済み（gcc Debug・clang 18・アドレス / 未定義動作・スレッド検査・Release・ツール込み） | 3 節の表。MSVC / clang-cl は未確認 |
+| | `contract_test` と全テスト | 確認済み（gcc Debug・clang 18・アドレス / 未定義動作・Release・ツール込み。スレッド検査は e3b27f3 で 1 本が落ちた: `livelink_indep_s7_live_test`。単独では通る） | 3 節の表。MSVC / clang-cl は未確認 |
 | テスト: 写像の単体、モックの機器で「変化 → 通知 → 切り替え」、バイノーラルの左右差と遅延 | | 確認済み | 写像: `platform_device_kind_test` ほか。一連: `integration_device_profile_acceptance_test`、`api_output_profile_test`。左右差と遅延: `dsp_test` の `Binaural.*`、`Acceptance.BinauralOnHeadphones`、遅延の方針は `Acceptance.BluetoothLatencyPolicy`（拍の `audible_delay_seconds` が状態の遅延の変化 0.21 秒だけ動く） |
 | 実機でしか確かめられないもの（各 OS の実機器）は、確かめた機種と結果を報告に書く | | 未確認 | 確かめた機種は無い。確かめる項目の表は 5 節と README の「出力機器の種類の確認（実機）」 |
 | （この作業で足した条件）gcc・clang・サニタイザ 2 種・Release・ツール込みの全テストと Praesidium が通る | テスト | 確認済み（3 節） | |
@@ -153,9 +153,37 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 ## 3. 実行したコマンドと結果
 
 すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。**この報告を書いたセッションが自分で回した。** CI（`.github/workflows/ci.yml` の 5 つのジョブ:
-gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
+gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は最後の先頭で統括が起動し、結果は `STATUS.md` 7 節に書く（この報告を書いた時点では、まだ無い）。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
 
-**最後の先頭での結果**（2 回目の直しと、追加の項目 36〜41 のあと。コマンドは下の表と同じ。結果の行はそのまま）:
+**最後のコードの先頭 e3b27f3 での結果**（main の取り込みと、項目 21〜54 のコードの直しのあと。コマンドは下の e609b2f の表と同じで、clang 18 のツール込みは
+`-B build-ctool -DSND_BUILD_TOOL_CORE=ON -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18`。結果の行はそのまま。どの構成も最後まで回したのは 1 回ずつ）:
+
+| 構成 | コミット | 結果の行（そのまま） | 数 |
+| --- | --- | --- | --- |
+| gcc 13 Debug | e3b27f3 | `100% tests passed, 0 tests failed out of 368` | 登録 369（うち無効 1）。ctest の母数 368 = 実行 367 + スキップ 1 |
+| clang 18 Debug | e3b27f3 | `100% tests passed, 0 tests failed out of 368` | 同上 |
+| clang 18 Release（`-O3`） | e3b27f3 | `100% tests passed, 0 tests failed out of 368` | 同上 |
+| gcc Release（`-O3`） | e3b27f3 | `100% tests passed, 0 tests failed out of 368` | 同上 |
+| アドレス + 未定義動作 | e3b27f3 | `100% tests passed, 0 tests failed out of 368` | 同上 |
+| ツール込み（gcc） | e3b27f3 | `100% tests passed, 0 tests failed out of 456` | 登録 460（うち無効 4）。ctest の母数 456 = 実行 455 + スキップ 1 |
+| ツール込み（clang 18） | e3b27f3 | `100% tests passed, 0 tests failed out of 456` | 同上 |
+| スレッド検査 | e3b27f3（下の注） | `99% tests passed, 1 tests failed out of 368`。落ちたのは `livelink_indep_s7_live_test`（`IndepS7Audition.StopAllStopsOnlyAuditions`、`livelink/test/indep_s7_live_test.cpp:546` の `VoiceCount(f) == 3u`、値は 2）。下の段落 | 登録 369（うち無効 1） |
+| MinGW-w64（コンパイルだけ） | e3b27f3（下の注） | 終了コード 0（全体の組み立て）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | — |
+| MSVC / clang-cl | — | 未実行（この環境に無い） | — |
+
+注: スレッド検査の 1 回目は、実行の時間の上限（2 時間、9 構成を続けて回した合計）で 369 本のうち 95 本が終わったところで止まった（そこまでに落ちたものは無い）。
+上の行は、始めから回し直した結果。回し直したスレッド検査と MinGW の作業ツリーは 1552deb で、e3b27f3 と違うのは `spec/` の中の文書だけ。
+
+スレッド検査で落ちた `StopAllStopsOnlyAuditions`: ログにスレッド検査の報告（データ競合）は無く、落ちたのは値の検査だけ。同じバイナリを単独で 20 回と、ctest で 1 回回すと、どれも通った。
+`livelink_indep_s7_live_test` は `STATUS.md` 5 節の「負荷で落ちることがあるテスト」の一覧にあり、このケースも前に全体の実行で落ちたことがある（`STATUS.md` の a3d8ea9 の行）。このケースの中身は 979a121 から変わっていない。
+原因は統括が調べた（`STATUS.md` 5 節。この報告を書いたセッションの確かめではない）: サーバーは Ack を送ってから、記録した命令を音声スレッドへ渡す（`livelink/src/server.cpp:1180-1184`）ので、その間で止められると、テストの決まった 4 歩が 2 つ目の試聴より先に終わる。順番は 979a121 から同じで、テストの仮定の問題。
+この報告を書いたセッションが e3b27f3 のスレッド検査で全体を最後まで回したのはこの 1 回で、100 % にはなっていない。
+
+この報告の「確認済み」に数えない、ほかのセッションの結果: clang 18 のアドレス + 未定義動作とスレッド検査は、e3b27f3 でどちらも `100% tests passed, 0 tests failed out of 368`（`reports/O21-clang-sanitizers.md` 9 節。上の表のサニタイザの 2 行は gcc 13）。
+
+以下は前の時点の記録（その時点のコミットで回したもの。最後の先頭の結果は上の表）。
+
+main を取り込む前の 8ce9dc1 と 011c3aa の結果（2 回目の直しと、追加の項目 36〜41 のあと）:
 
 | 構成 | コミット | 結果の行（そのまま） | 数 |
 | --- | --- | --- | --- |
@@ -175,8 +203,6 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 その前に 01baf38（gcc / clang の 6 構成は faa477e）で回したときは、8 構成すべてが 100 %（362 と 445）だった。どの構成も 1 回ずつ回した。
 2 回目の直しで変えたバイナリの繰り返しは、`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md` の 2 回目の節に書く。
 
-以下は前の時点の記録（その時点のコミットで回したもの。最後の先頭の結果は上の表）。
-
 最後の差分全体への反証のあとの直し（2026-12-23）。コードは e609b2f（ブランチでは 7ad4242 = e609b2f + 統括の文書のコミット）:
 
 | 構成 | コマンド | 結果の行（そのまま） | 数 |
@@ -188,7 +214,7 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 同上 |
 | ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440`（e609b2f） | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
 | MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（7ad4242）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
-| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない（未実行）。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20（下の表）。最後の先頭の表では `100% tests passed, 0 tests failed out of 362`（011c3aa） | 同上 |
+| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない（未実行）。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20（下の表）。最後の先頭 e3b27f3 では `100% tests passed, 0 tests failed out of 368`（最初の表） | 同上 |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
 追加の項目 20（clang 18 の Release で、公開する遅延の補正が FTZ / DAZ に左右されていた。`core/src/output_profile.cpp` の `EffectiveOffset`、19cd499。
@@ -266,10 +292,39 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 
 ## 4. Praesidium
 
-Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。
-main が 979a121 の先へ進んだため）。
+Revisor 89ebdab の Praesidium を、コミットのきれいな写し（`git worktree add --detach`）に対して回した。基準（`--base`）は、main を取り込む前のコミット
+（2cf6b7c・e609b2f・01baf38・011c3aa・8ce9dc1）では 979a121、取り込んだあとの e3b27f3 では PR の基準の dd91f2f。e3b27f3 は 979a121 でも回した。
 
-**最後の先頭の本当の実行**（8ce9dc1 のきれいな写し。そのあとのコミットは文書だけ）。結果の行（そのまま）:
+**最後のコードの先頭 e3b27f3 の本当の実行**（道具は変えていない。終了コードはどちらも 2）。結果の行（そのまま。1 行目が `--base dd91f2f`、2 行目が `--base 979a121`）:
+
+```
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":5633}
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":3113}
+```
+
+**Praesidium は passed ではない（未確認のまま）。** 原因は 2 つ:
+
+1. 1 回の検査で解析できる数の上限 256 を超える（dd91f2f に対して 267、979a121 に対して 311。数の内訳はこの節の終わりの表）。Revisor の写し（このリポジトリの外）で例外を表示させると、
+   どちらの基準でも `native analysis unit limit`。
+2. Tela の画面の単位（`"packages": ["tela"]`）は、この環境に Tela のヘッダが無いので解析できない（下の 2cf6b7c の原因と同じ）。上限を超えていなくても、これで `error` になる。
+
+**e3b27f3 の、分けた参考の実行**（passed には数えない）。Tela の画面の部分（`tool/ui`・`tool/app` と `tela` の単位のファイル）を dd91f2f の版に戻した写し（単位 254 → 244）で、
+dd91f2f から変わったネイティブのファイル 230 と設定が変わった単位 180 を合わせた 256 のファイルを、100・100・56 の 3 つに分けた。写しと分割用の基準のコミットはこの機械の中だけにあり、push していない。
+ほかに何も動かしていないときに回した:
+
+| 分割 | 基準 → 先頭（写しの中のコミット） | 結果 | `nativeUnits` | 指摘 | `durationMs` |
+| --- | --- | --- | --- | --- | --- |
+| 1（100） | dbf537c → a12c3fc | `passed` | 101 | 0 | 532945 |
+| 2（100） | 0f15470 → 96aaa5f | `passed`。`coverage.nativeNotAnalyzed` は Windows と Apple の単位の 7 本（下の 2cf6b7c と同じ 7 本） | 93 | 0 | 343366 |
+| 3（56） | 22a6d2b → 0ac62f6 | **`failed`**。55 本が通り、`tool/preview/include/snd/tool/preview/preview_engine.hpp` が `compiler-failed`（`snd/core/output_profile.hpp` が見つからない） | 56 | 0 | 395448 |
+
+分割 3 の失敗は写しの作り方のせい: 変わったヘッダは、`praesidium.json` の順でそのヘッダが見える最初の単位で解析される。本物の台帳ではそれは `tool/app/main.cpp`（Tela の単位。`core/include` を持つ）だが、写しでは
+`tool/preview/cli/sonus_suggest.cpp`（`core/include` を持たない）になる。写しから `tool/preview/cli/` の 3 単位も外して、このヘッダと `preview_engine.cpp` だけを回すと（ceb26ca → f00ee4c）`passed`、2 単位、指摘 0。
+Tela の画面の単位と、分けないひとまとまりの検査は、どの実行でも確かめていない。
+
+以下は前の時点の記録。
+
+**main を取り込む前の先頭 8ce9dc1 の本当の実行**（きれいな写し）。結果の行（そのまま）:
 
 ```
 {"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":3048}
@@ -277,13 +332,11 @@ main が 979a121 の先へ進んだため）。
 
 原因は下と同じ（Tela のヘッダがこの環境に無い）。**Praesidium は passed ではない（未確認のまま）。** 解析の前で止まるので、この行には `terminated` も `native.configuration-required` も無い。
 
-**最後の先頭の、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じ: 8ce9dc1 のコードに、Tela の画面のファイルを 7ea2f76 に戻し、
+**8ce9dc1 の、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じ: 8ce9dc1 のコードに、Tela の画面のファイルを 7ea2f76 に戻し、
 `praesidium.json` から 7ea2f76 に無かった Tela の単位 6 本を外した写しを、写しの中でコミットした c782d37、push していない）:
 `status` passed、指摘 0、検査 221 本がすべて passed（`terminated` も `native.configuration-required` も無い。分けた 4 つのツールのテストの単位も passed）、`nativeUnits` 221、`nativeScope` changed、
 `durationMs` 1024996。`coverage.nativeNotAnalyzed` は下と同じ 7 本（Windows と Apple の単位）。ほかのテストを回していないときに回した。
 前の時点の同じ作り方の写し: 011c3aa（36cdf1f）は passed・218 本、01baf38（8e358b2）は passed・214 本。011c3aa の本当の実行は `error`（durationMs 2488）。
-
-以下は前の時点の記録。
 
 **最後の直しの本当の実行**（e609b2f、作業ツリーはきれい）。結果の行（そのまま）:
 
@@ -322,10 +375,12 @@ Revisor の写し（このリポジトリの外）の上限の検査の直前に
 
 | 対象 | 範囲の単位 | ヘッダの仕事 | 断片 | 合計 |
 | --- | --- | --- | --- | --- |
+| ブランチそのもの（e3b27f3、`--base dd91f2f`） | 199 | 68 | 0 | **267**（上限 256 を超える） |
+| ブランチそのもの（e3b27f3、`--base 979a121`） | 221 | 90 | 0 | **311**（上限 256 を超える） |
 | ブランチそのもの（2cf6b7c） | 155 | 66 | 0 | **221**（240 より少ない） |
 | 参考の写し（Tela の単位を除いたもの） | 149 | 65 | 0 | 214。そのうち解析されたのが `nativeUnits` 208 |
 
-ブランチの 221 のうち、この環境で解析できないのは Windows / Apple の単位と Tela の単位（Tela の単位がある限り、検査は解析の前に `error` で止まる）。
+2cf6b7c のブランチの 221 のうち、この環境で解析できないのは Windows / Apple の単位と Tela の単位（Tela の単位がある限り、検査は解析の前に `error` で止まる）。
 
 ## 5. 実機で確かめること
 
