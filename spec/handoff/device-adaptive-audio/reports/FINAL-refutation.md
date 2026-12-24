@@ -1176,7 +1176,7 @@ DEVICE KINDS
 
 MODEL NAMES
 - No model names in code, docs, tools or prompts JSON.
-- Commit messages contain only the allowed Co-Authored-By trailers (342 Opus 5.5 and 18 Fable 5.2).
+- Commit messages contain only the allowed Co-Authored-By trailers (two kinds, 342 and 18 commits; each is the one its session's instructions set).
 - "Opus" in the report means the codec.
 
 HANDOFF AND PRAESIDIUM
