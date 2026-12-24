@@ -259,3 +259,21 @@ Asked for by the last section of `prompts/b-tester-FINAL-fixes.md`. Tests only, 
 At cce2575 (before the merge with the sanitizer session's test changes): gcc Debug `100% tests passed, 0 tests failed out of 362`; tool-core (gcc) `100% tests passed, 0 tests failed out of 445`; the core and live-link binaries under address + undefined (gcc): passed. Praesidium: the real run `error` (inspection incomplete, the Tela units); the reference run, never counted as passed: passed, findings 0, 218 units. The other configurations were not run as whole suites for this step.
 
 Repetitions, failures / runs (alone; 8 at once; CI condition): the core and live-link binaries in gcc Debug and in clang 18 Release, and the tool binary in tool-core (gcc): 0 / 50, 0 / 80, 0 / 30 each. **The tool binary was not run in clang 18 Release** (no such build with the tool here).
+
+## Independent tester: T7 and the wrap of the 32-bit seq (2026-12-24, account B)
+
+Written from `output_profile_editor.hpp`, `document.hpp`, decision editor-6, §9.3 and `client.hpp`, before I opened the fixer's new tests for items 42 and 43. Tests fa4d01f; nothing was removed or loosened. The whole mutation table is still to be measured on the last head.
+
+| test | what it proves | shown to fail (one change at a time, gcc Debug, tool-core) |
+| --- | --- | --- |
+| tool `LiteralsThatUnderflowADoubleAreRewritten` | `1e-400`, `2e-324`, `0.1e-399` and their negatives in each of the three members, set to the zero of the same sign: the build refuses them, `Get` shows NaN, one undo step, the zero's text, a document that builds; DAZ off and on | `tool/src/document.cpp` of d73c3b7^ (before item 42) in the tree of 7685864: `:144` `stageAmount 1e-400 set to 0 (DAZ 0): 0 undo steps, expected 1`, and so on |
+| live link `AnswersAcrossTheWrapKeepTheOrderOfTheQueries` | seqs 0xFFFFFFFE, 0xFFFFFFFF, 1, 2 (0 is skipped): an answer to a query from before the wrap answers its wait; the order stays that of the queries | without `wrapped \|\|`: `:612` `WaitOutputState(a, …)` is false |
+| live link `AfterTheWrapTheNextSeqIsTheOldest` | after the wrap a state carrying a seq the client will issue next does not replace the held answer and does not answer the next query | `AgeOf` back to `seqOut - seq`: `:642` `a state of the seq 1 ahead replaced the answer that is held` |
+
+The second wrap test rests on a reading of §9.3: once every non-zero seq has been issued, the next one was last issued a whole round ago, so it is the oldest. The text does not spell that out.
+
+Results:
+
+- 7262c00 (the merge with main dd91f2f): gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. In clang 18 Release only my four non-tool binaries: passed.
+- fa4d01f (before that merge): gcc Debug 362 of 362, clang 18 Release 362 of 362, tool-core (gcc) 448 of 448; the live-link binary under address + undefined (gcc): passed. Repetitions (50 alone, 80 with 8 at once, 30 under the CI condition), 0 failures: the live-link binary in gcc Debug and clang 18 Release, the tool binary in tool-core.
+- Praesidium, reference only, never counted as passed: 4ef6a74 (before the merge with main) without the Tela units and with a unit for `tool/test/patch_editor_test.cpp` added in the copy: passed, findings 0, 224 units. Without that unit the run ended in `native.configuration-required`, because d73c3b7 changed the file and it had none; 22890e4 has added it. Not run on 7262c00.
