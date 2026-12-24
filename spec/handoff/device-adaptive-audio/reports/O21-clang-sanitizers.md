@@ -273,3 +273,46 @@ Not the run on the final head; that one follows.
 
     All 14 failures are "inside 0, refused 3000, outside 0", none with a race report. The whole binary alone: 20 of 20.
   - Not changed.
+
+## 9. The final head (e3b27f3, 2026-12-24)
+
+This is the run that counts. Each suite ran once, in one piece, on commit e3b27f3 with a clean tree.
+
+```
+cmake -S . -B build-clang-asan -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_BUILD_TYPE=Debug -DSND_SANITIZE=address,undefined
+cmake -S . -B build-clang-tsan -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_BUILD_TYPE=Debug -DSND_SANITIZE=thread
+ctest --test-dir <build directory> -j4 --output-on-failure
+```
+
+| Configuration | Build | Last line of ctest | Time |
+| --- | --- | --- | --- |
+| clang 18, address + undefined | 0 warnings | `100% tests passed, 0 tests failed out of 368` | 1036 s |
+| clang 18, thread | 0 warnings | `100% tests passed, 0 tests failed out of 368` | 1753 s |
+
+No test failed, so there are no failure lines and no reruns. The logs of both suites and of all repetitions contain no
+sanitizer report. `IndepHostFs.LinkSwapNeverReadsOutside` (section 8) passed in both; its rare failure under load is not
+fixed, only not hit.
+
+Repetitions of the five binaries that changed since ce0069b, one process of a binary at a time:
+
+| Binary | Address + undefined | Thread |
+| --- | --- | --- |
+| `core_binaural_test` | 20 of 20 (1510 s) | 20 of 20 (2807 s) |
+| `indep_core_binaural_info_test` | 20 of 20 (291 s) | 20 of 20 (789 s) |
+| `livelink_v12_output_test` | 20 of 20 (168 s) | 20 of 20 (198 s) |
+| `livelink_indep_final_fixes_test` | 20 of 20 (89 s) | 20 of 20 (158 s) |
+| `indep_core_final_fixes_test` | 20 of 20 (834 s) | 20 of 20 (2054 s) |
+
+The address + undefined column ran with nothing beside it. In the thread column two binaries ran at the same time on 4
+cores, to save time; only the first 7 runs of `core_binaural_test` were alone. After `core_binaural_test`
+had finished, three binaries ran a second set of 20 in the same way, also 20 of 20 each: `indep_core_binaural_info_test`,
+`livelink_v12_output_test` and `livelink_indep_final_fixes_test`. A second set of `indep_core_final_fixes_test` was
+stopped unfinished, because the first was complete.
+
+Not run:
+
+- `platform_device_play_test` (Skipped) and `buildtool_indep_s7_defects_test` (Disabled), in both configurations; ctest
+  counts the skipped one in the 368 (367 passed, 1 skipped) and leaves the disabled one out.
+- On this head, by me: gcc, tool-core, clang 18 Release and Praesidium. The tool-core tests under a sanitizer, another
+  clang version, and clang with the thread sanitizer on Apple or Android: not checked.
+- The commits after e3b27f3 that this document is merged with change only documents; not built.
