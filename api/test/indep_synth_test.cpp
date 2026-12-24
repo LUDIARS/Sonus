@@ -97,7 +97,7 @@ double Qps(double bpm) { return bpm / 60.0 / 48000.0; }
 // C2 for 6/8 at 90 BPM, LowLatency and Buffered: the slope between any two contexts.
 SND_TEST(IndepSynth, QuarterNotesInSixEightAtNinety) {
   for (const snd_synth_mode mode : {SND_SYNTH_LOW_LATENCY, SND_SYNTH_BUFFERED}) {
-    Log log;  // before the rig: snd_destroy may still call the callback
+    Log log;  // before the rig: the callback may be called until snd_destroy returns
     indep::Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
     const snd_transport_desc td{90.0f, 6, 8, 1, 0};
@@ -118,7 +118,7 @@ SND_TEST(IndepSynth, QuarterNotesInSixEightAtNinety) {
 
 // C2': NEXT_BAR start lands on the bar line with an integral number of bars of quarters.
 SND_TEST(IndepSynth, NextBarStartIsOnTheBarLine) {
-  Log log;  // before the rig: snd_destroy may still call the callback
+  Log log;  // before the rig: the callback may be called until snd_destroy returns
   indep::Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_transport_desc td{120.0f, 4, 4, 1, 0};  // a bar = 96000 samples
@@ -154,7 +154,7 @@ SND_TEST(IndepSynth, TransportPitchIsClamped) {
   };
   const Case cases[] = {{100.0f, 16.0}, {16.0f, 16.0}, {0.5f, 0.5}, {1e-4f, 1.0 / 16.0}};
   for (const Case& k : cases) {
-    Log log;  // before the rig: snd_destroy may still call the callback
+    Log log;  // before the rig: the callback may be called until snd_destroy returns
     indep::Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
     const snd_transport_desc td{120.0f, 4, 4, 1, 0};
@@ -175,7 +175,7 @@ SND_TEST(IndepSynth, TransportPitchIsClamped) {
 
 // C3': a stopped transport is at 0 and stays there; after PLAYING it advances from 0.
 SND_TEST(IndepSynth, StoppedTransportHoldsZero) {
-  Log log;  // before the rig: snd_destroy may still call the callback
+  Log log;  // before the rig: the callback may be called until snd_destroy returns
   indep::Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_transport_desc td{120.0f, 4, 4, 0, 0};  // Stopped
@@ -204,7 +204,7 @@ SND_TEST(IndepSynth, StoppedTransportHoldsZero) {
 // F1: Buffered lockstep with a ramp (a constant cannot show an offset).
 SND_TEST(IndepSynth, BufferedIsInLockstepWithTheClock) {
   for (const std::uint32_t ahead : {1u, 3u, 6u}) {
-    Log log;  // before the rig: snd_destroy may still call the callback
+    Log log;  // before the rig: the callback may be called until snd_destroy returns
     indep::Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
     snd_synth_desc d = Desc(&RampSynth, &log, SND_SYNTH_BUFFERED);
@@ -242,7 +242,7 @@ SND_TEST(IndepSynth, BufferedIsInLockstepWithTheClock) {
 
 // F3: LowLatency, same ramp: exact output from the first block on.
 SND_TEST(IndepSynth, LowLatencyOutputIsExact) {
-  Log log;  // before the rig: snd_destroy may still call the callback
+  Log log;  // before the rig: the callback may be called until snd_destroy returns
   indep::Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_synth_desc d = Desc(&RampSynth, &log, SND_SYNTH_LOW_LATENCY);
@@ -312,7 +312,7 @@ SND_TEST(IndepSynth, BufferedRingLimit) {
 
 // F4: stream user buffer.
 SND_TEST(IndepSynth, StreamUserBufferOrderOneReaderAndRelease) {
-  std::vector<float> mem(1000, 0.0f);  // the buffer's memory, before the rig: read until snd_destroy
+  std::vector<float> mem(1000, 0.0f);  // before the rig: b2, never destroyed, uses it until snd_destroy returns
   indep::Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   float* chans[1] = {mem.data()};
@@ -397,7 +397,7 @@ SND_TEST(IndepSynth, StreamUserBufferOrderOneReaderAndRelease) {
 // F4 (concurrency): the game writes a stream buffer from another (unregistered) thread
 // while the audio thread reads it: every frame is heard once and in order.
 SND_TEST(IndepSynth, StreamUserBufferWrittenFromAnotherThread) {
-  std::vector<float> mem(2047, 0.0f);  // not a power of two; before the rig: read until snd_destroy
+  std::vector<float> mem(2047, 0.0f);  // not a power of two; before the rig: its buffer is never destroyed
   indep::Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   r.settle = false;
@@ -472,9 +472,9 @@ SND_TEST(IndepSynth, StreamUserBufferWrittenFromAnotherThread) {
 // waited for the playback, neither would ever happen.
 SND_TEST(IndepSynth, Defect_DestroyingAPlayingUserBufferEndsItsPlaybackAndReleasesIt) {
   for (const snd_user_buffer_mode mode : {SND_USER_BUFFER_STREAM, SND_USER_BUFFER_STATIC}) {
-    std::vector<float> mem(1000, 0.25f);  // the buffer's memory, before the rig: read until snd_destroy
     indep::Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
+    std::vector<float> mem(1000, 0.25f);
     float* chans[1] = {mem.data()};
     const snd_user_buffer_desc bd{chans, 1, 1000, 0, mode, mode == SND_USER_BUFFER_STATIC ? 1u : 0u, 0};
     const snd_user_buffer_handle b = snd_create_user_buffer(r.sys, &bd);
