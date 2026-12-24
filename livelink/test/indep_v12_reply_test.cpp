@@ -305,10 +305,10 @@ SND_TEST(IndepV12Reply, BurstIsAnsweredCompletelyAndInOrder) {
 // query is answered by its OutputState (+ Ack) or refused with SND_ERR_OUT_OF_BUDGET; every other request is answered
 // as usual; the pair stays in order; nothing is dropped.
 SND_TEST(IndepV12Reply, StalledLinkLosesNothing) {
+  ll::MemoryLink link;  // before the fixture: its server uses the link until the fixture stops it
   Fixture f(Hooks::Live, Cfg());
   f.Load(V12Bank(), "a.sndb");
   constexpr std::uint32_t kLink = 8u << 10;
-  ll::MemoryLink link;
   SND_REQUIRE(link.Init(snd::base::DefaultAllocator(), kLink));
   ll::ServerDesc sd;
   sd.system = f.sys;
