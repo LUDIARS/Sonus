@@ -209,23 +209,25 @@ The tests this task added or changed that `memcmp` a struct: the compared types 
 
 ### Results at the final head
 
-Each configuration run once (no failure, nothing rerun). faa477e and 01baf38 differ only in one comment line of `tool/include/snd/tool/document.hpp`, which only the tool-core configurations compile.
+The final head is 011c3aa (my commits up to 630c384 merged with the orchestrator's and the tester's commits, among them b47f28d, the tester's tests of round 2, and bafb14f / a0ce7af, test and build changes for the clang sanitizers). Each configuration run once.
 
 | configuration | commit | result line |
 | --- | --- | --- |
-| gcc 13 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` |
-| clang 18 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` |
-| clang 18 Release (-O3) | faa477e | `100% tests passed, 0 tests failed out of 362` |
-| gcc Release | faa477e | `100% tests passed, 0 tests failed out of 362` |
-| address + undefined | faa477e | `100% tests passed, 0 tests failed out of 362` |
-| thread sanitizer | 01baf38 | `100% tests passed, 0 tests failed out of 362` |
-| tool-core (gcc) | 01baf38 | `100% tests passed, 0 tests failed out of 445` |
-| tool-core (clang 18) | 01baf38 | `100% tests passed, 0 tests failed out of 445` |
-| MinGW | 01baf38 | exit 0 (incremental; no warning printed) |
-| Praesidium (real, clean worktree of 01baf38) | 01baf38 | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2473}` (Tela) |
-| Praesidium reference (8e358b2, never pushed; not counted as passed) | 01baf38 code | passed, findings 0, 214 checks passed, nativeUnits 214, the same 7 not analysed, durationMs 884942 |
+| gcc 13 Debug | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| clang 18 Debug | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| clang 18 Release (-O3) | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| gcc Release | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| address + undefined | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| thread sanitizer | 011c3aa | `100% tests passed, 0 tests failed out of 362` |
+| tool-core (gcc) | 011c3aa | `99% tests passed, 1 tests failed out of 445` — `physics_indep_recheck` (`IndepRecheck.NoEmitterLeakOverALongRun`, `physics/test/indep_recheck_test.cpp:274: FAILED: f.loaded`; on the known list of tests that fail under load; physics not changed by this task); alone 20/20, CI condition 20/20, ctest 1/1 passed |
+| tool-core (clang 18) | 011c3aa | `100% tests passed, 0 tests failed out of 445` |
+| MinGW | 011c3aa | exit 0 (incremental; no warning printed) |
+| Praesidium (real, clean worktree of 011c3aa) | 011c3aa | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2488}` (Tela) |
+| Praesidium reference (36cdf1f, never pushed; not counted as passed) | 011c3aa code | passed, findings 0, 218 checks passed, nativeUnits 218, the same 7 not analysed, durationMs 962473 |
 
-Repetitions (binaries of 01baf38; nothing else running):
+Before the merge, at 01baf38 (gcc / clang configurations at faa477e, which differs only by a comment line of a tool header): all eight configurations 100 % (362 / 445), MinGW exit 0, Praesidium real `error` (durationMs 2473), reference 8e358b2 passed with 214 checks.
+
+Repetitions (binaries of 01baf38, nothing else running; the product code and my tests are the same at 011c3aa):
 
 | binary | 50 alone | 4 parallel × 20 | CI condition × 50 | thread sanitizer × 10 |
 | --- | --- | --- | --- | --- |
@@ -237,7 +239,7 @@ Repetitions (binaries of 01baf38; nothing else running):
 | `tool_output_profile_values_test` | 0 | 0 | — | not built (no tool-core in the tsan configuration) |
 | `tool_output_profile_router_test` | 0 | 0 | 0 | not built (same) |
 
-Counts at 01baf38: `git diff --name-only 979a121` 329 files, 190 added, all under a `spec/domains/*.domain.json` `pathPattern`; frozen headers: 10 lines removed or changed since 979a121 (unchanged); `praesidium.json` 202 units, no duplicate, none missing.
+Counts at 011c3aa: `git diff --name-only 979a121` 334 files, 190 added, all under a `spec/domains/*.domain.json` `pathPattern`; frozen headers: 10 lines removed or changed since 979a121 (unchanged); `praesidium.json` 206 units, no duplicate, none missing.
 
 ### Not checked
 
