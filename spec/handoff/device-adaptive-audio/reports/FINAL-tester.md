@@ -329,3 +329,20 @@ Each mutation was made alone, in gcc Debug and in clang 18 Release: in both it f
 - Repetitions, failures / runs, in gcc Debug and in clang 18 Release each: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30. Address + undefined (gcc): passed. No compiler warning.
 - d486acb: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`.
 - Praesidium, reference only, never counted as passed: this file against a09a338: passed, findings 0, 1 unit.
+
+## Independent tester: T11 and T12, the last snapshot slot and the moment of the wrap (2026-12-24, account B)
+
+Tests 6ba5774 on cef8dae, from design.md 4.7 and livelink-protocol.md §9.3. No existing check was removed or changed.
+
+| # | new check | mutation (made alone), and the first line that fails (gcc Debug) |
+| --- | --- | --- |
+| T11 | core `SlotFreedDuringAFadeAndTakenAgain`: the scene runs with the default capacity and with one slot (the two snapshots are never loaded together). New: right after the second bank has taken the slot, with no profile selecting its snapshot, the level is the plain one within 1e-4 | `OutputProfileSnapshotFreed`: `if (slot + 1u >= im.cfg.snapCap) return;` → `:604` `1 slots, frame 0: level 0.258814663 after the slot was taken again, plain 0.309359193` |
+| T12 (a) | live link `TheLastSeqIsIssuedAsSoonAsItsQueryIsSent`: the answer to the query 0xFFFFFFFF, before the client sends anything else, answers it | `NextSeq`: `if (seqOut == 0u) { seqOut = 1u; wrapped = true; }` and the line `if (seqOut == 0u) wrapped = true;` removed → `:739` `the answer to the seq 0xFFFFFFFF did not answer its query` (the test of (c) fails too, `:759`) |
+| T12 (b) | no new test: `SeqZeroIsStillUnissuedAfterTheWrap` of T9 | `return wrapped \|\| (seq != 0u && seq < seqOut);`, nothing else changed → `:719` `a state of seq 0 replaced the answer that is held (state 71)` |
+| T12 (c) | live link `TheLastSeqIsNotIssuedBeforeItsQuery`: a state of 0xFFFFFFFF that comes before that query, with nothing held, stays readable and never answers it | `if (seqOut == 0u \|\| seqOut == 0xFFFFFFFFu) wrapped = true;` → `:757` `a state from before the query 0xFFFFFFFF answered it` |
+
+Each mutation is caught in gcc Debug and in clang 18 Release, by the tests named and no other of the two binaries.
+
+- Both binaries, in gcc Debug and in clang 18 Release each, failures / runs: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30. Address + undefined (gcc): passed. No compiler warning.
+- 6ba5774: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`.
+- Praesidium, reference only, never counted as passed: the two files against cef8dae: passed, findings 0, 2 units.
