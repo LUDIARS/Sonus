@@ -277,3 +277,25 @@ Results:
 - 7262c00 (the merge with main dd91f2f): gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. In clang 18 Release only my four non-tool binaries: passed.
 - fa4d01f (before that merge): gcc Debug 362 of 362, clang 18 Release 362 of 362, tool-core (gcc) 448 of 448; the live-link binary under address + undefined (gcc): passed. Repetitions (50 alone, 80 with 8 at once, 30 under the CI condition), 0 failures: the live-link binary in gcc Debug and clang 18 Release, the tool binary in tool-core.
 - Praesidium, reference only, never counted as passed: 4ef6a74 (before the merge with main) without the Tela units and with a unit for `tool/test/patch_editor_test.cpp` added in the copy: passed, findings 0, 224 units. Without that unit the run ended in `native.configuration-required`, because d73c3b7 changed the file and it had none; 22890e4 has added it. Not run on 7262c00.
+
+## Independent tester: do the binaural info readers meet the writes? (2026-12-24, account B)
+
+`core/test/indep_core_binaural_info_test.cpp`, asked for after `CoreBinaural.InfoIsOneBlocksValues` turned out to depend on scheduling in two ways. Line numbers are those of 87bca6f. Test change 9a92273; no product code.
+
+- **A run without a read that overlaps a write: real.** The writer waited after every block for a read of each reader that started after that block (`:213`-`:225`), so a run without reads could not pass. Nothing asked for a read during the write itself. With a counter of the retries put into a scratch copy of `GetBinauralInfo`, clang 18 Release, 60 runs alone: churn 0 to 7 overlaps a run (median 2), **2 of 60 runs had none and passed**; fast writer 14 to 83 (median 37). gcc Debug, 6 runs: 663 or more.
+- **A bound that is reached first: not met.** The writer goes in step with the readers and has no publish bound. Its one bound is 20,000,000 yields for one block (`kMaxYieldsPerBlock`), a named failure. The most measured was 9,703 in the old test (clang 18 Release, 60 runs alone) and 18,827 in an intermediate version of the new one with the bursts (gcc Debug, 1 run). A run at nice 19 next to three busy loops was stopped because it was too slow; it gave no number. The bound is unchanged.
+
+The change: the readers read in bursts of 64 with only the store of the copy in between, and count the writes that fell on two neighbouring reads. Each reader needs 100 (named failure; up to 120 s more for it). The scenes last at least 2 s and 10 s on top of their 240 and 4000 blocks; the fast writer has blocks of 64 frames. All earlier checks and counts stay. In a clang Release build only about one in ten of these hits really made a read retry, which is why the minimum time is needed: with the bursts alone (no minimum time) M13 failed 13 of 20 and M14 6 of 20 there.
+
+| `WP-07.md` mutation, 20 runs each | gcc Debug | clang 18 Release |
+| --- | --- | --- |
+| M13, the retry removed | 20 / 20 | 20 / 20 (both scenes each time) |
+| M14, `voices_full` read outside the retry | 20 / 20 | 20 / 20 (by the fast writer; 2 to 25 mixed reads a run) |
+
+The rate of the old test for these mutations in clang 18 Release was not measured.
+
+Failures / runs of the changed test: alone 0 / 200, next to `core_binaural_load_test`, `core_fx_load_test` and `core_g4_load_test` (gcc Debug, in a loop, under `nice`) 0 / 200; each 100 in clang 18 Release and 100 in gcc Debug. The fewest hits of a reader: alone 252, loaded 100, which is the minimum itself, so there the additional blocks were used. CI condition on one core: 1 run in each of the two, passed. Thread sanitizer (gcc): 3 runs, no report.
+
+87bca6f with this change: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. Praesidium, reference only, never counted as passed: this one file against 87bca6f: passed, findings 0, 1 unit. The binary now takes about 12 s instead of 1 to 3 s, and more on one core.
+
+The whole mutation table on the last head is still to be measured.
