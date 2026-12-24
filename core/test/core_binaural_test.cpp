@@ -1582,6 +1582,9 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
       for (std::uint32_t spin = 0; spin < kWaitSpins && waiting(); ++spin) {
       }
       if (waiting()) std::this_thread::yield();  // a reader is not running (one processor, or a loaded machine)
+      // On one processor a read overlaps a publish only if the writer is preempted inside it: there the test shows
+      // consistent reads between publishes but does not catch a missing retry (M13 / M14 pass); with two or more
+      // processors it does.
       if ((i & 0xFFFFu) == 0u && std::chrono::steady_clock::now() > end) timedOut.store(true);
     }
     done.store(1u);

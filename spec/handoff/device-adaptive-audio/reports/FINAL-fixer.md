@@ -301,7 +301,7 @@ The other configurations (clang 18 Debug and Release, gcc Release, asan, tsan, M
 - 7e52998 — item 43 (the test-only `Client::SetNextSeqForTesting` in `livelink/include/snd/livelink/client.hpp` / `livelink/src/client.cpp`; tests in `livelink_v12_output_test.cpp`; the sentence in `livelink-protocol.md` §9.3 and `client.hpp`).
 - 7685864 — item 47 (`ClientGuard` in `livelink_v12_common.hpp`, used in six places).
 - 1ca4884 — items 44, 45 and most of 46 (comments and documents).
-- the documents commit after the verification — item 48's table, the acceptance report's head and the rest of item 46.
+- 29c9bbd — item 48's table and this section; the acceptance report's head and Praesidium paragraph (the rest of item 46) are item 53, done at the head the orchestrator names.
 
 ### Item 42: `JsonSameMeaning` reads numbers the way the build does
 
@@ -337,7 +337,7 @@ Now: when the suspension ends the device posts RESUMED, unless it ends in the lo
 
 ### Item 46: documents
 
-- docs-rules-1: the acceptance report's header and Praesidium paragraph now name the head each row ran on and the non-document commits after it (no more 「そのあとのコミットは文書だけ」 where it was false; bafb14f, a0ce7af, 794069d, b47f28d, cce2575, 89dab76 are test or build commits of other sessions).
+- docs-rules-1: not yet done at 1ca4884. (Corrected later: this line said the acceptance report's header and Praesidium paragraph already named the heads; at 249f7ea both places still had 「そのあとのコミットは文書だけ」 (header line 5, the Praesidium paragraph). The correction is item 53, made at the head the orchestrator names; the commits after the results that are not documents are named there.)
 - docs-rules-4: the item 20 section now says "0, the player itself (profile ±0) or at least 2^-202", as the code comment does. Item 35's row said "the same in the acceptance report": the acceptance report has no sentence on the sum or its rounding, so nothing changed there; the row now says so.
 - docs-rules-3: the round 2 commits paragraph now says "one existing test changed (dff1aa8)" with before / after / reason.
 - `livelink_v12_record_test.cpp:1092` is `:1100` at the final head (noted next to the line); the item 22 row names the wrap clause and the tests of item 43; the `physics_indep_recheck` line says that the list names the test with another line (`:113`) and that `:274` was first seen on 2026-12-24.
@@ -352,7 +352,7 @@ Other files with the same shape (a bare `Client::Create` … `Client::Destroy` w
 
 ### Item 48: every fix reverted alone, at 0b365ba
 
-Each product fix was put back to its earlier form by itself (a scratch script edits the one file, rebuilds, runs `ctest -R 'output_profile|output_device|v12|os_glue|final_fixes|patch_editor|document|device_hook|api_create|output_stage|device_profile'`, then restores the file; the tree was clean afterwards). Code at 0b365ba (the code of the final head; only documents after it). gcc 13 Debug for every item; clang 18 Release (-O3) also for the items whose result depends on the compiler or on floating point (1, 2, 20, 21). The tool items (5, 23, 42) in tool-core (gcc). The first failing line of each implementer test is given (independent tests that also fail are named).
+Each product fix was put back to its earlier form by itself (a scratch script edits the one file, rebuilds, runs `ctest -R 'output_profile|output_device|v12|os_glue|final_fixes|patch_editor|document|device_hook|api_create|output_stage|device_profile'`, then restores the file; the tree was clean afterwards). Code at 0b365ba. After it, commits that are not documents came: 189dbd1 (the sanitizer session: jobs / livelink tests), the merge of main (3111d94) and the commits after it, 8b8c4e9 / fde00d9 (item 49, a test) and a09a338 (items 50–51, tests); none of them changes the product files of these fixes, but the table was measured at 0b365ba, not at a later head. gcc 13 Debug for every item; clang 18 Release (-O3) also for the items whose result depends on the compiler or on floating point (1, 2, 20, 21). The tool items (5, 23, 42) in tool-core (gcc). The first failing line of each implementer test is given (independent tests that also fail are named).
 
 | item (revert) | gcc Debug | clang 18 Release |
 | --- | --- | --- |
@@ -370,3 +370,54 @@ Each product fix was put back to its earlier form by itself (a scratch script ed
 | 42 (`AsDouble` → `strtod`) | `output_profile_values_test.cpp:395: … MXCSR 0000, latencyOffsetMs 1e-400 -> 0: 0 steps`, `:398`, `:401`, `:425`–`:428`; `patch_editor_test.cpp:230`, `:233`, `:234` | tool not built there |
 
 So every product fix of items 1–7, 20–23 and 42 has an implementer test that fails without it (item 6 changed no product code). The test-only function of item 43 is not a fix. For platform-4 the test covers the decision functions; the two Apple call sites are only read.
+
+## Items 49–54 (2026-12-24, after the merge of main)
+
+### Item 49: `CoreBinaural.InfoIsOneBlocksValues` and scheduling
+
+The two modes (old test, 5b08c93): (1) the writer reaches its bound of 200,000,000 publishes before a reader has its 200,000 reads; (2) both readers finish their reads before the writer has published once (`note: 0 publishes`), so no read ran next to a write, and only the last check (`kernelPeak == 8`) noticed. The readers counted every read, the writer was bounded by a publish count and never paused, and nothing made the three threads start together.
+
+What the test does now (fde00d9; `core/test/core_binaural_test.cpp`, the test only; `GetBinauralInfo` and `BinauralPublishInfo` unchanged):
+- the three threads start together (each waits, yielding, until all three are there);
+- a read counts only when the publish counter moved since the reader's previous read (the writer published while it ran or since then); reads that do not count are still checked (`mixed == 0`, `voices_full > voices_binaural` never). So a run in which the readers read while the writer did not publish cannot pass;
+- the writer's bound is the readers' counts (both at 200,000 counted reads), not a number of publishes; a wall-clock limit of 600 s (below CTest's 1500 s) only turns a hang into a named failure (`… (time limit reached)`);
+- the writer publishes 16 times back to back, then waits for each reader to complete a read: a busy wait of at most 4096 turns, then one `yield` if a reader has not read (it is not running); a reader that finds nothing new since its previous read yields. So where the threads wait for each other they hand the processor over.
+- Every other check is as it was (200,000 reads per reader and the check that they were reached, `mixed == 0`, no `voices_full > voices_binaural`, `kernelPeak == 8` and `capacity == 16` read back at the end).
+
+On one core (the CI condition) a read overlaps a write only when the writer is preempted inside a publish; the pass does not depend on that. There the test shows that every read returns one of the two published sets while the sets keep changing between reads (each counted read follows a new publish), and that the retry loop leaves no mixed read; it does not show that a read running at the same moment as a write is caught (that needs two processors; M13 / M14 under the CI condition are below).
+
+What I tried, with the numbers (single runs unless said; "loaded" = next to `indep_core_binaural_info_test`, `dsp_indep_s7d_test` and `api_indep_host_output_test` in loops, all under `nice`, 4 cores):
+
+| variant | alone (gcc Debug) | loaded | clang 18 tsan | one core (CI condition) | kept? |
+| --- | --- | --- | --- | --- | --- |
+| a read counts only if the counter moved during it; writer yields every 1024 publishes; 120 s limit | 0.2 s | 41 s (200k counted of 160M reads) | — | — | dropped: too few reads overlap under load |
+| counted since the reader's previous read, same writer | — | 22–37 s | — | — | dropped (slow) |
+| the same without the writer's yield | 0.2 s | 17–23 s | 567 s (readers starve against a writer that never pauses) | — | dropped |
+| bursts of 16, writer waits (yield loop) until each reader has read; readers spin | 0.2 s | 610 s, failed (3.2 billion reads, 1.45M publishes: the spinning readers took the processors from the waiting writer) | 14.7 s | — | dropped |
+| bursts of 1024, readers yield when idle | 1.4 s | — | 488 s (one counted read per burst under tsan) | — | dropped |
+| bursts of 16, both yield (writer: yield loop) | 1.6 s | 61 s, 144 s | 38 s | — | dropped (slow under load) |
+| bursts of 16, writer busy-waits ≤ 4096 turns, nobody yields (pushed in 8b8c4e9) | 0.24 s | 43–92 s | 14 s | the orchestrator: 600 s, failed (one counted read per time slice) | dropped |
+| **bursts of 16, writer busy-waits ≤ 4096 turns then yields once, readers yield when idle (fde00d9)** | 0.73 s | 23–91 s | 14.3 s | 8.1 s (gcc Debug), 0.67 s (clang 18 Release) | **kept** |
+
+(fde00d9 was pushed after my single CI-condition runs passed and before the 100 repetitions below had finished; they passed afterwards.)
+
+Repetitions of the kept version and of the old test (5b08c93) under the same loads. "mode 1" = `the readers did not reach … reads`, "mode 2" = a failure with `0 publishes` (the `kernelPeak` check):
+
+| configuration | condition | new | old |
+| --- | --- | --- | --- |
+| gcc 13 Debug | alone | 0 of 200 failed | 0 of 200 |
+| gcc 13 Debug | loaded | 0 of 30 failed (about 23–91 s a run, so 30, not 200) | 9 of 200 failed, all mode 2 (`0 publishes`) |
+| gcc 13 Debug | CI condition | 0 of 100 | 0 of 100 |
+| clang 18 Release | alone | 0 of 200 | 0 of 200 |
+| clang 18 Release | loaded | 0 of 30 | 12 of 200 failed: 1 mode 1, 11 mode 2 |
+| clang 18 Release | CI condition | 0 of 100 | 0 of 100 |
+| clang 18 address + undefined | alone | 0 of 20 | 0 of 20 |
+| clang 18 thread | alone | 0 of 20 (about 14 s a run) | 0 of 3 (618 s for the 3: about 200 s a run, 44–79 million publishes; 3 runs, not 20, for the time) |
+
+So both modes reproduced with the old test under load (mode 1 once, in clang 18 Release; mode 2 20 times, in both), and neither with the new one. The loaded condition was run 30 times for the new test, not 200: one run takes 23–91 s there (the counted reads need the writer and a reader on processors at the same time, against six other busy threads), so 200 runs would have taken about four hours per configuration. That is less than the brief asks.
+
+M13 (the retry removed) and M14 (`voices_full` read outside the retry) with the kept version: 20 of 20 failed in gcc Debug and in clang 18 Release (`core_binaural_test.cpp:1629: FAILED: mixed[0].load() + mixed[1].load() == 0u`, e.g. `lhs: 292751` / `213`). Under the CI condition (one core) they mostly pass: M13 1 of 20 failed in gcc Debug, 0 of 20 in clang 18 Release; M14 0 of 20 in both (each run: `3200000 publishes; reads during publishes 200000 / 200000 (all reads 400000 / 400001); mixed 0 / 0`; 20 runs took 160–178 s in gcc Debug, 13–14 s in clang 18 Release). That is what the paragraph above says the test cannot show on one core: there a read overlaps a write only when the writer is preempted inside a publish. On one processor the test passes without showing anything about the seqlock: M13 and M14 pass there; the check needs two processors (a comment at the hand-over in the test says the same).
+
+The product code: in real use the audio thread publishes once per rendered block, so a reader collides at most with one write per block; a reader that collides 64 times yields and retries. I found nothing that shows a reader starved by the product code (the starvation needed a writer publishing back to back), so nothing is reported there.
+
+The independent tester's `core/test/indep_core_binaural_info_test.cpp` ("churn", "fast writer"), read only: mode 1 cannot happen there in the same form — the writer renders real blocks and after each block waits until every reader has completed a read (up to 20,000,000 yields; a starved reader fails with "completed no read … within 20000000 yields", a bound counted in yields, which depends on load in the same way); mode 2: at 7e300d3 the readers read in bursts of 64 and count "hits" (neighbouring reads of different tuples), and the writer goes on until every reader has `kMinHits` = 100 (bounded by 120 s), so a run without reads next to writes no longer passes there either (before 7e300d3 it could pass without such reads; M13 failed 20/20 in "fast writer" and 12/20 in "churn" in the tester's runs).

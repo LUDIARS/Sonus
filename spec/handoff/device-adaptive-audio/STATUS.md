@@ -1276,6 +1276,67 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
   - 独立テストの子: ec48c60（T8。`tool/test/indep_output_profile_editor_test.cpp` と `indep_output_profile_replay_test.cpp` で、`#include <unistd.h>` → `#include "test_process_id.hpp"`、`::getpid()` → `tooltest::ProcessId()`。2 ファイルで 4 行。検査・期待値・待ちの上限は変えていない。統括が差分を読んだ）、54700e2（報告）。子の報告: 23/23 と 10/10（ツール込みの gcc Debug、clang 18 Debug、clang 18 Release、警告なし）、ツール込みの全テスト gcc Debug 456/456、MinGW で 2 つとも「飛ばす一覧」から外れてオブジェクトがコンパイルできた（リンクは `tests/framework/src/test_main.cpp:30` の `_set_abort_behavior` で止まる。前からの件）。cl / clang-cl と Windows での実行は未確認。
   - 先頭は bc50979。統括の検査は、4 回目の反証の最後の観点が終わって機械が静かになってから回す（反証の側が負荷をかけた繰り返しを回している最中なので）。
 
+### 範囲を絞った反証（4 回目）
+
+- 12-24 08:26 UTC（17:26 JST）に始めた。`tools/wp-refute.workflow.js` を、固定の作業ツリー `/home/user/sonus-refute/wt/final`（249f7ea）で回した。範囲は `git diff d065ea5 249f7ea`（`spec/handoff/` を除く）: 3 回目の反証の直し（項目 36〜48）、独立テストの追加（T1〜T7、seq の一周）、サニタイザの子の直し（S1〜S7）、main（dd91f2f）の取り込み。独立テストの子の 9a92273（範囲のあとの 1 コミット）は、tests の観点に対象として足した。項目 49（8b8c4e9、やり直しは fde00d9）は反証を始めたあとに push されたので、範囲に入っていない（統括が読み、自分で繰り返しと変異を回した。下）。
+- 観点 5 つ: code（項目 36・42・43・47）、tests（独立テストとサニタイザの子の直し、情報の読み取りのテスト）、merge-text（取り込みを文字として見る）、merge-meaning（取り込みを動きとして見る）、docs-rules（コメントと文書の項目、取り込んだあとの文書、差分全体への決まり）。
+- 結果（12-24 11:46 UTC ごろ（20:46 JST）に全部終わった。原文は `reports/FINAL-round3-refutation.md`）: 23 のエージェント（観点 5、指摘ごとの裏取り 18）が全部終わり、動かなかったものは無い。指摘は 18 件（code 2、tests 3、merge-text 3、merge-meaning 3、docs-rules 7）。裏取りの判定は、成り立つ 15、一部だけ成り立つ 3（docs-rules-2・6・7）、成り立たない 0、確かめ残し（unverified）0。重さは「軽い」16、「直しは要らない」2。**製品のコードの欠陥は 1 件も無い**（指摘は、テストが留めていない境界、文書、台帳）。やり直す観点は無い。
+- 反証の側が確かめて問題が無かったこと（主なもの）:
+  - 項目 36（テストのファイルの分割）: 動かした 13 本のテストと 223 行の検査は、動かす前と 1 バイトも違わない。
+  - 項目 42（数の文字列の「同じ意味」）: およそ 8 万通りの組で、新しい比べ方はビルドの読み方と食い違わない。`strtod` に戻すと名指ししたテストが落ちる。
+  - 取り込みの分類のやり直し: 衝突の印は残っていない。テストの名前は「両方を合わせたもの = 取り込んだ結果」で、欠けは 0。凍結ヘッダの差分はコメントだけ（例外は `contract/test/indep_contract13_test.cpp:197` の `static_assert` のメッセージの文字列 `"D-221"` → `"D-241"`）。作業ツリーのツール込みの全テストは 456/456。
+  - Web Audio の出力のソースは、代わりの宣言を置いて構文だけ確かめた（Emscripten ではビルドしていない）。
+  - 独立テストの T1〜T7 と一周のテスト: 期待値は文書から取っている（製品の出力から取っているのは、頼んであった T1 の 1 か所だけ）。変異を 1 つずつ 56 通り作り、47 通りが落ちた。残った 9 通りのうち 4 通りが本当の穴（tests-2 と tests-3）、5 通りは同じ動きになるか文書の外（反証の側の判断）。3 つのバイナリを、単独 50 回・8 並列 80 回・CI の条件 30 回、gcc Debug と clang 18 Release で回して 0 件。消えた検査も緩んだ検査も無い。
+  - サニタイザの子の直し S1〜S7: どれもテストの側の誤りで、移した行の陰に製品の欠陥は隠れていない。触った 7 つのテストのファイルは、コメントでない行の集まりが d065ea5 と同じで、検査の行は同じ順で同じ。S1 と S6 は、移す前に戻すと clang 18 のアドレス検査で再現する（80 回中 21 回、強いて 80 回中 7 回）。移したあとは 80 回中 0 回。
+- 反証の側が確かめていないこと: Windows（cl / clang-cl）、Emscripten とブラウザ、Tela の画面、Apple、Praesidium の実物、項目 49。
+
+指摘と統括の判断（番号は原文のもの）。直しは `prompts/b-fixer-FINAL-2.md` の「4 回目」（項目 49 のやり直し、50〜54。直しの子セッション）、`prompts/b-tester-FINAL-fixes.md` の T8 以降（独立テストの子セッション）、`prompts/b-merge-main.md` の M1〜M5（取り込みの子セッション）に入れた。製品のコードを変える直しは無い。
+
+| 指摘 | 中身 | 判断 |
+| --- | --- | --- |
+| code-1（軽い、成り立つ） | seq が一周したあと「seq 0 は出さない」を、どのテストも留めていない。`client.cpp:214` を `return wrapped \|\| (seq != 0u && seq < seqOut);` に変えても全部通る（一周の直後に届いた seq 0 の状態が、持っている答えを置き換える） | **テストを足す**（項目 50。a09a338 で入った） |
+| code-2（軽い、成り立つ。いちばん下の段） | (e) `client.cpp:386` の `<=` を `<` に変えても全部通る（持っている seq をもう一度運ぶ状態を捨てる）。(f) `client.cpp:760` の `if (seq != 0u)` を外しても全部通る（`WaitOutputState(0)` が持っている状態で true になる）。どちらの行もこの範囲の前からある。1.2 のゲームや木の中の呼び出し元からは届かない | **テストを足す**（項目 51。a09a338 で入った。独立テスト側は T9、d486acb）。`client.hpp` に「0 は問い合わせではない」、§9.3 と `client.hpp` に「持っている seq をもう一度運ぶ状態は置き換える」を 1 文ずつ足す。独立テスト側もその文から書く |
+| merge-text-1（軽い、成り立つ） | コミットされた `.augur/domain-tests.json` は「Linux の出力から 8 本のテストと 6 つのターゲットを引いたもの」。Windows でスタブになる 17 本（main の 15 本、この作業の 2 本）に Linux のドメインが付いていて、Windows の道具で作り直したものより 134 組多い。うち 104 組は main のテストの行（main の中身を変えている） | **直す**（M3。5f23486 で入った）。dd91f2f を MinGW で設定して無改変の `sync_ledger.mjs` を回すと main のファイルと 1 バイトも違わない（取り込みの子が 3 ファイルと `.anatomia/layers.json` で確かめた）。同じやり方で先頭のものを作ってコミットする。`praesidium.json` はそこから取らない。Windows（MSVC）での `--check` は未確認のまま（マージのあと Windows の機械で作り直すまで stale の見込み） |
+| merge-text-2 / docs-rules-2（軽い） | 受け入れの報告の :138、:140、:489-490 が「main は取り込んでいない」「取り込むかはオーナーに聞く」のまま。:4、:259-260、:268 も古い（基準、Praesidium が error になる理由） | **直す**（項目 53。最後の先頭での数え直しのとき） |
+| merge-text-3 / merge-meaning-1（軽い、成り立つ） | 独立テストの 2 本（`tool/test/indep_output_profile_editor_test.cpp`、`indep_output_profile_replay_test.cpp`）が `<unistd.h>` と `::getpid()` を使っていて、Windows ではスタブになる（23 + 10 本が走らない）。main が持ってきた `tests/ci/ctest_report.py --enforce-tool-core`（Windows だけの手動の関門）は、飛ばされたツールのテストをエラーにする（取り込んだ木で 4 行、main だけなら 0。スクリプトからの導出） | **直す**（T8。ec48c60 で入った。main の `tool/test/test_process_id.hpp` の `tooltest::ProcessId()` に替える、2 ファイルで 4 行。検査は変えない）。マージの前に入れる。cl / clang-cl では未確認のまま。`MERGE-main.md` の 3 節と 10 節も直す（M2） |
+| merge-meaning-2（軽い、成り立つ） | Web Audio の出力では、`snd_get_output_device_info().output_latency_seconds` は描画の 1 単位（128 / 48000 = 2.67 ms）で、ブラウザの出力の遅延を含まない。`snd_report_output_device` は断られるので、ページから直せない。README・D-226・設計書 2.6 は「全部不明」としか書いていない | **文書を直す**（M1。1c945fc で入った）。動きは変えない（**O26**、下） |
+| merge-meaning-3 / docs-rules-3（軽い、成り立つ） | 受け入れの報告に Web の行が無い。`UNVERIFIED(` の印は 249f7ea で 41（報告は 40。取り込みで `platform/src/web/web_audio_output_device.hpp:14` が増えた） | **直す**（項目 53。Web の行を 1 節と 5 節に足す。README の Web の項に「未確認（ビルドしていない）」。M1） |
+| docs-rules-1（軽い、成り立つ） | `reports/FINAL-fixer.md:340` は項目 46 を済んだと書いているが、受け入れの報告の 5 行目と 262 行目に「そのあとのコミットは文書だけ」が残っている。:304 と食い違う。:352 と :355 は古い | **直す**（項目 52、53） |
+| docs-rules-4（軽い、成り立つ） | 受け入れの報告 :251-252 の「「§7 へ移す」の印は残っていない」は、main の `CONTRACTS.md:621`「変更履歴（§7 に移す 1 行）」が入ったので事実と違う | **直す**（項目 53。受け入れの報告の文だけ。main の節は触らない） |
+| docs-rules-5（軽い、成り立つ） | `STATUS.md` の 4 行が子セッションのモデルの系列の名前を書いていた（決まりに反する） | **直した**（af78b47。統括が反証の途中で自分でも見つけた。5 か所と `reports/FINAL-refutation.md` の 1 行） |
+| docs-rules-6（直しは要らない、一部） | 提案書 4 節の 53 行目「D-220 以降」は `HQ-integration.md:64` の引用で、誤りではない。いまの番号とのつながりが読み取りにくい | 1 文だけ足す（項目 54）。「オーナーの判断」とは書かない（O24 は統括の既定の案） |
+| docs-rules-7（直しは要らない、一部） | `dsp/include/snd/dsp/binaural.hpp:27-29` の代名詞が 2 通りに読める。どちらに読んでも誤りにはならない | **直さない**（ヘッダをもう一度触らない） |
+| tests-1（軽い、成り立つ。原因は裏取りが直した） | 独立テストの 9a92273（`core/test/indep_core_binaural_info_test.cpp`）は、最適化したビルドで機械が混んでいると、WP-07 の変異 M13・M14 を見逃す回がある。直す前の版より多い（clang 18 Release、負荷 4〜12 の 4 コア、交互に回して: M13 は 12 回中 8 回落ちる（直す前は 12 回中 12 回）、M14 は 18 回中 7 回（直す前は 18 回中 12 回））。gcc Debug では毎回落ちる。「当たり」（隣り合う 2 回の読みで値の組が違う）は、書き込みと重なった読みではない（1 回の実行で当たり 372〜1061 に対し、やり直した読みは 22〜104）。裏取りが突き止めた原因: 9a92273 が入れた読む側の輪の `:181`（返ってきた写しを配列へ代入する形）。指摘した側の推測（ブロックの数）は成り立たなかった。CI の 5 ジョブはどれも Debug なので、CI では変異は捕まる | **テストを直す**（T10）。裏取りの案（読みをその場に作る形。作業用の写しでは、負荷の下で M13・M14 が 5 回中 5 回落ちた）を出発点に、独立テストの子が自分の機械で測って決める。直す前・9a92273・新しい版を並べて、M13・M14 の 20 回ずつの率（clang 18 Release の負荷あり・無し、gcc Debug）を報告に書かせる。届かない率は届かないと書く。指摘した側の案（書き込みをまたいだ読みを数える）は取らない（テストからは見えない） |
+| tests-2（軽い、成り立つ） | T4 は「最後のスロット」を、傾きの輪と `SnapSlotOf` では留めたが、同じ境界を持つ 3 つ目の場所 `OutputProfileSnapshotFreed`（`core/src/output_profile.cpp:457`、`if (slot >= im.cfg.snapCap) return;`）では留めていない。`slot + 1u >=` に変えても木の全部のテストが通る（10 本のバイナリの 19 回の呼び出しは、どれもスロット 0 か 1）。その変異では、最後のスロットを使っていたバンクが消えたあと、そのスロットを次に取ったスナップショットが、前のフェードが終わるまで、だれも選んでいないのに効く。番人は守りのためのもので、ただ 1 つの呼び出し元はいつも容量より小さいスロットを渡す | **テストを足す**（T11）。`SlotFreedDuringAFadeAndTakenAgain` を、既定の容量と「同時に読むスナップショットの数と同じ容量」の両方で回し、空いたスロットを取り直した直後（どのプロファイルも選ぶ前）のレベルが素のレベルであることを足す。両方が要る（裏取りが確かめた: 片方だけでは変異が通る）。前からの検査は残す |
+| tests-3（軽い、成り立つ） | 一周のテスト（独立テストの 2 本と直しの 1 本）は、一周をまたぐ seq を全部出してから最初の状態を送る。`client.cpp:205-214` の誤った形 3 通りが全部のテストを通る: (a) `wrapped` を立てるのが 1 フレーム遅い（0xFFFFFFFF を出した直後に届いた答えが、次のフレームを送るまで答えにならない）、(b) 一周のあと seq 0 を出したものに数える（code-1 と同じ。直しの項目 50 が留めた。独立テスト側には無かった）、(c) `wrapped` を立てるのが 1 つ早い（0xFFFFFFFF を出す前に届いた 0xFFFFFFFF の状態が、あとでその問い合わせの答えになる）。届くには 1 つのクライアントから 2^32 − 1 フレームが要る | **テストを足す**（T12）。(1) 0xFFFFFFFF を出してすぐ答える → 待ちは true、(3) 0xFFFFFFFE から始め、何も持っていないところへ 0xFFFFFFFF の状態 → 0xFFFFFFFF を取った問い合わせの答えにならない。(b) は T9 の `SeqZeroIsStillUnissuedAfterTheWrap`（d486acb）で独立テスト側にも入った（変異で落ちることを報告させる） |
+
+- **O26（12-24。既定の案で進める）**: Web（Emscripten）の出力では、ゲームから読める遅延は描画の 1 単位ぶん（128 / 48000 = 2.67 ms）で、ブラウザの出力の遅延は入らない。`LATENCY_REPORTED` は付かず、出どころは PLATFORM。`snd_report_output_device` は UNSUPPORTED で断る（無音の機器と手動の機器だけが受ける）ので、ページから正しい値を渡す口は無い。直せるのは `snd_set_output_latency_offset` と、バンクのプロファイルの行の遅延の方針・補正だけ（問い合わせの値そのものは変わらない）。
+  - 既定の案: main の動きのまま。README・D-226・設計書 2.6・受け入れの報告に書く。
+  - ほかの案: Web の出力でもホストからの報告を受ける（`AudioContext.outputLatency` をページが渡せるようにする）。main の Web Audio の出力の動きを変えるので、オーナーが決める。
+- 取り込みの子セッションの較正（M3、12-24 09:43 UTC の知らせ。統括は自分では回していない）: dd91f2f を MinGW の道具で設定し、無改変の `tools/augur/sync_ledger.mjs` を回すと、`.augur/domain-tests.json`・`.augur/tests.jsonl`・`.augur/timing-tests.json`・`.anatomia/layers.json` は main のものと 1 バイトも違わない（`praesidium.json` は違う。使わない）。809e6bd では、コミットされた `domain-tests.json` が作ったものより 134 組多く（うち 104 組が main のテスト、17 本）、欠けは無い。ほかの 3 ファイルは作ったものと同じ。MinGW の設定で外れるテストは 25（main だけなら 21）。
+
+4 回目の反証のあとに入ったもの（どれもテスト、コメント、文書、台帳。製品のコードの動きは変わっていない）:
+
+- **台帳（M3、5f23486。先頭 8486a16）**: 取り込みの子が、較正した作り方（MinGW で設定して、無改変の `tools/augur/sync_ledger.mjs`）で `.augur/domain-tests.json` を作り直した（手では直していない）。208 行（104 組 × tests と targets）が消え、足したものは無い。8486a16 は `reports/MERGE-main.md` の 4 節。
+  - 子の報告: MinGW の設定で外れるテストは 25 → 23（ツールのテストは無い）。T8 の 2 つのオブジェクトは MinGW でコンパイルできた（`%zu` の `-Wformat` の警告だけ）。`--check` は Linux では stale（`domain-tests.json` と `praesidium.json`。dd91f2f だけでも同じ）。Windows では未確認。`run_test.cmake` は回していない（CMake 3.29 が要る。ここは 3.28.3）。MSVC との違いで分かっているもの: `contract_indep13_c11_header` と `contract_indep13_cxx17_header`（`if(NOT MSVC)` でだけ登録）。
+  - 統括が自分で確かめた（10:02 UTC、8486a16）: dd91f2f の `domain-tests.json` にある tests 363 本・targets 331 個のどれも、先頭でのドメインの集まりが dd91f2f と同じ（違うもの 0）。新しい tests 72、targets 70。`tool_indep_output_profile_editor_test` と `tool_indep_output_profile_replay_test` は 18 ドメイン。b275d6c からの差分は 2 ファイル（台帳 −208 行、報告）。
+- **項目 49 のやり直し（fde00d9、`core/test/core_binaural_test.cpp` +11 −5。統括が読んだ）**: 書く側は、限りのある待ちのあと、読む側がまだ読んでいなければ 1 回譲る。読む側は、新しい公開が無ければ譲る。20 万回、上限 600 秒、検査（`mixed == 0`、`fullAboveBinaural == 0`）は変えていない。子は、CI の条件の繰り返しを全部回し終える前に push した（頼んだ順と違う。次からはしないよう伝えた）。
+  - 統括の繰り返し（a09a338、10:19〜10:27 UTC）: gcc Debug の 1 コア（CI の条件）30 回中 0 件（平均 9.9 秒、最大 16.4 秒）、単独 30 回中 0 件（平均 0.83 秒）。clang 18 Release の 1 コア 30 回中 0 件（平均 0.64 秒）、単独 30 回中 0 件（平均 0.40 秒）。バイナリ全体を 1 コアで: gcc Debug 42 秒 × 2、clang 18 Release 10 秒 × 2、どれも通った。
+  - 統括の変異（自分で作った。`core/src/binaural_host.cpp` の読む側。M13 = やり直しを外す、M14 = `voicesFull` をやり直しの外で読む。gcc Debug、作業用の場所で別にリンク）: 複数コアでは M13 も M14 も 20 回中 20 回落ちる（`mixed` と `voices_full > voices_binaural` の検査）。
+  - **1 コアでの限界**: 1 コア（CI の条件）では M13 も M14 も 5 回中 5 回通る。読む側と書く側が順に譲り合うので、読みが公開と重ならない。1 つのプロセッサでは、書く側が公開の途中で割り込まれない限り重なりは起きず、テストの側からは作れない（製品のコードは変えない）。このテストが変異を捕まえるのは複数コアの機械（CI の実行機は 4 コア）。報告とテストのコメントに書かせる。
+- **項目 50・51（a09a338。統括が読んだ）**: `livelink/test/livelink_v12_output_test.cpp` +45（`StateOfSeqZeroAfterTheWrapIsNotIssued`、`TheSameSeqAgainReplacesAndSeqZeroIsNoQuery`。前からの行は変えていない）、`client.hpp` のコメント 2 か所、`livelink-protocol.md` §9.3 に 1 文（「持っているものと同じ `seq` を運ぶ状態がもう一度届けば、それで置き換わる。」）。製品のコードは変えていない。
+  - 統括の変異 3 通り（gcc Debug。`client.cpp:214` を `return wrapped || (seq != 0u && seq < seqOut);`、`:386` の `<=` を `<`、`:760` の `if (seq != 0u)` を無条件）: どれも、その変異のための新しいテストだけが落ちる（34 本中 1 本）。戻すと 34/34。clang 18 Release でも 34/34。
+- **独立テストの T9（d486acb、先頭 cef8dae。統括が差分を読んだ）**: `livelink/test/indep_final_fixes_test.cpp` +75、新しいテスト 3 本（`ASecondStateOfTheStoredSeqReplacesTheFirst`、`WaitingForSeqZeroIsFalse`、`SeqZeroIsStillUnissuedAfterTheWrap`）。前からの行は変えていない。
+  - 子の報告（統括は回していない）: 上の 3 つの変異は、それぞれ自分のテストだけを落とす（gcc Debug と clang 18 Release）。バイナリ 12/12、単独 50 回・8 並列 80 回・CI の条件 30 回で 0 件（両方のビルド）、gcc のアドレス検査、警告なし。d486acb で gcc Debug 368/368、ツール込み 456/456。
+- **直しの子の報告（3ac91e1、先頭 1f78510、12-24 11:51 UTC。文書だけ。統括が読んで受け取った）**: `reports/FINAL-fixer.md` に項目 49〜54 の節（2 つの落ち方、試した版 8 通りと数、繰り返し、1 コアの限界）、項目 52（`:340` の訂正と、項目 48 の表の前書き）、項目 54（提案書 4 節に 1 文）。
+  - 子の繰り返し（新しい版 / 古い版 5b08c93。統括は回していない。統括の分は上）: gcc Debug は、単独 200 回中 0 件 / 200 回中 0 件、負荷の下 30 回中 0 件 / 200 回中 9 件（どれも「0 publishes」）、CI の条件 100 回中 0 件 / 100 回中 0 件。clang 18 Release は、単独 200 回中 0 件 / 200 回中 0 件、負荷の下 30 回中 0 件 / 200 回中 12 件（1 件が上限、11 件が「0 publishes」）、CI の条件 100 回中 0 件 / 100 回中 0 件。clang 18 の address+undefined は 20 回中 0 件 / 20 回中 0 件、thread は 20 回中 0 件（1 回 14 秒ほど）/ 3 回中 0 件（1 回 200 秒ほど）。
+  - 負荷の下の新しい版は 200 回でなく 30 回（1 回が 23〜91 秒かかるため。指示書の数より少ない、と子の報告にある）。統括は受け取った。
+  - 子の変異: 2 つ以上のプロセッサでは M13 も M14 も 20 回中 20 回落ちる（gcc Debug、clang 18 Release）。CI の条件（1 コア）では、M13 が gcc Debug で 20 回中 1 回、clang 18 Release で 20 回中 0 回、M14 はどちらも 20 回中 0 回。統括の結果と合う。
+  - 11:53 UTC に頼んだ: テストの引き渡しの所に、1 コアの限界を書いたコメント 1 行（コメントだけ）。
+- **統括の検査 a09a338（12-24 10:42〜11:52 UTC）**: 全部通った（7 節）。Praesidium の実物は上限で error のまま。参考の実行は 3 分割とも `passed`（`preview_engine.hpp` の写しのせいの失敗は、`tool/preview/cli/` の単位を写しの中で外したので出ない）。
+- 残っているもの（12-24 11:55 UTC）: 独立テストの T10・T11・T12、直しの子のテストのコメント 1 行、最後の先頭での項目 53（受け入れの報告の数え直し）、変異の表、clang 18 の 2 つのサニタイザ、台帳の照合（M5）。
+- 定期確認（12-24 10:22、11:08 UTC）: 子セッション 4 つとも、モデルは指定どおりの系列のまま。
+
 ## 6. この環境では確かめられないこと
 
 Windows・macOS・iOS・Android の実機、MSVC / clang-cl のビルド、macOS / iOS のソースのコンパイル、Tela の画面、聞こえ方、Bluetooth の遅延の正しさ、Praesidium の Windows / Apple 向けの単位。12 の報告に「未確認」として書く。
@@ -1679,6 +1740,14 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | 6f1e37f | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0）。22890e4 から変わったのはテストのファイルだけなので、組み直すものが無かった（`ninja: no work to do.`） |
 | 6f1e37f | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
 | 6f1e37f | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0） |
+| a09a338（コードは 6f1e37f に、直しの項目 49〜51（テスト）、独立テストの T8（テストの 4 行）、台帳を足したもの。12-24 10:42〜11:52 UTC。4 回目の反証の裏取りが同じ機械で動いていた） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（登録 369、無効 1。784 秒） |
+| a09a338 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（登録 460、無効 4。777 秒） |
+| a09a338 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| a09a338 | Praesidium（道具は無改変。基準は PR の基準 dd91f2f） | 統括 | **error**（終了コード 2、`status: error`、調べた単位なし）。診断用の実行で出たのは `native analysis unit limit` の 1 つ。指摘が出たのではなく、結果が出ない |
+| a09a338 | Praesidium の参考の実行（**通ったとは数えない**。基準 dd91f2f、Tela の部分を基準の版に戻した写しを 3 つに分けた。`tool/preview/cli/` の単位は写しの中で外した。写しと基準のコミットは統括の機械の中だけ） | 統括 | 3 つとも `passed`、指摘 0。分割 1: 101 単位。分割 2: 93 単位（調べられなかった: Apple の 4 つと WASAPI の 3 つ。前からのとおり）。分割 3: 56 単位 |
+| a09a338 | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、警告 0） |
+| a09a338 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
+| a09a338 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
