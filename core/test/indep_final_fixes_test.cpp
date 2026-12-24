@@ -568,9 +568,10 @@ SND_TEST(IndepFinalFixesCore, RandomChainsSettleWithTheLastSwitch) {
   }
 }
 
-// A slot whose bank goes away in the middle of its fade and is taken by another bank's snapshot.
-SND_TEST(IndepFinalFixesCore, SlotFreedDuringAFadeAndTakenAgain) {
-  Rig r(Cfg());
+// A slot whose bank goes away in the middle of its fade and is taken by another bank's snapshot. snapshotSlots
+// as for Rig: the two snapshots are never loaded together, so with one slot they share the last one.
+void RunFreedSlot(std::uint32_t snapshotSlots) {
+  Rig r(Cfg(), snapshotSlots);
   SND_REQUIRE_EQ(r.created, SND_OK);
   r.Load("scene", SceneBank(0).Build(HashId("Scene")));
   auto snapBank = [](int i) {
@@ -597,6 +598,13 @@ SND_TEST(IndepFinalFixesCore, SlotFreedDuringAFadeAndTakenAgain) {
   SND_CHECK_EQ(r.sys->UnloadBank(first, SND_UNLOAD_STOP_AND_UNLOAD), SND_OK);  // ... and goes away with its bank
   for (int i = 0; i < 200 && r.sys->GetBankState(first) == SND_BANK_STATE_UNLOADING; ++i) r.Step();
   r.Load("two", snapBank(1).Build(HashId("Two")));
+  // design.md 4.7: S2 has the slot, no profile selects it yet, so its weight is 0 (the fade of S1 would still run here).
+  SND_CHECK(r.Transitioning());
+  for (std::size_t f = 0; f < r.Block(); f += r.Block() - 1u) {
+    SND_CHECK_MSG(std::fabs(r.out[f * r.Ch()] - plain) < 1e-4f * plain,
+                  "%u slots, frame %zu: level %.9g after the slot was taken again, plain %.9g", snapshotSlots, f,
+                  double(r.out[f * r.Ch()]), double(plain));
+  }
   r.Dev(kKinds[2]);  // S2 fades in over 1 s
   r.Steps(30);
   SND_CHECK(r.Transitioning());
@@ -611,6 +619,11 @@ SND_TEST(IndepFinalFixesCore, SlotFreedDuringAFadeAndTakenAgain) {
   for (std::size_t i = from; i < r.all.size(); ++i) changed += Bits(r.all[i]) != Bits(r.all[from]) ? 1u : 0u;
   SND_CHECK_MSG(changed == 0u, "%zu samples changed after TRANSITIONING cleared", changed);
   SND_CHECK_NEAR(r.all[from], plain, 1e-4f * plain);
+}
+
+SND_TEST(IndepFinalFixesCore, SlotFreedDuringAFadeAndTakenAgain) {
+  RunFreedSlot(0);  // the default capacity
+  RunFreedSlot(1);  // the slot is the last one
 }
 
 // A fade that is re-timed starts from the current value. Two checks:

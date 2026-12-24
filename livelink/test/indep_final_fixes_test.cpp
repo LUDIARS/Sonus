@@ -724,3 +724,38 @@ SND_TEST(IndepFinalFixesLivelink, SeqZeroIsStillUnissuedAfterTheWrap) {
     SND_CHECK(!p.c->WaitOutputState(after, 50, &got));
   }
 }
+
+// §9.3: a state is an answer when its seq had been issued at its arrival. The last seq before the wrap is issued when its
+// query is sent, not when the client takes the next seq.
+SND_TEST(IndepFinalFixesLivelink, TheLastSeqIsIssuedAsSoonAsItsQueryIsSent) {
+  Pair p;
+  SND_REQUIRE(p.ok);
+  std::uint32_t seq = 0;
+  snd_output_profile_state got{};
+  p.c->SetNextSeqForTesting(0xFFFFFFFFu);
+  const std::uint32_t q = p.c->QueryOutput(false);
+  SND_REQUIRE(q == 0xFFFFFFFFu);
+  SND_REQUIRE(p.Answer(1, q));  // before the client sends anything else
+  SND_CHECK_MSG(p.c->WaitOutputState(q, 2000, &got), "the answer to the seq 0xFFFFFFFF did not answer its query");
+  SND_CHECK_EQ(got.profile, 1u);
+  SND_CHECK(p.Latest(&seq) == 1u && seq == q);
+}
+
+// ... and it is not issued before: a state that carries it too early, with nothing held, stays readable but never becomes
+// the answer to the query that takes the seq afterwards.
+SND_TEST(IndepFinalFixesLivelink, TheLastSeqIsNotIssuedBeforeItsQuery) {
+  Pair p;
+  SND_REQUIRE(p.ok);
+  std::uint32_t seq = 0;
+  snd_output_profile_state got{};
+  p.c->SetNextSeqForTesting(0xFFFFFFFEu);
+  SND_REQUIRE(p.c->QueryOutput(false) == 0xFFFFFFFEu);
+  SND_REQUIRE(p.Answer(70, 0xFFFFFFFFu));
+  SND_CHECK(p.Latest(&seq) == 70u && seq == 0xFFFFFFFFu);
+  const std::uint32_t q = p.c->QueryOutput(false);
+  SND_REQUIRE(q == 0xFFFFFFFFu);
+  SND_CHECK_MSG(!p.c->WaitOutputState(q, 50, &got), "a state from before the query 0xFFFFFFFF answered it");
+  SND_REQUIRE(p.Answer(1, q));
+  SND_CHECK(p.c->WaitOutputState(q, 20000, &got));
+  SND_CHECK_EQ(got.profile, 1u);
+}
