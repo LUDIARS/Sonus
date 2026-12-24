@@ -447,6 +447,7 @@ SND_TEST(AdvRtWorkers, StressRandomBlocksWithLatesExactAccounting) {
 }
 
 SND_TEST(AdvRtWorkers, RealtimePriorityRequestReportsResult) {
+  auto ctx = std::make_unique<OnceCtx>();  // before the pool: a late chunk may use it until the pool's threads have ended
   RtWorkerPool pool;
   RtWorkerConfig cfg = Cfg(2, 4, 1000);
   cfg.realtimePriority = true;
@@ -455,7 +456,6 @@ SND_TEST(AdvRtWorkers, RealtimePriorityRequestReportsResult) {
     const auto r = pool.WorkerPriority(w);
     SND_CHECK(r == snd::platform::PriorityResult::Applied || r == snd::platform::PriorityResult::FellBack);
   }
-  auto ctx = std::make_unique<OnceCtx>();
   ctx->workers = 2;
   ctx->expectGen.store(1);
   SND_CHECK_EQ(pool.Run(4, &OnceFn, ctx.get()).chunks, 4u);
