@@ -160,6 +160,10 @@ SND_TEST(IndepFinalFixesTool, NumbersJustOutsideTheBuildsRangeAreRewritten) {
       {Member::StageAmount, "-1e-46", 0.0f, "0"},
       {Member::TransitionMs, "-4.9406564584124654e-324", 0.0f, "0"},
       {Member::TransitionMs, "-1e-300", -0.0f, "-0"},
+      // Double subnormals: a thread with DAZ on must not take them for the -0 that is set.
+      {Member::StageAmount, "-4.9406564584124654e-324", -0.0f, "-0"},
+      {Member::StageAmount, "-2.2250738585072009e-308", -0.0f, "-0"},
+      {Member::TransitionMs, "-4.9406564584124654e-324", -0.0f, "-0"},
       {Member::StageAmount, "-2.2250738585072009e-308", 0.0f, "0"},
       {Member::TransitionMs, "-2.2250738585072009e-308", 0.0f, "0"},
       // The largest numbers out of range that still narrow to the bound, or nearly.
@@ -176,14 +180,6 @@ SND_TEST(IndepFinalFixesTool, NumbersJustOutsideTheBuildsRangeAreRewritten) {
     if (daz && !snd::platform::GetCpuFeatures().denormalControl) continue;
     for (const NumberCase& c : cases) CheckNumber(c, true, daz);
   }
-  // A negative double subnormal set to -0: without DAZ only. With DAZ on the calling thread the editor does not
-  // rewrite it (observed; reported in spec/handoff/device-adaptive-audio/reports/FINAL-tester.md, not checked here).
-  const NumberCase withoutDaz[] = {
-      {Member::StageAmount, "-4.9406564584124654e-324", -0.0f, "-0"},
-      {Member::StageAmount, "-2.2250738585072009e-308", -0.0f, "-0"},
-      {Member::TransitionMs, "-4.9406564584124654e-324", -0.0f, "-0"},
-  };
-  for (const NumberCase& c : withoutDaz) CheckNumber(c, true, false);
 }
 
 SND_TEST(IndepFinalFixesTool, NumbersJustInsideTheBuildsRangeAreKept) {
