@@ -59,3 +59,22 @@ Write `spec/handoff/device-adaptive-audio/reports/MERGE-main.md` (this one file 
 - what you did not check or could not compile here (Emscripten, the screens, Windows / clang-cl with `scripts/verify.cmd`, Apple), as "not checked".
 
 Then send me a short message with the head. Keep your build directories.
+
+## Added on 2026-12-24 (after the fourth narrow review; decisions in `STATUS.md` section 5, 「範囲を絞った反証（4 回目）」)
+
+The review of `d065ea5..249f7ea` found nothing wrong in the product code of the merge. Four things are yours. Push documents and the ledger only when I say the branch is free (a push cancels the CI run in progress).
+
+M1. **Web latency in the user-facing documents** (lens merge-meaning, finding 2; documents only, no code).
+   - With the Web Audio backend `snd_get_output_device_info().output_latency_seconds` is one render quantum (period frames / sample rate, 128 / 48000 = 2.67 ms), without `LATENCY_REPORTED`, source PLATFORM. The same value is core's device latency and the profile state's `device_latency_seconds`. It does not contain the browser's own output latency (main's comment says so). `snd_report_output_device` is refused there, so the page cannot pass a better figure.
+   - Say this where the user reads it: the README's Web item in 「できないこと・確かめていないこと」, `CONTRACTS.md` D-226 and `design.md` 2.6. Replace 「中身は全部不明」/「全部「不明」」 by the four facts that are unknown (kind, transport, layout, name), and add: the latency is one render quantum, excludes the browser's output latency, is not verified, and can be corrected only through `snd_set_output_latency_offset` or a bank profile row's latency policy / offset (the queried value itself cannot be replaced). Add 「未確認（ビルドしていない）」 to the README's Web item.
+   - Do not change the behaviour. Whether a page should be allowed to report (as for the silent and manual devices) is recorded as a question for the owner (O26); the default is main's behaviour as it is.
+M2. **`reports/MERGE-main.md`** (lens merge-text finding 1, merge-meaning finding 1).
+   - Section 3, "a new test carries nothing extra" is wrong for a tool test: it must not include a POSIX-only header directly (use `tool/test/test_process_id.hpp`), because `tests/ci/ctest_report.py --enforce-tool-core` reports a skipped or omitted tool test. Section 10: that gate was not run here (it needs native Windows).
+   - Section 4: say exactly what the committed ledger is (see M3), with numbers. No "main's form" without the qualification.
+M3. **The ledger (`.augur/*`)** (lens merge-text, finding 1). The committed `.augur/domain-tests.json` is the Linux output minus 8 tests and 6 targets. For the 17 tests that Windows only stubs (15 of main's, 2 of the branch) it carries the Linux domain sets: 134 (domain, test) pairs more than a Windows-toolchain regeneration, 104 of them added to main's own entries. That changes main's entries, which this merge must not.
+   - Do it after the independent tester's change to `tool/test/indep_output_profile_editor_test.cpp` and `indep_output_profile_replay_test.cpp` is on the branch (they stop being stubs on Windows; I will tell you the head) and after the last test is added.
+   - Calibrate first: configure `build-augur-debug` at dd91f2f with the MinGW toolchain and run the unchanged `tools/augur/sync_ledger.mjs`. The reviewer reports that this reproduces main's `.augur/domain-tests.json` byte for byte. Check the same for `.augur/tests.jsonl` and `.augur/timing-tests.json` and report each.
+   - Where the calibration holds, generate the file the same way at the head and commit that output (not `praesidium.json` from it: MinGW defines). Where it does not hold, keep the committed file and only describe it. No hand edits either way.
+   - Report: main's entries are byte-identical to dd91f2f's again (show the comparison); what remains different from a real Windows (MSVC) regeneration that you can derive (`contract_indep13_c11_header` and `contract_indep13_cxx17_header` are registered only under `if(NOT MSVC)`); `sync_ledger.mjs --check` on Linux; "not checked on Windows: expected stale there until regenerated on the Windows host".
+M4. **MinGW compile of the tester's two files** after its change: both objects compile (`-DSND_WERROR=OFF`), the MinGW configure omits no tool target. Report the numbers before and after.
+M5. Last, on my word only: the commit that removes `.github/` (O25).
