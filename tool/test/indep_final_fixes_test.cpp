@@ -201,6 +201,21 @@ SND_TEST(IndepFinalFixesTool, NumbersJustOutsideTheBuildsRangeAreRewritten) {
   }
 }
 
+// A literal that underflows a double is refused by the build, so it is never "the same" as the zero it looks like
+// (decision editor-6; output_profile_editor.hpp: "a literal the build refuses is never the same value, so a setter
+// rewrites it"). 2e-324 is below half of the smallest subnormal.
+SND_TEST(IndepFinalFixesTool, LiteralsThatUnderflowADoubleAreRewritten) {
+  for (bool daz : {false, true}) {
+    if (daz && !snd::platform::GetCpuFeatures().denormalControl) continue;
+    for (Member m : {Member::StageAmount, Member::TransitionMs, Member::LatencyOffsetMs}) {
+      for (const char* tiny : {"1e-400", "2e-324", "0.1e-399"}) {
+        CheckNumber({m, tiny, 0.0f, "0"}, true, daz);
+        CheckNumber({m, std::string("-") + tiny, -0.0f, "-0"}, true, daz);
+      }
+    }
+  }
+}
+
 SND_TEST(IndepFinalFixesTool, NumbersJustInsideTheBuildsRangeAreKept) {
   const NumberCase cases[] = {
       {Member::StageAmount, Text(std::nextafter(1.0, 0.0)), 1.0f, ""},
