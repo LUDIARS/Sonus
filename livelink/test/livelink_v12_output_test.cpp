@@ -744,6 +744,7 @@ SND_TEST(LivelinkV12Compat, NewToolAgainstAnOlderGameSendsNothingNew) {
     SND_REQUIRE_EQ(ll::Client::Create(cd, &c), SND_OK);
     SND_REQUIRE_EQ(c->Start(), SND_OK);
     RawGame game;
+    ClientGuard guard{c};  // item 47: destroyed on every way out
     SND_REQUIRE(game.Accept(link.acceptor()));
     const RawGame::Frame* hello = game.WaitFor(MT::Hello);
     SND_REQUIRE(hello != nullptr);
@@ -768,7 +769,7 @@ SND_TEST(LivelinkV12Compat, NewToolAgainstAnOlderGameSendsNothingNew) {
       SND_CHECK(fr.header.type != static_cast<std::uint16_t>(MT::OverrideOutput));
       SND_CHECK(fr.header.type != static_cast<std::uint16_t>(MT::QueryOutput));
     }
-    ll::Client::Destroy(c);
+    guard.Destroy();
   }
 }
 
@@ -1269,6 +1270,7 @@ SND_TEST(LivelinkV12Live, LatestOutputStateNeverGoesBack) {
   SND_REQUIRE_EQ(StartThrottledServer(f, acc), SND_OK);
   ll::Client* c = nullptr;
   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+  ClientGuard guard{c};  // item 47: destroyed on every way out
   SND_REQUIRE_EQ(c->Start(), SND_OK);
   SND_REQUIRE(f.StepUntil([&] { return c->State() == ll::ClientState::Ready && f.server->Connected(); }));
   f.Steps(4);
@@ -1313,7 +1315,7 @@ SND_TEST(LivelinkV12Live, LatestOutputStateNeverGoesBack) {
   std::int32_t ack = 1;
   SND_CHECK(WaitFor([&] { return c->TakeAck(fresh, &ack); }));
   SND_CHECK_EQ(ack, SND_OK);
-  ll::Client::Destroy(c);
+  guard.Destroy();
 }
 
 // Finding live-3: a bank holds OPRF enum values the bank checker accepts and the live rule refuses
@@ -1591,6 +1593,7 @@ SND_TEST(LivelinkV12Compat, OutputStateOfASeqNeverIssuedIsTheOldest) {
   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(link), &c), SND_OK);
   SND_REQUIRE_EQ(c->Start(), SND_OK);
   RawGame game;
+  ClientGuard guard{c};  // item 47: destroyed on every way out
   SND_REQUIRE(game.Accept(link.acceptor()));
   const RawGame::Frame* hello = game.WaitFor(MT::Hello);
   SND_REQUIRE(hello != nullptr);
@@ -1634,7 +1637,7 @@ SND_TEST(LivelinkV12Compat, OutputStateOfASeqNeverIssuedIsTheOldest) {
   s = stateWith(5u);
   SND_REQUIRE(game.Send(MT::OutputState, &s, sizeof(s), q1));
   SND_CHECK_EQ(latest(5), 4u);  // an older query's answer does not
-  ll::Client::Destroy(c);
+  guard.Destroy();
 }
 
 // Final review, livelink-3: the next seq the client will issue (q1 + 1 right after QueryOutput gave
@@ -1652,6 +1655,7 @@ SND_TEST(LivelinkV12Compat, OutputStateOfTheNextSeqIsTheOldest) {
   SND_REQUIRE_EQ(ll::Client::Create(cd, &c), SND_OK);
   SND_REQUIRE_EQ(c->Start(), SND_OK);
   RawGame game;
+  ClientGuard guard{c};  // item 47: destroyed on every way out
   SND_REQUIRE(game.Accept(link.acceptor()));
   const RawGame::Frame* hello = game.WaitFor(MT::Hello);
   SND_REQUIRE(hello != nullptr);
@@ -1690,7 +1694,7 @@ SND_TEST(LivelinkV12Compat, OutputStateOfTheNextSeqIsTheOldest) {
   SND_CHECK_EQ(latest(3), 3u);
   SND_CHECK(c->WaitOutputState(q2, 2000, &got));
   SND_CHECK_EQ(got.profile, 3u);
-  ll::Client::Destroy(c);
+  guard.Destroy();
 }
 
 // Round 2, item 22 (review livelink-tool-2): whether a state's seq was issued is decided when the state
