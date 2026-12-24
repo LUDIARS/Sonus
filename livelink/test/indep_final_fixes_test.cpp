@@ -649,3 +649,78 @@ SND_TEST(IndepFinalFixesLivelink, AfterTheWrapTheNextSeqIsTheOldest) {
   SND_CHECK(p.c->WaitOutputState(next, 20000, &got));
   SND_CHECK_EQ(got.profile, 2u);
 }
+
+// client.hpp, §9.3: "a state that carries the stored seq again replaces the stored one". Two answers to one query: the
+// second is the one that is read, by both calls; an older query's answer after it still changes nothing.
+SND_TEST(IndepFinalFixesLivelink, ASecondStateOfTheStoredSeqReplacesTheFirst) {
+  for (const bool wrap : {false, true}) {
+    Pair p;
+    SND_REQUIRE(p.ok);
+    if (wrap) p.c->SetNextSeqForTesting(0xFFFFFFFFu);
+    std::uint32_t seq = 0;
+    snd_output_profile_state got{};
+    const std::uint32_t older = p.c->QueryOutput(false), q = p.c->QueryOutput(false);
+    SND_REQUIRE(older != 0u && q != 0u);
+    SND_CHECK_EQ(q < older, wrap);
+    SND_REQUIRE(p.Answer(1, q));
+    SND_CHECK(p.Latest(&seq) == 1u && seq == q);
+    for (std::uint32_t tag : {2u, 3u}) {
+      SND_REQUIRE(p.Answer(tag, q));
+      SND_CHECK_MSG(p.Latest(&seq) == tag && seq == q, "state %u of the stored seq did not replace it (state %u, wrap %d)", tag,
+                    p.Latest(&seq), wrap);
+      got = {};
+      SND_CHECK(p.c->WaitOutputState(q, 20000, &got));
+      SND_CHECK_EQ(got.profile, tag);
+    }
+    SND_REQUIRE(p.Answer(9, older));
+    SND_CHECK(p.Latest(&seq) == 3u && seq == q);
+  }
+}
+
+// client.hpp: "0 (what QueryOutput returns when nothing was sent) is no query: false after the timeout", whatever is stored.
+SND_TEST(IndepFinalFixesLivelink, WaitingForSeqZeroIsFalse) {
+  for (const bool wrap : {false, true}) {
+    Pair p;
+    SND_REQUIRE(p.ok);
+    if (wrap) p.c->SetNextSeqForTesting(0xFFFFFFFFu);
+    snd_output_profile_state got{};
+    SND_CHECK_MSG(!p.c->WaitOutputState(0u, 20, &got), "seq 0 was answered with nothing stored (wrap %d)", wrap);
+    const std::uint32_t a = p.c->QueryOutput(false), b = p.c->QueryOutput(false);
+    SND_REQUIRE(a != 0u && b != 0u);
+    for (std::uint32_t q : {a, b}) {
+      SND_REQUIRE(p.Answer(q == a ? 1u : 2u, q));
+      SND_CHECK(p.c->WaitOutputState(q, 20000, &got));  // an issued state is stored
+      const auto start = std::chrono::steady_clock::now();
+      SND_CHECK_MSG(!p.c->WaitOutputState(0u, 50, &got), "seq 0 was answered by the state of seq %u (wrap %d)", q, wrap);
+      SND_CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));  // "after the timeout"
+    }
+  }
+}
+
+// §9.3: 0 is never issued, and the wrap makes only the non-zero seqs count as issued. The held answer is one to a query from
+// before the wrap, so by the numbers alone 0 lies after it.
+SND_TEST(IndepFinalFixesLivelink, SeqZeroIsStillUnissuedAfterTheWrap) {
+  for (const bool zeroFirst : {false, true}) {
+    Pair p;
+    SND_REQUIRE(p.ok);
+    std::uint32_t seq = 1;
+    snd_output_profile_state got{};
+    p.c->SetNextSeqForTesting(0xFFFFFFFFu);
+    const std::uint32_t before = p.c->QueryOutput(false), after = p.c->QueryOutput(false);
+    SND_REQUIRE(before == 0xFFFFFFFFu && after == 1u);
+    if (zeroFirst) {  // kept while nothing is stored, but no answer
+      SND_REQUIRE(p.Answer(70, 0u));
+      SND_CHECK(p.Latest(&seq) == 70u && seq == 0u);
+      SND_CHECK_MSG(!p.c->WaitOutputState(before, 50, &got), "a state of seq 0 answered the query %u", before);
+    }
+    SND_REQUIRE(p.Answer(1, before));
+    SND_CHECK(p.Latest(&seq) == 1u && seq == before);
+    SND_REQUIRE(p.Answer(71, 0u));
+    SND_CHECK_MSG(p.Latest(&seq) == 1u && seq == before, "a state of seq 0 replaced the answer that is held (state %u)",
+                  p.Latest(&seq));
+    got = {};
+    SND_CHECK(p.c->WaitOutputState(before, 20000, &got));
+    SND_CHECK_EQ(got.profile, 1u);
+    SND_CHECK(!p.c->WaitOutputState(after, 50, &got));
+  }
+}
