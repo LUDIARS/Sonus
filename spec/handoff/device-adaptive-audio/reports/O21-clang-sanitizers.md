@@ -211,3 +211,30 @@ destructor does not call them).
   praesidium.json`, no `native.configuration-required`; reference run without the Tela units `passed`, 0 findings, 219
   units, not analysed: the same seven files as in section 4.
 - Not checked in this round: the CI condition (no CAP_SYS_NICE, one core) for the changed binaries, gcc's sanitizers.
+
+### S6 and S7 (named by the orchestrator from the S5 list)
+
+- **S6** `jobs/test/adv_rt_workers_test.cpp`, `AdvRtWorkers.RealtimePriorityRequestReportsResult`: `ctx` stands before
+  `pool`. Nothing else changed. Check lines 84 -> 84, identical and in the same order. The file was unchanged since
+  979a121; its unit is appended to `praesidium.json`.
+- **S7** `livelink/test/indep_v12_reply_test.cpp`, `IndepV12Reply.StalledLinkLosesNothing`: `link` stands before the
+  fixture. Nothing else changed. Check lines (with `V12_REQ`) 58 -> 58, identical and in the same order.
+
+Proofs in scratch copies, clang 18:
+
+| Forced variant | Sanitizer | Before the move | After |
+| --- | --- | --- | --- |
+| S6: a worker stays 20 ms in its chunk | address + undefined | 9 of 20 red, `heap-use-after-free` | 0 of 20 |
+| S6: the same | thread | 14 of 20 red, `heap-use-after-free` | 0 of 20 |
+| S7: one `SND_REQUIRE` after the handshake fails | address + undefined | 10 of 10 end in `stack-use-after-scope` | 10 of 10 report only the failed check |
+| S7: the same | thread | 8 of 10 with a data race report | 10 of 10 report only the failed check |
+
+The S6 variant keeps the worker busy by spinning. The one of section S5 (20 of 20) slept instead, which the test kit also
+reports as a call that is not allowed in a realtime scope; the numbers here replace it.
+
+Results on 189dbd1: gcc 13 Debug `100% tests passed, 0 tests failed out of 362`; tool-core `100% tests passed, 0 tests
+failed out of 445`. `jobs_adv_rt_workers_test`, one run at a time: 50 of 50 in gcc Debug, 20 of 20 under each clang
+sanitizer. `livelink_indep_v12_reply_test`: 5 of 5 in gcc Debug and under each clang sanitizer. Both binaries pass once in
+clang 18 Release and gcc 13 Release.
+Praesidium on 189dbd1: real run `error`, `inspection incomplete: ...`, no `native.configuration-required`; reference run
+without the Tela units `passed`, 0 findings, 220 units, seven files not analysed as before.
