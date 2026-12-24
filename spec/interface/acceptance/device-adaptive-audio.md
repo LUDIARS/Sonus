@@ -2,7 +2,7 @@
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
 - 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）、基準 979a121（この作業を始めた時点の main）
-- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中。そのあとのコミットは文書と `STATUS.md` だけ、または 3 節に書いた追加の直し）。3 節の各行にもコミットを書く
+- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。最後の確かめはコード 01baf38（gcc / clang の 6 構成は faa477e。違いはツールのヘッダのコメント 1 行だけで、その 6 構成はツールを作らない）。そのあとのコミットは文書だけ。3 節の各行にもコミットを書く
 - 日付: 2026-12-05（最後の直しの分は 2026-12-23）
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
   サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
@@ -152,6 +152,26 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。**この報告を書いたセッションが自分で回した。** CI（`.github/workflows/ci.yml` の 5 つのジョブ:
 gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
 
+**最後の先頭での結果**（2 回目の直しのあと。コマンドは下の表と同じ。結果の行はそのまま）:
+
+| 構成 | コミット | 結果の行（そのまま） | 数 |
+| --- | --- | --- | --- |
+| gcc 13 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` | 登録 363（うち無効 1）。ctest の母数 362 = 実行 361 + スキップ 1 |
+| clang 18 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| clang 18 Release（`-O3`） | faa477e | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| gcc Release（`-O3`） | faa477e | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| アドレス + 未定義動作 | faa477e | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| スレッド検査 | 01baf38 | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| ツール込み（gcc） | 01baf38 | `100% tests passed, 0 tests failed out of 445` | 登録 449（うち無効 4）。ctest の母数 445 = 実行 444 + スキップ 1 |
+| ツール込み（clang 18） | 01baf38 | `100% tests passed, 0 tests failed out of 445` | 同上 |
+| MinGW-w64（コンパイルだけ） | 01baf38 | 終了コード 0（前の版からの差分の組み立て。警告は出なかった。979a121 からある 2 件の `-Wnon-virtual-dtor` は組み立て直さなかったファイルのもの） | — |
+| MSVC / clang-cl | — | 未実行（この環境に無い） | — |
+
+faa477e と 01baf38 の違いは `tool/include/snd/tool/document.hpp` のコメント 1 行だけ（ツール込みの構成だけが使う）。1 回ずつ回した。落ちたテストも回し直したテストも無い。
+2 回目の直しで変えたバイナリの繰り返しは、`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md` の 2 回目の節に書く。
+
+以下は前の時点の記録（その時点のコミットで回したもの。最後の先頭の結果は上の表）。
+
 最後の差分全体への反証のあとの直し（2026-12-23）。コードは e609b2f（ブランチでは 7ad4242 = e609b2f + 統括の文書のコミット）:
 
 | 構成 | コマンド | 結果の行（そのまま） | 数 |
@@ -163,7 +183,7 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 同上 |
 | ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440`（e609b2f） | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
 | MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（7ad4242）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
-| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20 で、結果はそのあとの行に書く | 同上 |
+| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない（未実行）。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20（下の表）。最後の先頭では `100% tests passed, 0 tests failed out of 362`（faa477e、上の表） | 同上 |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
 追加の項目 20（clang 18 の Release で、公開する遅延の補正が FTZ / DAZ に左右されていた。`core/src/output_profile.cpp` の `EffectiveOffset`、19cd499。
@@ -218,11 +238,11 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 
 ほかの確かめ（指示書 5 節、先頭で）:
 
-- `git diff --stat 979a121`: 315 ファイル（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
+- `git diff --stat 979a121`: 329 ファイル（最後の先頭 01baf38 で数え直した。2cf6b7c では 315）（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
   `praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
 - 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
-- `praesidium.json`: 単位 197、重複なし、無いファイルを指す単位なし。
-- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 177 本。12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
+- `praesidium.json`: 単位 202（01baf38。2cf6b7c では 197）、重複なし、無いファイルを指す単位なし。
+- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 190 本、最後の先頭 01baf38 で数え直した。2cf6b7c では 177 本、12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
   `buildtool/test/data/sample/outputProfiles/*` がある。
 - `grep -rn "NOT_IMPLEMENTED" api/compose/c_api_*.cpp` は空。
 - `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の
@@ -235,6 +255,21 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 
 Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。
 main が 979a121 の先へ進んだため）。
+
+**最後の先頭の本当の実行**（01baf38 のきれいな写し。そのあとのコミットは文書だけ）。結果の行（そのまま）:
+
+```
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2473}
+```
+
+原因は下と同じ（Tela のヘッダがこの環境に無い）。**Praesidium は passed ではない（未確認のまま）。**
+
+**最後の先頭の、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じ: 01baf38 のコードに、Tela の画面のファイルを 7ea2f76 に戻し、
+`praesidium.json` から Tela の単位 6 本を外した写しを、写しの中でコミットした 8e358b2、push していない）:
+`status` passed、指摘 0、検査 214 本が通った、`nativeUnits` 214、`nativeScope` changed、`durationMs` 884942。`coverage.nativeNotAnalyzed` は下と同じ 7 本
+（Windows と Apple の単位）。ほかのテストを回していないときに回した。
+
+以下は前の時点の記録。
 
 **最後の直しの本当の実行**（e609b2f、作業ツリーはきれい）。結果の行（そのまま）:
 

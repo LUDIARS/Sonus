@@ -62,7 +62,8 @@ namespace json = ::snd::buildtool::json;
 // --- JSON helpers -----------------------------------------------------------------------
 // Structural equality (positions ignored; numbers by literal text).
 bool JsonEqual(const json::Value& a, const json::Value& b);
-// Like JsonEqual, but numbers compare by value ("2" = "2.0"; -0 and 0 differ).
+// Like JsonEqual, but numbers compare by the bits of the double they read as ("2" = "2.0"; -0 and 0 differ;
+// two different subnormals differ, whatever the thread's FTZ / DAZ state).
 bool JsonSameMeaning(const json::Value& a, const json::Value& b);
 // Shortest decimal text that reads back as `v` (integers without a fraction). Non-finite
 // values are written as 0.

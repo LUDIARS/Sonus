@@ -1,6 +1,6 @@
 # Final fixer: report (2026-12-05 / 2026-12-23, account B)
 
-Work of `prompts/b-fixer-FINAL.md`, items 1–19, resumed on 2026-12-23 after the owner's stop of 2026-12-05 (the progress report of that day is in the git history of this file, 6353a1a). Item 20 (clang 18 Release) is the last section.
+Work of `prompts/b-fixer-FINAL.md`, items 1–19, resumed on 2026-12-23 after the owner's stop of 2026-12-05 (the progress report of that day is in the git history of this file, 6353a1a). Item 20 (clang 18 Release) has its own section; round 2 (`prompts/b-fixer-FINAL-2.md`, items 21–35) is the last section.
 
 ## Commits
 
@@ -155,3 +155,90 @@ Earlier clang 18 Release run of the fix in a side worktree (f35c486, same code, 
 Repetitions of `core_output_profile_test` (the only binary item 20 changed): gcc Debug 50 alone 0 failed, 4 parallel × 20 (80) 0 failed; clang 18 Release 20 alone 0 failed; thread sanitizer ×10 0 failed.
 
 Note on the runs: by mistake a second copy of my verification script ran asan, tsan and clang tool-core on the same build directories at the same time as the runs above (I believed it stopped). Its own results (asan: `bank_struct_fuzz_test` timeout; tsan: `dsp_test_scalar` timeout) were made at twice the load and are not counted; the table holds the runs listed, and the timeouts were rerun alone (below).
+
+## Round 2: `prompts/b-fixer-FINAL-2.md`, items 21–35 (2026-12-23)
+
+### Commits
+
+- 693469d — code and tests of items 21–24 (pushed in 4cef9e6).
+- 8924e04 — documents and comments of items 25–31 and 35, the item 32 rows of acceptance §2.3, the corrections in this report (line 115, the rounding sentence of item 20).
+- dff1aa8 — test only: the padding audit (below) found one test of this task that compares whole `snd_config` copies made by value; it now zeroes and copies with `memcpy`.
+- 01baf38 — comment only: `JsonSameMeaning` in `tool/include/snd/tool/document.hpp` (item 23).
+- the documents commit after the final verification — acceptance §3 / §4 at the final head, this section's results.
+
+"Changed after package NN was complete": item 21 in `core/src/output_profile.cpp` (after 07); item 22 in `livelink/src/client.cpp` and `livelink/include/snd/livelink/client.hpp` (comment) (after 10); item 23 in `tool/src/document.cpp` (after 11); item 24 in `tool/ui/src/output_profiles_view.cpp` (after 11). No frozen-header line changed. No existing test changed; tests were added, and `livelink_v12_record_test.cpp` got the byte-defined copies of dff1aa8 (the check is the same).
+
+### Items
+
+| # | Item | Status |
+| --- | --- | --- |
+| 21 | core-1 sign-only write | done: `p.active = r;` before `Refresh(im, offset);` in the last classification branch; -0 not normalised. Tests `CoreOutputProfile.SignOnlyStageAmountWriteIsPublished` (both directions: `change_count`, TRANSITIONING and the events unchanged, the published `stage_amount` has the cell's bits), `LivelinkV12Record.SignOnlyCellWriteBeforeAMidRunRecordingReplaysTheSameState` (`StateDifferences(...) == 0`, both directions). Report line 115 corrected |
+| 22 | livelink-tool-2 seq not issued at arrival | done: the client keeps `wrapped` (set when `seqOut` wraps to 0) and, with the stored state, `outputStateIssued` (`seq != 0 && (wrapped \|\| seq < seqOut)` at arrival). A stored state that was not issued is replaced by any issued one whatever the ages, and never satisfies `WaitOutputState`; `LatestOutputState` still returns it. Test `LivelinkV12Compat.StateOfASeqNotIssuedAtArrivalNeverAnswersAQuery` (cases a, b, c; long heartbeat and timeout). Wording "not issued when the state arrives" in `livelink-protocol.md` §9.3, `client.hpp`, `client.cpp`; the limit of the verifier's run 7 (a state with the seq of an issued non-query frame replaces the answer to an earlier query) written as one sentence in §9.3, code not changed for it |
+| 23 | livelink-tool-3 the same meaning under DAZ | done: `JsonSameMeaning` compares `std::bit_cast<std::uint64_t>` of the two doubles. Tests: the DAZ pass (MXCSR 0x0040 and 0x8040) in `MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame`, and `NumbersOfTheSameMeaningAreDecidedOnTheBits`. The sentence the verifier names (`output_profile_editor.hpp:14–15`, "whatever the thread's FTZ / DAZ state") holds after the fix (the new DAZ pass covers it); not changed. The comment of `JsonSameMeaning` in `tool/include/snd/tool/document.hpp` said "by value"; it now says "by the bits" |
+| 24 | livelink-tool-1 the namespace alias | done: `namespace chk = ::snd::bank_format::check::detail;`. Scratch syntax-only compile of every `tool/ui/src/*.cpp` and `tool/ui/**/*.hpp` (below). Exception to the test rule written in acceptance §2.3 next to apple-2 |
+| 25 | the bound in the `EffectiveOffset` comment | done: 2^-202 |
+| 26 | the interruption rule text | done: `coreaudio_output_device.hpp`, `audio_driver.hpp` (RESUMED; a device lost at that moment plays again only after its next CHANGED) |
+| 27 | acceptance §2.3 (d), §5.3 row | done (the app does not want the unit running) |
+| 28 | the HDMI wording | done at the six places, and the rear-reach sentence in README and design |
+| 29 | latency wording | done: proposal §3 item 4, acceptance §6.3 item 4, design (two places) |
+| 30 | `binaural.hpp` constants heading | done, and the sentence on the head-shadow numbers 1.05 / 0.95 / 1.2 |
+| 31 | §6.3 item 5 | done: 「（macOS・iOS）」 |
+| 32 | acceptance report at the final code | done: §2.3 rows (items 20–24, the item 24 exception), §3 (a real clang 18 Release row, every configuration at the final head with its hash, the header), §4 (Praesidium at the final head), the recounted 「ファイル」「本」 |
+| 33 | this report | done: the item 20 section (above) and this section |
+| 34 | `core_binaural_load_test` under load | not reproduced in 300 runs; nothing changed (below) |
+| 35 | D-231 wording | done: 「スレッドの FTZ / DAZ の状態」, the round-to-nearest sum, other rounding modes not covered; the same in the acceptance report and this report |
+
+### Tests that fail without each fix (as run, gcc 13 Debug unless said)
+
+- item 21 (no `p.active = r`): `core_output_profile_test.cpp:1878: FAILED: ... 00000000 -> 80000000, block 0: stage_amount bits 00000000`; `livelink_v12_record_test.cpp:1092: FAILED: ... 00000000 -> 80000000: 49 of 49 blocks of state differ` — both directions.
+- item 22 (the handler and `WaitOutputState` as at 4cef9e6's parent): `livelink_v12_output_test.cpp:1756: FAILED: !r.c->WaitOutputState(q1, 50, &got)  (a) the early state answered q1`; `:1777: FAILED: r.Latest(2, &replySeq) == 2u (lhs 1)`; `:1778: FAILED: replySeq == q1 (lhs 4, rhs 2)`; `:1781`; `:1797 (c) the state of the handshake answered q1`.
+- item 23 (`x == y && signbit(x) == signbit(y)`, the old compare): `output_profile_values_test.cpp:358: FAILED: ... MXCSR 0040, stageAmount -1e-320 -> -0: 0 steps` (and `:361`, and `transitionMs`, and MXCSR 8040); `:376: FAILED: !JsonSameMeaning(a, b)  MXCSR 0040: two subnormals the same`; `:377 a subnormal and 0 the same`.
+- item 24: no test in the tree can fail (no configuration here or in CI compiles a Tela unit). Scratch compile (`-fsyntax-only -fmax-errors=0`, the tool core's include flags, empty stand-in headers for `<tela/...>` written in the scratch directory, never committed, nothing copied from Tela). Before: clang 18 `output_profiles_view.cpp:189:43` and `:190:42` `no member named 'kMaxLatencyOffsetMs' in namespace 'snd::bank_format::check'`, `:223:42` `'kMaxTransitionMs'`; gcc 13 the same three lines, `is not a member of 'chk'; did you mean 'snd::bank_format::check::detail::…'`. After: none of these. The other diagnostics all name Tela types or come from the stand-ins (`safe_drawing.hpp:41:63` / `:42:61` excess elements in a `tela::Stroke` initialiser, `app.cpp:23:7` the `PointerRouter` constructor of the Tela base, `safe_drawing.cpp:57` / `:67` Tela types); each of them names a Tela type or the Tela base class, so it cannot be written in a snippet with only Tela-free headers; they are 未確認 (they depend on the real Tela declarations, which are not on this host). The Tela tab stays 「書いたがビルドしていない」 / 未確認.
+
+### Item 34: `core_binaural_load_test` under load
+
+Reproduction: a scratch copy of the test (never committed) that prints, per limit, the worst kernel count, the number of blocks with held voices and the most voices held, and, when `worst > limit`, a ±8-block window of `voicesBinaural`, `voicesFull`, `heldVoices`, the voice limit, the kernel cap and the kernel peak. gcc 13 Debug, `--filter Real128VoicesWithBinaural`, 4 copies at once, with 4 busy loops (one per core) and 2 loops of `-j` builds running the whole time (4-core machine). 75 rounds × 4 = **300 runs, 0 failed**; `worst == limit` in every run for every limit (16 / 32 / 64 / 128), never above.
+
+Held voices were common in every run, also before the load: unloaded, 192 / 225 / 112 / 218 blocks with held voices (limits 16 / 32 / 64 / 128), at most 32 held; under load, e.g. 101 / 148 / 255 / 215 blocks, at most 16–32 held; the wall p99 was 13–29 ms (the 128-binaural case up to 36 ms max). So held voices alone do not take the kernel count above the limit here, and case (b) is not shown by numbers. The brief's rule applies: not reproduced in 300 runs under load, the check was not changed. The one failure at 41765be stays unexplained (未確認).
+
+### Padding audit
+
+The tests this task added or changed that `memcmp` a struct: the compared types are `snd_output_profile_state`, `snd_binaural_info`, `snd_output_device_info`, `snd::TimedRamp`, `snd::cmd::ApplySnapshot`, `snd::dsp::BinauralParams` / `BinauralEar`, float arrays, and `snd_config`. clang 18 `-Wpadded` on the headers: only `snd_config` (and its members `snd_memory_config`, `snd_jobs_config`, `snd_dev_reserve_config`) has padding. Places that compare `snd_config` bytes:
+- `livelink/test/livelink_v12_record_test.cpp` (`LivelinkV12Record.OutputFollowsBeginWithTheConfig`, the "copies exactly the four values" lines): by-value copies `const snd_config untouched = host;` and `snd_config back = host;` — fixed in dff1aa8 (zero, then `memcpy`). It had not failed in any configuration here.
+- independent tests (not mine, listed only): `livelink/test/indep_v12_record_test.cpp` (`ApplyRecordedOutputConfigTouchesOnlyItsFields`, fixed by the tester); `api/test/indep_config13_test.cpp:234` compares only the tail after `end`, which the test itself checks has no padding — no problem found.
+
+### Results at the final head
+
+Each configuration run once (no failure, nothing rerun). faa477e and 01baf38 differ only in one comment line of `tool/include/snd/tool/document.hpp`, which only the tool-core configurations compile.
+
+| configuration | commit | result line |
+| --- | --- | --- |
+| gcc 13 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` |
+| clang 18 Debug | faa477e | `100% tests passed, 0 tests failed out of 362` |
+| clang 18 Release (-O3) | faa477e | `100% tests passed, 0 tests failed out of 362` |
+| gcc Release | faa477e | `100% tests passed, 0 tests failed out of 362` |
+| address + undefined | faa477e | `100% tests passed, 0 tests failed out of 362` |
+| thread sanitizer | 01baf38 | `100% tests passed, 0 tests failed out of 362` |
+| tool-core (gcc) | 01baf38 | `100% tests passed, 0 tests failed out of 445` |
+| tool-core (clang 18) | 01baf38 | `100% tests passed, 0 tests failed out of 445` |
+| MinGW | 01baf38 | exit 0 (incremental; no warning printed) |
+| Praesidium (real, clean worktree of 01baf38) | 01baf38 | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2473}` (Tela) |
+| Praesidium reference (8e358b2, never pushed; not counted as passed) | 01baf38 code | passed, findings 0, 214 checks passed, nativeUnits 214, the same 7 not analysed, durationMs 884942 |
+
+Repetitions (binaries of 01baf38; nothing else running):
+
+| binary | 50 alone | 4 parallel × 20 | CI condition × 50 | thread sanitizer × 10 |
+| --- | --- | --- | --- | --- |
+| `core_output_profile_test` | 0 | 0 | — | 0 |
+| `api_output_device_test` | 0 | 0 | — | 0 |
+| `livelink_v12_output_test` | 0 | 0 | 0 | 0 |
+| `livelink_v12_record_test` | 0 | 0 | 0 | 0 |
+| `platform_os_glue_logic_test` | 0 | 0 | — | 0 |
+| `tool_output_profile_values_test` | 0 | 0 | — | not built (no tool-core in the tsan configuration) |
+| `tool_output_profile_router_test` | 0 | 0 | 0 | not built (same) |
+
+Counts at 01baf38: `git diff --name-only 979a121` 329 files, 190 added, all under a `spec/domains/*.domain.json` `pathPattern`; frozen headers: 10 lines removed or changed since 979a121 (unchanged); `praesidium.json` 202 units, no duplicate, none missing.
+
+### Not checked
+
+MSVC / clang-cl; the Apple glue against the real SDK; any real device; 32-bit builds; the Tela UI (beyond the scratch syntax check of item 24); a rendering thread with a directed rounding mode; the CI jobs (started by the orchestrator).
