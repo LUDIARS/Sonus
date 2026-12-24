@@ -1,14 +1,14 @@
 # 機器の種類の検知と音の自動調整 受け入れの記録
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
-- 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）、基準 979a121（この作業を始めた時点の main）
-- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。追加の項目 36〜41 はテストの分け方が c5f3596、コメントと文書が 1b99051。最後の確かめは 8ce9dc1（gcc Debug・ツール込み・Praesidium）と 011c3aa（ほかの構成。違いはコメントとツールのテストの分け方だけ）。そのあとのコミットは文書だけ。3 節の各行にもコミットを書く
-- 日付: 2026-12-05（最後の直しの分は 2026-12-23）
+- 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）。この作業を始めた時点の main は 979a121。2026-12-24 に main の dd91f2f を取り込んだ（3111d94）ので、今の木は dd91f2f を含み、PR の基準は dd91f2f
+- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。追加の項目 36〜41 はテストの分け方が c5f3596、コメントと文書が 1b99051。3 回目と 4 回目の反証のあとの項目 42〜51 は 2.3 の行。main の取り込みは 3111d94。**最後のコードの先頭は e3b27f3** で、【途中】3 節の最初の表と 4 節の最初の結果は、まだ前の先頭（8ce9dc1 と 011c3aa）のもの。e3b27f3 での実行は進行中で、終わったら入れ替える
+- 日付: 2026-12-05（最後の直しの分は 2026-12-23、e3b27f3 での数え直しは 2026-12-24）
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
-  サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
+  サウンドカードは無い。Windows・macOS・iOS・Android の機械と、Web 用の Emscripten の道具立ては無い。32 ビットのビルドと実行はしていない（未確認）。
 - 確かめた人: この報告を書いたセッション（12 の実装）が、下のコマンドを自分で回した。ほかのセッションの報告にだけある結果は「確認済み」に入れていない。
 - **判定: 受け入れ条件は一部だけ満たしている。** Linux で動かせる部分は確認済み。Windows のコードはコンパイルのみ、Apple のコードは
-  ビルドしていない、実機は 1 台も確かめていない。Praesidium は、この環境では `error` を返す（Tela の画面の単位を解析できない。4 節）。
+  ビルドしていない、Web Audio のコードもビルドしていない、実機は 1 台も確かめていない。Praesidium は `error` を返す（PR が 1 回に調べられる 256 単位を超え、Tela の画面の単位もこの環境では解析できない。4 節）。
   どれも下の表に「未確認」と書いてある。
 
 言葉の決まり（この報告のすべての表で使う。条件の中で部分によって違うときは分けて書く）:
@@ -17,7 +17,7 @@
 | --- | --- |
 | **確認済み** | 名前の言えるテストが、この環境で、報告したコミットで通った。この報告を書いたセッションが自分で回した（テストの名前・構成・コミットを書く） |
 | **コンパイルのみ** | この環境でコンパイルが通った。動かしてはいない（MinGW での WASAPI のグルー） |
-| **未確認** | それ以外のすべて（Apple のソース、実機、MSVC / clang-cl、聞こえ方、Tela のタブ） |
+| **未確認** | それ以外のすべて（Apple のソース、Web Audio のソース、実機、MSVC / clang-cl、聞こえ方、Tela のタブ） |
 
 Linux で動く「OS のグルーの判断のテスト」（`platform_os_glue_logic_test` など）は、OS の型が要らない判断の関数だけを確かめる。
 OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出し）を確かめたことにはならない。
@@ -34,6 +34,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | | Windows の取得（WASAPI のプロパティと KSJACK の読み取り、通知） | コンパイルのみ | MinGW-w64 で `sonus_platform` と `sonus` をコンパイル（3 節）。MSVC / clang-cl と実機は未確認 |
 | | macOS / iOS の取得（Core Audio、AVAudioSession） | 未確認 | ビルドしていない（Apple の SDK が無い）。読み合わせと、ブランチの外の偽の HAL で動かした結果がほかのセッションの報告にあるが、確認済みには入れない |
 | | Android | 未確認（バックエンドは無い） | 作っていない。ホストが `snd_report_output_device` で `AudioDeviceInfo.getType()` と `CHANNEL_OUT_*` を渡したときの写像だけが確認済み（`platform_device_kind_test`、`api_output_device_test`）。整数の値は SDK と照合していない |
+| | Web（Emscripten、Web Audio） | 未確認（ビルドしていない） | Emscripten（Web Audio）: ビルドしていない。1.3 のインターフェースでは組み立てていない（配布版の Emscripten 3.1.6 に `<emscripten/webaudio.h>` と `std::atomic_ref` が無い）。ブラウザでも動かしていない。バックエンドは機器の事実を公開しない（D-226）ので、種類・接続・配置・名前は「不明」、遅延は描画の 1 量子だけでブラウザ自身の出力の遅延を含まない。確かめたのは、Web Audio のバックエンドの番号を持つ偽の機器での扱いだけ: 出どころは PLATFORM、種類・接続・配置・名前は不明、ホストの報告は断る（`api_output_device_test` の `ApiOutputDevice.WebAudioBackendIsPlatformAndUnknown`、gcc Debug、e3b27f3。3 節） |
 | | 実機での見分け | 未確認 | 1 台も確かめていない。5 節の表 |
 | ゲームは公開 API で今の機器を問い合わせられ、機器が変わるとコールバックで知らされる | 照会・通知・ホストの報告・まとめ方・順序 | 確認済み（モックの機器と偽の `PlatformOutputDevice`） | `api_output_device_test`、`api_indep_output_device_test`、`api_device_hook_test`、`integration_device_profile_acceptance_test`（`Acceptance.QueryMatchesCallback`、`Acceptance.DeviceChangeNotifiesAndSwitchesBankProfile`）。実機の抜き差しは未確認 |
 | 機器を差し替えると、対応するプロファイルに音切れなく切り替わる。自動を止める・手で選ぶ、ができる | バンクのプロファイルへの切り替え（音切れなし、dB で直線） | 確認済み（モックの機器） | `Acceptance.DeviceChangeNotifiesAndSwitchesBankProfile`: 0 → −12 dB が 202.67 ms（行の 200 ms、1 ブロック 5.33 ms の幅で）、−12 → 0 dB が 250.67 ms（既定の 250 ms）。傾き −0.3200 / 0.2560 dB/ブロック、内側のブロックの直線からのずれは最大 0.0069〜0.0072 / 0.0055〜0.0057 dB（20 回）。サンプルの段差の最大は音そのものの最大の 1.0005 倍、無音のブロック 0（7 節）。`api_output_profile_test`（`SwitchesAreClickFree` ほか）、`core_output_profile_test`、`core_output_stage_test` |
@@ -58,7 +59,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | テスト: 写像の単体、モックの機器で「変化 → 通知 → 切り替え」、バイノーラルの左右差と遅延 | | 確認済み | 写像: `platform_device_kind_test` ほか。一連: `integration_device_profile_acceptance_test`、`api_output_profile_test`。左右差と遅延: `dsp_test` の `Binaural.*`、`Acceptance.BinauralOnHeadphones`、遅延の方針は `Acceptance.BluetoothLatencyPolicy`（拍の `audible_delay_seconds` が状態の遅延の変化 0.21 秒だけ動く） |
 | 実機でしか確かめられないもの（各 OS の実機器）は、確かめた機種と結果を報告に書く | | 未確認 | 確かめた機種は無い。確かめる項目の表は 5 節と README の「出力機器の種類の確認（実機）」 |
 | （この作業で足した条件）gcc・clang・サニタイザ 2 種・Release・ツール込みの全テストと Praesidium が通る | テスト | 確認済み（3 節） | |
-| | Praesidium | **未確認（オーナーの決定待ち）** | この環境では `error`（4 節）。Tela の単位を除いた参考の実行は passed だが、passed には数えない |
+| | Praesidium | **未確認（オーナーの決定待ち）** | `error`（4 節）。原因は 2 つ: PR が 1 回に調べられる 256 単位を超える、Tela の単位をこの環境では解析できない。Tela の単位を除いて分けて回した参考の実行は、passed には数えない |
 
 記録と再生（受け入れ条件の外。指示書の `Acceptance.Replay`）: 確認済み。`Acceptance.Replay` が、最初の場面（ヘッドホンの報告 → バンクの
 プロファイル、スピーカーの報告 → 組み込み）を `snd_create` のシステムのライブリンクで記録し（ループバックのクライアント、記録が始まったのを
@@ -122,6 +123,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | 最後の直しのあとの追加の直し（2026-12-23） | — | 項目 20（07 のあと）: `core/src/output_profile.cpp` の `EffectiveOffset`。プレイヤーの補正が ±0 か非正規数のときは浮動小数の計算をせずビット列で決め、プロファイルの補正（float）はビット列から倍精度にする。直しが無いと clang 18 の Release で `indep_core_output_profile_test`・`core_output_profile_test`・`api_indep_output_profile_test`・`livelink_v12_record_test` が落ち、新しいテスト `CoreOutputProfile.LatencyOffsetSumDoesNotDependOnDaz` は clang 18 の Release で 46 件、gcc Debug でも 32 件落ちる（ゼロか非正規数の float のプロファイルと非正規数のプレイヤーの和を、どのコンパイラでも 0 にしていた）。2 回目の反証の直し: 項目 21（07 と最後の直しのあと）、同じファイルの分類の最後の枝で選択を持ってから `Refresh` する（符号だけの書き込みのあと、公開する `stage_amount` がセルのビット列に従う。テスト `CoreOutputProfile.SignOnlyStageAmountWriteIsPublished` と `LivelinkV12Record.SignOnlyCellWriteBeforeAMidRunRecordingReplaysTheSameState`。直しが無いと後者は 49 ブロックのうち 49 で状態が違う。gcc Debug）。項目 22（10 のあと）: `livelink/src/client.cpp` の `OutputState` と `WaitOutputState`。状態が届いた時点でその seq を出していたかを覚え、出していなかった状態は照会の答えにしない（テスト `LivelinkV12Compat.StateOfASeqNotIssuedAtArrivalNeverAnswersAQuery`、直しが無いと 3 つの場合とも落ちる。gcc Debug）。項目 23（11 のあと、979a121 からの関数）: `tool/src/document.cpp` の `JsonSameMeaning` を倍精度のビット列で比べる（DAZ の下で非正規数を 0 と読まない。`MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame` の DAZ の段と `NumbersOfTheSameMeaningAreDecidedOnTheBits`、ツール込みの gcc Debug）。項目 24（11 のあと）: `tool/ui/src/output_profiles_view.cpp:38` の名前空間の別名（下の行の例外） | 反証の指摘 | — |
 | 項目 24 のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | Tela の画面の単位（`tool/ui`）は、この環境でも CI でもどの構成もコンパイルしないので、直しが無いと落ちるテストを木に置けない。この決まりの例外（apple-2 と同じ扱い）。証拠は作業用のディレクトリでの構文だけの検査（Tela のヘッダの代わりに中身の空のヘッダを自分で置いた。Tela からは何も写していない。木には入れていない）: 直しの前は gcc 13 と clang 18 の両方で `output_profiles_view.cpp:189`・`:190`（`kMaxLatencyOffsetMs`）と `:223`（`kMaxTransitionMs`）が `snd::bank_format::check` に無いと出て、直しのあとは出ない。`tool/ui/src` のほかのファイルで Tela の名前から来ない診断は無かった（残ったものは、どれも Tela の型を使う行）。Tela のタブは「書いたがビルドしていない」まま（未確認） | Tela のヘッダがこの環境に無い | Tela のヘッダを持ち込む（Structor）か、Tela の単位を検査できる機械で確かめる |
 | 3 回目の反証のあとの直し（2026-12-24） | — | 項目 42（11 のあと）: `tool/src/document.cpp` の `JsonSameMeaning` は数をビルドと同じ読み方（`json::Value::AsDouble`）で比べ、ビルドが断る文字列（`1e-400` など）は同じ文字列とだけ同じ。直しが無いと `output_profile_values_test` と `patch_editor_test` が落ちる（gcc Debug、ツール込み）。項目 43: 項目 22 の決まりの句（何も持たないときだけ持つ、seq 0、一周）を押さえるテスト。一周はテスト専用の `Client::SetNextSeqForTesting`（ツールは呼ばない）で。項目 47: 実装側のライブリンクのテストで、失敗した `SND_REQUIRE` のあともクライアントを先に壊す（テストだけ） | 3 回目の反証の指摘 | — |
+| 4 回目の反証と、そのあとの直し（2026-12-24） | — | main の取り込みと項目 36〜48 への反証（`reports/FINAL-round3-refutation.md`）は指摘 18 件で、製品の欠陥は無し。項目 49〜51 はテストと文書: `CoreBinaural.InfoIsOneBlocksValues` をスレッドの割り当て方に左右されない形にした（3 節）、一周のあとの seq 0・同じ seq の 2 つ目の状態・`WaitOutputState(0)` のテストを足した。項目 52〜54 は文書。独立テストの側は T8〜T12、取り込みの側は M1〜M4（README・D-226・設計書の Web の遅延、Augur の台帳など）を直した | 4 回目の反証の指摘 | — |
 | 選択の入力（07） | — | 手動の選択で種類もプロファイルも 0 のときは「何もしないプロファイル」も持つ。記録のフラグに Neutral（8）を足した | 「今のものを保つ」を記録で表すため | — |
 | 出力段の入れ替え（07） | — | 効きが 0 になるちょうどのフレームで入れ替える | 段差を出さない | — |
 | 5.1 → 4.0 の畳み込み（08） | 文書に無い | `pan.hpp` の決まりから導いた係数（サラウンドは後ろの組に 1、センターは L / R に 1/√2、LFE は捨てる） | 決まりを写した | 係数を変える |
@@ -135,9 +137,9 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | ツール（11） | 指示書 4 節「接続時と命令のあと」に照会 | 1.2 のゲームにつながっている間は 500 ms ごとに照会する。画面では、描画のチャンネル数とバイノーラルの経路を作者が選ぶ（core の決まりを写さない）。イベントのログの行には空間のモード・出力段・出どころを出せない（プロトコルに無い） | 反証の指摘 | — |
 | ツール（11）: 命令が効いたことの確かめ（W6、項目 19） | 指示書 4 節: 機器のプレビューの命令のあとに状態を問い合わせる | 命令のあとに、どのゲームにも無いセル（OPRF の id の列、実行時の id 0）の `ReadCell` を障壁として 2 回送る。オーディオのスレッドは `ReadCell` を命令の順に読むので、その答えが来れば前の命令は適用済み、2 回目で次のブロックも描画済み。障壁の答えのあとに出した問い合わせの答えだけを「今の状態」として受け取る | 機器の種類だけでは、前の命令の答え（たとえば `MANUAL_NOT_FOUND`）と新しい命令の答えを見分けられなかった。契約・プロトコル・状態の構造体を変えずに順序を確かめるため | 状態の構造体に「求めた id」の欄を足す（契約の変更） |
 | ツール（11）: 問い合わせの終わり方（19b、19c、19d） | 指示書: 上限つきで問い合わせを終える | 命令のあとの問い合わせは時間で終える（`kRefreshTimeoutMs` = 20000 ms = core が切り詰める最長の切り替え 10 秒 + 往復の 10 秒。テストのために変えられる）。リンクがオンラインでなくなったとき、新しいセッションを見たときも終える（見ていない再接続のときは古い障壁を捨てる）。新しい命令で置き換えた障壁の答えは、届いたときに受け取る（`kStaleBarriers`、16 件まで）。問い合わせを送れなかったとき（`QueryOutput` が 0 を返した）は、古い答えで終えず、定期の問い合わせも止めない | 回数で数えると実際の時間がホストのフレームの速さで変わり、長い切り替えの途中で終わった。再接続で seq が振り直されると、残した古い seq がほかの部品の答えを取ってしまう。送れなかった問い合わせのあとに古い答えで終えると、適用前の状態を見せる | 上限の時間を変える。終わり方を `refreshing()` の約束として変える（画面は `refreshing()` を使っていない） |
-| Praesidium の基準 | 指示書は `--base origin/main` | `--base 979a121` | main が 2026-12-04 に 608b615 へ進み、`origin/main` では関係の無い変更で `error` になる。main は取り込んでいない | 「main（608b615）の取り込み」の行 |
-| Praesidium と Tela | 指示書は passed を提出の条件にしている | この環境では `error`（4 節）。単位を外したり偽のパッケージを置いたりはしていない | Tela のヘッダがこの環境に無い | Tela のヘッダを持ち込む（Structor）か、Tela の単位の扱いを決める |
-| main（608b615）の取り込み | — | 取り込んでいない（既定） | main を取り込むと `.github/workflows/ci.yml` が消え、`praesidium.json` が衝突する | 取り込むかどうか、取り込むなら CI の代わりに Revisor のレビューで確かめるか |
+| Praesidium の基準 | 指示書は `--base origin/main` | `--base 979a121` | main が 2026-12-04 に 608b615 へ進み、`origin/main` では関係の無い変更で `error` になった。main を取り込む前の実行（4 節の「前の時点の記録」）はどれも 979a121 が基準。取り込んだあとは PR の基準 dd91f2f（979a121 でも回した） | — |
+| Praesidium と Tela | 指示書は passed を提出の条件にしている | `error`（4 節）。単位を外したり偽のパッケージを置いたり、上限を下回らせるために `praesidium.json` を変えたりはしていない | Tela のヘッダがこの環境に無い。main を取り込んだあとは、PR が 1 回の上限の 256 単位も超える（`native analysis unit limit`） | Tela のヘッダを持ち込む（Structor）か、Tela の単位の扱いを決める。上限を超える PR の調べ方 |
+| main（dd91f2f）の取り込み | 作業の間は取り込まない | 2026-12-24 に取り込んだ（3111d94。オーナーの 12-24 の指示「おわってCI通ったらマージね」を受けて）。ぶつかった 8 つのファイルは `reports/MERGE-main.md`。`praesidium.json` は main の `tools/augur/sync_ledger.mjs` の形で作り直した。main が別の決定に D-220〜D-224 を使っていたので、この作業の D-220〜D-224 を D-240〜D-244 に付け替えた（O24。統括の既定の案で、オーナーには知らせた）。`.github/workflows/ci.yml` は main が消しているが、CI を回すあいだだけ残し、CI のあとに 1 つのコミットで消す（O25） | PR をマージできるようにするため | — |
 | WASAPI のプロパティの読み直しの場所（FINAL 1.8、S2、D-226 の訂正） | 描画スレッドで、バッファを満たした直後だけ | ストリームが動いていないときは、機器のスレッドで、通知を受けた時点か 250 ms の残りを待った時点で読み直す（250 ms に 1 回まで。`infoRefreshMaxNs` に数えるのは動いているストリームでの読み直しだけ）。D-226 を直した | 満たすバッファが無いときにも変化を拾うため（03 の反証の logic-4） | — |
 | 09 の前からあること（979a121 から。直していない） | — | ほかの種類で必須の数に `null` を書くと 0 として通る（ducking の `amountDb`、voiceLimitGroup の `maxVoices`）。`effects: null` はエラー、`sends: null` は通る。`sends: "文字列"` と `values: null` は黙って無視される。`bank-format.md` 8.4 は列の配列が重なっているバンクを断ることを書いていない。チャンクと表のヘッダの予約の領域は検査していない | この作業の外（979a121 のビルドツールと文書） | 直すかどうか |
 | 書かれた `stageAmount` の −0（09） | — | 検査を通り、−0 のまま公開される（数としては 0 と同じ） | 文書が決めていない | +0 にそろえる |
@@ -239,17 +241,25 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 | gcc Debug で 4 つ同時 × 30 回（120 回） | 失敗 0 |
 | スレッド検査で `ctest -R device_profile_acceptance --repeat until-fail:20` | 20 回とも通った（同じ名前に当たる独立テスト側の 5 本も） |
 
-ほかの確かめ（指示書 5 節、先頭で）:
+`CoreBinaural.InfoIsOneBlocksValues`（項目 49。`core_binaural_test`）が示すこと: 1 つのプロセッサでは、読みと公開が重なるのは書き手が公開の途中で止められたときだけなので、
+公開のあいだの読みがそろっていることは示すが、やり直しの抜け（WP-07 の変異 M13・M14）は捕まえない。2 つ以上のプロセッサでは捕まえる（変異と繰り返しの数は `reports/FINAL-fixer.md` の項目 49）。
 
-- `git diff --stat 979a121`: 339 ファイル（最後の先頭 8ce9dc1 で数え直した。2cf6b7c では 315）（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
-  `praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
-- 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
-- `praesidium.json`: 単位 209（8ce9dc1。2cf6b7c では 197）、重複なし、無いファイルを指す単位なし。
-- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 195 本、最後の先頭 8ce9dc1 で数え直した。2cf6b7c では 177 本、12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
-  `buildtool/test/data/sample/outputProfiles/*` がある。
+負荷で落ちることがあるテストの一覧は `STATUS.md` 5 節にある。2026-12-24 に main を取り込んだ木（22890e4）で新しく見られた行が 2 つある（どちらもほかの子セッションの報告で、この報告を書いたセッションは再現していない。
+原因の見立ても報告のもの。上の「確認済み」には数えない）: `physics_indep_recheck` の `SuspendHoldsThenResumeReleases`（`physics/test/indep_recheck_test.cpp:314` の `f.Ok()`、clang 18 Release で 1 回）と、
+`api_indep_host_fs_test` の `IndepHostFs.LinkSwapNeverReadsOutside`（`indep_host_fs_test.cpp:319` の `inside > 0`、clang 18 のスレッド検査で 1 回）。
+
+ほかの確かめ（指示書 5 節。どれもこの報告を書いたセッションが e3b27f3 で数えた）:
+
+- 変わったファイル: PR の基準 dd91f2f に対して 350（`git diff --name-only dd91f2f e3b27f3`。`.anatomia`、`.augur`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`cmake`、`contract`、`core`、`dsp`、`jobs`、
+  `livelink`、`platform`、`praesidium.json`、`spec`、`tests`、`tool`）。979a121 に対しては 431（main の変更を含む）。取り込む前は 8ce9dc1 で 339、2cf6b7c で 315（どちらも 979a121 に対して）。
+  `.github` は dd91f2f に無い `ci.yml` 1 つだけで、CI のあとに消す（O25）。
+- 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。dd91f2f に対しても同じ 10 行。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
+- `praesidium.json`: 単位 254（取り込む前は 8ce9dc1 で 209、2cf6b7c で 197）、重複なし、無いファイルを指す単位なし。
+- 新しいパス: dd91f2f から足したファイル 200 本は、`.github/workflows/ci.yml`（上のとおり消す）のほかはどれも `spec/domains/*.domain.json` のどれかに当たる。979a121 からは 253 本
+  （main の足したものを含む。取り込む前は 8ce9dc1 で 195、2cf6b7c で 177）。`.anatomia/layers.json` に `buildtool/test/data/sample/outputProfiles/*` がある。
 - `grep -rn "NOT_IMPLEMENTED" api/compose/c_api_*.cpp` は空。
 - `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の
-  3 行、「§7 へ移す」の印は残っていない。
+  3 行。段階 7 の節の印はどれも「（§7 へ移した）」。main の衝突音の節に「変更履歴（§7 に移す 1 行）」が 1 つ残っていて（`CONTRACTS.md:621`）、その行は 7 節に無い（main の節なので触っていない）。
 - README の実機用のプログラム（`sonus_device_info.cpp`）は、Linux で CMake のプロジェクトとして組み立てて ALSA の既定を null の PCM にして動いた
   （`at start: kind 0 transport 0 layout 0 mask 0x0 speakers 0 channels 2 render 2 rate 48000 flags 0x0 latency 0.0160 s source 1 changes 0 name "default"`）。
   MinGW-w64 では構成とリンクまで（`sonus_device_info.exe`）。実機では動かしていない。
@@ -351,7 +361,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 端点のストアに `PKEY_Device_EnumeratorName` があるか（`UNVERIFIED(endpoint store exposes PKEY_Device_EnumeratorName)`、`wasapi_endpoint_info.cpp:98`） | ある。無いときはトポロジの機器 id に頼る | 未確認 |
 | `GetDeviceIdConnectedTo` が同じ機器のパスを返すか（`UNVERIFIED(GetDeviceIdConnectedTo …)`、`wasapi_endpoint_info.cpp:117`） | 返す | 未確認 |
 | 描画スレッドでのプロパティの読み取りの時間（`UNVERIFIED(duration of the registry-backed property-store read …)`、`wasapi_output_device.cpp:447`） | 周期より十分短い | 未確認 |
-| MSVC と clang-cl の `/W4 /WX` のビルドと全テスト | 通る | 未確認 |
+| MSVC と clang-cl の `/W4 /WX` のビルドと全テスト。`tool_indep_output_profile_editor_test` と `tool_indep_output_profile_replay_test` も、独立テストの側の直し（ec48c60）で Windows でも中身のあるテストになった | 通る | 未確認（この 2 本は、取り込みの側が MinGW でコンパイルしたという報告があるだけ。この作業で足したほかのツールのテストと同じく、`cl` / clang-cl では確かめていない） |
 
 ### 5.2 macOS
 
@@ -417,10 +427,11 @@ README の「出力機器の種類の確認（実機）」の表。
 | 出力段の 2 つのプリセット（COMPACT_SPEAKER、TELEVISION）の聞こえ方（`UNVERIFIED(sound quality of the presets)`、`core/src/output_stage.cpp:16`） | 同上 | 未確認 |
 | 仮想スピーカーの音量（2.2 の表） | 同上 | 未確認 |
 | Bluetooth の機器が報告する遅延と、実際に測った音の遅れ（`UNVERIFIED(Bluetooth latency)`、`core/src/output_profile.hpp:21`） | 方針の値が実際の遅れに近い | 未確認 |
+| Web（Emscripten、Web Audio。`UNVERIFIED(not built with this interface …)`、`platform/src/web/web_audio_output_device.hpp:14`）: 1.3 のインターフェースでビルドしてブラウザで鳴らす。照会は種類・接続・配置・名前が不明、出どころ PLATFORM。遅延は描画の 1 量子（128 / 48000 なら約 2.67 ms）で、ブラウザ自身の出力の遅延を含まない（O26） | ビルドでき、そのとおりの照会になる | 未確認（ビルドしていない） |
 | Tela の「出力プロファイル」のタブ（`tool/ui/src/output_profiles_view.cpp`） | ビルドでき、表・警告・機器のふりが動く | 未確認（ビルドしていない） |
 | Praesidium の Windows / Apple の単位、Tela の単位 | passed | 未確認（4 節） |
 
-`UNVERIFIED(` の印は、最後の直しのコミットで 40 か所ある（`grep -rn "UNVERIFIED(" --include=*.cpp --include=*.hpp --include=*.mm --include=*.h .`）。
+`UNVERIFIED(` の印は、e3b27f3 で 41 か所ある（`git grep -n "UNVERIFIED(" e3b27f3 -- '*.cpp' '*.hpp' '*.mm' '*.h'`）。40 はこの作業のもの、1 つ（`web_audio_output_device.hpp:14`）は main の取り込みで足したもの。
 上の表の行が全部を覆っている（`device_kind.cpp:3` はファイルの頭の説明で、ほかの行を指す）。
 
 ## 6. 残った穴と、オーナーに決めてほしいこと
@@ -428,6 +439,7 @@ README の「出力機器の種類の確認（実機）」の表。
 ### 6.1 残った穴（`FINAL.md` 6 節）
 
 - Android のバックエンドは無い（写像とホストの報告だけ）。
+- Web（Emscripten）では種類・接続・配置・名前が「不明」で、照会の遅延は描画の 1 量子だけ（ブラウザ自身の出力の遅延を含まない）。ゲームからの報告も受けないので照会の値は差し替えられず、補正は `snd_set_output_latency_offset` か、バンクの `outputProfile` の行の遅延の方針と補正値でする。手動の選択は使える。ビルドしていない（未確認）。O26。
 - Linux の既定の機器（PulseAudio / PipeWire）は UNKNOWN で、シンクの切り替えでイベントは出ない。
 - Linux のアナログ出力は UNKNOWN（O15。ヘッドホン端子の状態は読まない）。
 - Bluetooth の形は、iOS の A2DP / LE、Android の A2DP、macOS の Bluetooth では分からない。USB / Thunderbolt の機器は macOS / iOS / Linux では何がつながっていても EXTERNAL_DAC。そのため、これらでは自動ではバイノーラルにならない（手動の選択かバンクの行なら効く）。
@@ -460,7 +472,7 @@ README の「出力機器の種類の確認（実機）」の表。
 - 遅れたチャンクの保留が解けるときの小さな段差は main のパンでも起きるが、バイノーラルでは 1.4 倍ほど大きい（06 の反証の結果。D-237）。
 - 仮想スピーカーの経路では `snd_binaural_info` の `voice_limit`・`voices_binaural`・`voices_full` は 0（ボイス単位のバイノーラルは動かない。D-237）。
 
-### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15、12 で足した O16、最後の反証で足した O17〜O20、独立テストの最終報告から足した O22。どれも既定のまま。O21 は統括の扱い）
+### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15、12 で足した O16、最後の反証で足した O17〜O20、独立テストの最終報告から足した O22、4 回目の反証から足した O26。どれも既定のまま。O21・O23〜O25 は作業の進め方の件で `STATUS.md` 5 節）
 
 | # | 決めること | 既定（今のコード） |
 | --- | --- | --- |
@@ -485,9 +497,10 @@ README の「出力機器の種類の確認（実機）」の表。
 | O19 | iOS / macOS で CHANGED のあとにユニットを起こし直す 3 か所（`ReinitAndAnnounce`、iOS の媒体のリセットのあとの作り直し、macOS の作り直し）が `StartUnit` の失敗を捨てる（音が出ないまま LOST も出ない。979a121 から） | 変えない |
 | O20 | macOS で既定の出力が変わったとき、新しい機器を DefaultOutput の AUHAL の `CurrentDevice` から読む（OS の順序に頼る。確かめていない） | コードは変えず、`UNVERIFIED(` の印（`coreaudio_output_device.cpp:492`）と 5.2 の行を足した |
 | O22 | バイノーラルの頭の影の式の 3 つの数（`dsp/include/snd/dsp/binaural.hpp` の `kShadowAlphaBase` / `kShadowAlphaDepth` / `kShadowAlphaFreq` = 1.05 / 0.95 / 1.2）が Brown & Duda（1998）の構造モデルの式の数であること（二次資料が伝えるもの。原著は未確認） | 値は変えない。オーナーが 2026-12-24 に O18 と同じ扱い（出どころを書いて残す）と決めた（Structor の審査の記録は無い） |
+| O26 | Web（Emscripten）で、ゲームから読める遅延が描画の 1 量子（周期のフレーム数 / レート。128 / 48000 なら約 2.67 ms）だけで、ブラウザ自身の出力の遅延を含まないこと。Web Audio のバックエンドが動いている間はホストの報告を受けないので、照会の値は差し替えられない | main の動きのまま（README・D-226・設計書 2.6 に書いた）。ほかの案: Web の出力でもホストからの報告を受ける |
 
 ほかに 2.2 の表（版、Bluetooth、`TYPE_BLE_HEADSET`、Lorica、仮想スピーカーの音量、出力段の超過、A-1、`change_count`、履歴、CI の直し、
-このディレクトリ、提出の形）、main（608b615）を取り込むか（2.3）と、Praesidium と Tela の扱い（4 節）。
+このディレクトリ、提出の形）と、Praesidium の扱い（Tela の単位と、1 回の上限の 256 単位。4 節）。
 
 ### 6.3 既存のゲームで変わること（`FINAL.md` 1.6）
 
