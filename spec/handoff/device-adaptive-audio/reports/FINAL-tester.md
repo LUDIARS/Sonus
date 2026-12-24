@@ -313,3 +313,19 @@ Commit ec48c60. Both files used `<unistd.h>` only for the process id in a tempor
 - MinGW-w64 (cross, `SND_WERROR=OFF`, `SND_CODEC_OPUS=OFF`): both are no longer in the list of skipped tests, and both objects compile. There are warnings for `%zu` in the messages of the checks (MinGW's own printf formats). **Not linked and not run**: the link ends in `tests/framework/src/test_main.cpp:30`, `undefined reference to __imp__set_abort_behavior`, with the Debian MinGW runtime; that file is not part of this change.
 - cl / clang-cl and a run on Windows: not checked (未確認).
 - Praesidium, reference only, never counted as passed: the two files against 809e6bd: passed, findings 0, 2 units.
+
+## Independent tester: T9, the stored seq again, seq 0, and seq 0 after the wrap (2026-12-24, account B)
+
+Test d486acb on a09a338, in `livelink/test/indep_final_fixes_test.cpp`; nothing existing was changed. The expected values are from the comments above `LatestOutputState` and `WaitOutputState` in `client.hpp` and from §9.3. I did not read the fixer's new tests; I had the lines of `client.cpp` that the mutations change in view while writing.
+
+| test | what it proves | mutation in `livelink/src/client.cpp`, and the first line that fails |
+| --- | --- | --- |
+| `ASecondStateOfTheStoredSeqReplacesTheFirst` | a second and a third state of the stored, issued seq replace it for `LatestOutputState` and `WaitOutputState(q)`; the answer to an older query after them does not; without and with the wrap | `<=` to `<` between the two ages: `:669` `state 2 of the stored seq did not replace it (state 1, wrap 0)` |
+| `WaitingForSeqZeroIsFalse` | `WaitOutputState(0, …)` is false with nothing stored and with an issued state stored, and not before its timeout; without and with the wrap | the `if (seq != 0u)` made unconditional: `:694` `seq 0 was answered by the state of seq 2 (wrap 0)` |
+| `SeqZeroIsStillUnissuedAfterTheWrap` | after the wrap a state of seq 0 does not replace the held answer and answers no query. The held answer is one to the query 0xFFFFFFFF: with an answer issued after the wrap the mutation would not show, because 0 is older than it by the numbers too | `Issued` as `wrapped \|\| (seq != 0u && seq < seqOut)`: `:719` `a state of seq 0 replaced the answer that is held (state 71)` |
+
+Each mutation was made alone, in gcc Debug and in clang 18 Release: in both it fails its own test and no other test of the binary; without a mutation 12 of 12 pass. The line numbers are those of gcc Debug.
+
+- Repetitions, failures / runs, in gcc Debug and in clang 18 Release each: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30. Address + undefined (gcc): passed. No compiler warning.
+- d486acb: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`.
+- Praesidium, reference only, never counted as passed: this file against a09a338: passed, findings 0, 1 unit.
