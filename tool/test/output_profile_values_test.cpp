@@ -364,6 +364,44 @@ SND_TEST(OutputProfileEditor, MembersTheBuildRefusesAreRewrittenNotTakenAsTheSam
       SND_CHECK_MSG(b.ok, "MXCSR %04x, %s %s: %s", csr, c.member, c.literal, Dump(b.issues).c_str());
     }
   }
+  // Round 2, item 42 (review code-1): a literal that underflows a double is refused by the build (from_chars:
+  // out of range), so it is not the zero of the same sign that strtod reads: setting that zero rewrites it (one undo
+  // step, the zero's text, a document that builds), with DAZ off and on.
+  for (const unsigned csr : {0x0000u, 0x0040u, 0x8040u}) {
+    for (const char* member : {"latencyOffsetMs", "stageAmount", "transitionMs"}) {
+      struct ZeroCase {
+        const char* literal;
+        float value;
+        const char* written;
+      };
+      for (const ZeroCase& c : {ZeroCase{"1e-400", 0.0f, "0"}, ZeroCase{"-1e-400", -0.0f, "-0"}, ZeroCase{"2e-324", 0.0f, "0"},
+                                ZeroCase{"-2e-324", -0.0f, "-0"}}) {
+        std::map<std::string, std::string> files = ProfileFiles();
+        files["outputProfiles/HdmiHigh.json"] =
+            File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"") + member + "\": " + c.literal);
+        ProjectDocument doc;
+        LoadProfiles(doc, files);
+        SND_CHECK_MSG(!BuildDocument(doc).ok, "%s %s builds", member, c.literal);
+        OutputProfileEditor ed(doc);
+        const std::size_t steps = doc.UndoCount();
+        const std::string m = member;
+        bool ok = false;
+        WithCsr(csr, [&] {
+          ok = m == "latencyOffsetMs" ? ed.SetLatency(G(56), SND_LATENCY_POLICY_INHERIT, c.value)
+               : m == "stageAmount"   ? ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, c.value)
+                                      : ed.SetTransitionMs(G(56), c.value);
+        });
+        SND_REQUIRE(ok);
+        SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "MXCSR %04x, %s %s -> %s: %zu steps", csr, member, c.literal, c.written,
+                      doc.UndoCount() - steps);
+        const json::Value* v = doc.Find(G(56))->doc.Find(member);
+        SND_CHECK_MSG(v != nullptr && v->text == c.written, "MXCSR %04x, %s %s written as '%s'", csr, member, c.literal,
+                      v != nullptr ? v->text.c_str() : "(absent)");
+        const DocBuild b = BuildDocument(doc);
+        SND_CHECK_MSG(b.ok, "MXCSR %04x, %s %s: %s", csr, member, c.literal, Dump(b.issues).c_str());
+      }
+    }
+  }
 }
 
 // Round 2, item 23: the document layer's "same meaning" of two numbers does not depend on DAZ: two
@@ -377,6 +415,18 @@ SND_TEST(OutputProfileEditor, NumbersOfTheSameMeaningAreDecidedOnTheBits) {
       SND_CHECK_MSG(!JsonSameMeaning(a, z), "MXCSR %04x: a subnormal and 0 the same", csr);
       SND_CHECK_MSG(!JsonSameMeaning(z, nz), "MXCSR %04x: +0 and -0 the same", csr);
       SND_CHECK_MSG(JsonSameMeaning(a, a2), "MXCSR %04x: equal bits not the same", csr);
+    });
+  }
+  // Round 2, item 42: a literal the build refuses is the same only as the identical text.
+  const json::Value under = json::MakeNumber("1e-400"), under2 = json::MakeNumber("1e-400"), nunder = json::MakeNumber("-1e-400"),
+                    over = json::MakeNumber("1e400");
+  for (const unsigned csr : {0x0000u, 0x0040u, 0x8040u}) {
+    WithCsr(csr, [&] {
+      SND_CHECK_MSG(!JsonSameMeaning(under, z), "MXCSR %04x: 1e-400 and 0 the same", csr);
+      SND_CHECK_MSG(!JsonSameMeaning(nunder, nz), "MXCSR %04x: -1e-400 and -0 the same", csr);
+      SND_CHECK_MSG(!JsonSameMeaning(z, under), "MXCSR %04x: 0 and 1e-400 the same", csr);
+      SND_CHECK_MSG(!JsonSameMeaning(over, json::MakeNumber("2e400")), "MXCSR %04x: 1e400 and 2e400 the same", csr);
+      SND_CHECK_MSG(JsonSameMeaning(under, under2), "MXCSR %04x: identical texts not the same", csr);
     });
   }
 }
