@@ -244,3 +244,51 @@ Counts at 011c3aa: `git diff --name-only 979a121` 334 files, 190 added, all unde
 ### Not checked
 
 MSVC / clang-cl; the Apple glue against the real SDK; any real device; 32-bit builds; the Tela UI (beyond the scratch syntax check of item 24); a rendering thread with a directed rounding mode; the CI jobs (started by the orchestrator).
+
+## Round 2, added on 2026-12-24: items 36–41
+
+### Commits
+
+- c5f3596 — item 36: `tool/test/output_profile_editor_test.cpp` split in four, `tool/test/CMakeLists.txt` and `praesidium.json` (one unit per new file) in the same commit.
+- 1b99051 — items 37–41: comments and documents only (`binaural.hpp`, `coreaudio_output_device.hpp`, `sonus.h`, `types.h`, D-236, the proposal §2.7, the acceptance report).
+- 8ce9dc1 — merge with the orchestrator's ba7fb78 (`STATUS.md` only). The verification below is at 8ce9dc1.
+
+### Item 36: the analyzer pass per file
+
+Measured with the pass Praesidium runs: the last pass of `nativeInvocation` (`native.mjs`, Revisor 89ebdab) built from the file's unit in `praesidium.json`, started by a small scratch script (never committed), one file at a time, nothing else running on this 4-core host. This host is faster than the orchestrator's: the old file took 99.3 s here and 140 s there, so I aimed at no more than about 40 s here.
+
+| file | before | after |
+| --- | --- | --- |
+| `tool/test/output_profile_editor_test.cpp` (13 tests) | 99.3 s | 11.0 s (4 tests: the document kind, the editor model) |
+| `tool/test/output_profile_resolve_test.cpp` (new) | — | 13.0 s (4 tests: Resolve / Matrix / Diagnostics, the member table and live rules) |
+| `tool/test/output_profile_live_test.cpp` (new) | — | 10.4 s (4 tests: live edits against the 1.2 game) |
+| `tool/test/output_profile_live_columns_test.cpp` (new) | — | 8.2 s (1 test: every OPRF column of a hand-made bank against core's edit rule) |
+| `tool/test/output_profile_values_test.cpp` | 15.0 s | unchanged |
+| `tool/test/output_profile_router_test.cpp` | 19.7 s | unchanged |
+
+Why four files: a first split in three put `EveryOprfColumnOfAHandMadeBankMirrorsCoresEditRule` in the live file, which took 48.4 s. Alone that test takes 6.8 s; after `LiveEditsReachTheGame…` 8.8 s, after `TiesAcrossBanks…` 8.7 s, before `LiveSyncSaysWhichRevision…` 8.5 s, but followed by `LiveSyncSaysWhichRevision…` 43.5 s, and appended to the resolve file 50.2 s. I did not find the cause (the analyzer's cost depends on which functions share the unit, not on their sum). The test got its own file, so the result does not depend on that.
+
+Proof that the tests moved as they were: the sorted `--list` of the old binary (13 names) equals the sorted union of the four new binaries' lists (`diff` empty); `SND_TEST` 13 and `SND_CHECK*` / `SND_REQUIRE*` lines 223, before and after; each test's text from `SND_TEST(` to its closing `}` is byte for byte the same (scripted compare). The shared rig stays in `tool/test_fixtures/output_profile_rig.hpp`; the one local helper (`Keys`) is used only by the first file and stays there. The file comments name the new files.
+
+The other units of `tool/test` and the large test files this task added (more than 700 lines), same measurement. Nothing is above 80 s; the slowest: `core/test/indep_core_output_profile_test.cpp` 52.2 s, `api/test/indep_output_profile_test.cpp` 41.5 s, `tool/test/indep_output_profile_editor_test.cpp` 40.6 s, `tool/test/indep_output_profile_live_test.cpp` 35.7 s, `livelink/test/livelink_v12_output_test.cpp` 34.8 s, `core/test/indep_core_binaural_test.cpp` 29.3 s, `core/test/core_output_profile_test.cpp` 28.2 s, `bank/test/indep_oprf_test.cpp` 26.5 s, `buildtool/test/output_profile_build_test.cpp` 26.4 s, `buildtool/test/indep_output_profile_test.cpp` 24.2 s, `livelink/test/livelink_v12_record_test.cpp` 23.8 s, `tool/test/indep_output_profile_fixes_test.cpp` 22.7 s, `livelink/test/indep_s7_live_test.cpp` 21.7 s; all the others below 20 s. Times 1.4 (the ratio of the two machines for the old file), the first one is about 73 s on the orchestrator's machine: under the 120 s limit but above half of it. It is an independent test (not mine to split); I list it for the orchestrator. `tool/test/ui_buses_screen_test.cpp` (a Tela unit) cannot be measured here.
+
+### Items 37–41
+
+- 37 (D2): D-236, the proposal §2.7, `binaural.hpp` and the acceptance report (§2.1 row 7, a new O22 row in §6.2) now say: the other constants are Sonus's values, except the three numbers of the head-shadow form (`kShadowAlphaBase` / `kShadowAlphaDepth` / `kShadowAlphaFreq` = 1.05 / 0.95 / 1.2), which are those of the published form as secondary sources describe it (the paper not checked, no Structor review record); the owner decided on 2026-12-24 to treat them like O18 (O22). Nothing outside the tree was looked at.
+- 38 (D3): 「no other outside source was consulted」 is now "the task's records name no other outside source (not checked independently)", the same in D-236, the proposal §2.7 and the acceptance report.
+- 39 (D4): D-236's right column no longer says 「Structor を通すものも無い」: no HRTF data and no third-party code, so the dependency table and D-56 are unchanged; the coefficients that appear to be published values have no Structor review record and the owner decided to keep them (O18; the head-shadow numbers O22). The proposal §2.7 says 「Structor で持ち込んだものは無い」 instead of 「Structor は通していない」 for the same reason; §2.8 (Lorica) did not claim anything about Structor and is unchanged.
+- 40 (D5): with a session Sonus manages, both iOS call sites (`coreaudio_output_device.cpp:324`, `Start()` while interrupted, and `:438`, the end of the interruption) return first when `session_.Reactivate()` fails: nothing posted, still SUSPENDED (`Start()` false). Said in §2.3 (d), the §5.3 row and the comment of `coreaudio_output_device.hpp`. The §2.3 sentence 「どれにも、直しが無いと落ちるテストがある」 now says that for platform-4 this holds for the decision functions, and the two call sites are compiled by nothing here and were only read (未確認).
+- 41 (D6): `sonus.h` (`snd_set_output_latency_offset`) and `types.h` (`latency_offset_seconds`) now follow D-231: the player's value exactly under DEVICE, the round-to-nearest double sum with the profile's offset under the other policies. Changed lines of `contract/`: `contract/public/include/snd/sonus.h` lines 170–172 (the comment; lines 170–171 came from 6ff5b76 of this task, none existed at 979a121) and `contract/public/include/snd/types.h` lines 601–602 (the comment of a 1.3 field from 6ff5b76). The C++ wrapper (`sonus.hpp`, `SetOutputLatencyOffset`) has no comment; nothing to change. Frozen-header lines removed or changed since 979a121: still 10.
+
+### Results at 8ce9dc1 (run once each; nothing else running during Praesidium)
+
+| configuration | result line |
+| --- | --- |
+| gcc 13 Debug | `100% tests passed, 0 tests failed out of 362` |
+| tool-core (gcc) | `99% tests passed, 1 tests failed out of 448` — `dsp_indep_s7d_test` (`dsp/test/indep_convolution_test.cpp:1253`, `middle.slot == a.slot + 1u && end.slot == middle.slot + 1u`; on the known list; convolution not changed by this task); alone 20/20 and ctest 1/1 passed |
+| tool-core (clang 18) | `100% tests passed, 0 tests failed out of 448` |
+| Praesidium (real, clean worktree of 8ce9dc1) | `{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":3048}` (Tela; it stops before analysis, so no `terminated` and no `native.configuration-required`) |
+| Praesidium reference (c782d37, never pushed; not counted as passed) | passed, findings 0, 221 checks all passed (the four new units and the other two output-profile test units included; no `terminated`, no `native.configuration-required`), nativeUnits 221, the same 7 not analysed, durationMs 1024996 |
+
+The other configurations (clang 18 Debug and Release, gcc Release, asan, tsan, MinGW) were not rerun at 8ce9dc1: their last results are those at 011c3aa above (all 100 %, MinGW exit 0); between 011c3aa and 8ce9dc1 only comments, documents and the tool tests (built only by tool-core) changed. Counts at 8ce9dc1: 339 files changed since 979a121, 195 added (all under a domain `pathPattern`), frozen-header lines removed or changed 10, `praesidium.json` 209 units (no duplicate, none missing); registered tests 363 (tool-core 452).
+

@@ -125,3 +125,89 @@ The causes of the `dsp_indep_s7d_test` and `core_parallel_test` failures were no
 Other clang versions, AppleClang, clang-cl, Android; tool-core under the sanitizers; the whole suites under gcc's
 sanitizers, clang 18 Debug without a sanitizer, and both Releases beyond the four binaries; the four old tests in the
 clang thread configuration at 979a121 itself (they were reproduced at 7a5e5ab, where they are unchanged from 979a121).
+
+## 7. After the third narrow review (2026-12-24): S1 to S5
+
+Section 1 above says that the user-buffer memory had to move "until `snd_destroy`". That is wrong for the two tests that
+destroy their buffers (S3); it holds for the two functions of `indep_synth_test.cpp` that leave a buffer alive.
+
+Check lines (`SND_CHECK*` / `SND_REQUIRE*`), 11fe712 -> now, compared as sorted lists and identical in every file:
+`api_synth_test.cpp` 70, `indep_synth_test.cpp` 85, `indep_host_output_test.cpp` 60, `indep_device_test.cpp` 48,
+`indep_output_profile_test.cpp` 527. Only declarations and comments changed.
+
+- **S1** `indep_device_test.cpp`: `Gate gate` stands before the rig. The checks at `:297` and `:302`-`:304` are untouched.
+- **S2** `indep_output_profile_test.cpp`, `StageEnergy`: `float g` stands before the rig.
+- **S3** `ramp` / `ring` of `ApiSynth.UserBuffersPlayTheGameMemory` and `mem` of
+  `IndepSynth.Defect_DestroyingAPlayingUserBufferEndsItsPlaybackAndReleasesIt` are back at their place of 11fe712, the
+  added comments are gone.
+- **S4** One wording: "before the rig: the callback may be called until snd_destroy returns" ("before the host" in
+  `indep_host_output_test.cpp`). The two buffers that stay moved say that they are never destroyed.
+- `praesidium.json`: one unit appended for `indep_device_test.cpp`, which had none; include directories from
+  `compile_commands.json`.
+
+Proofs, clang 18 (scratch copies for the forced and mutated variants):
+
+| Case | Before | After |
+| --- | --- | --- |
+| S1, the single test, address + undefined, 8 at a time on 4 cores | 65 of 200 fail, all `stack-use-after-scope` on `gate` | 0 of 200 |
+| S1, the whole binary, same load | 33 of 100 fail, same report | 0 of 100 |
+| S1, the whole binary, thread sanitizer | not run | 0 of 20 |
+| S2, one callback forced 12 ms late | 28 of 40 fail, `stack-use-after-scope` on `g` | 0 of 40 |
+
+S3: the mutation makes the product read the first sample of every user buffer it was ever given, at the start of
+`DestroyImpl`.
+
+| Test | Sanitizer | Mutated, declaration before the rig | Mutated, declaration back | Not mutated, declaration back |
+| --- | --- | --- | --- | --- |
+| `UserBuffersPlayTheGameMemory` | address + undefined | 0 of 5 red | 5 of 5, `heap-use-after-free` | 0 of 20 |
+| `UserBuffersPlayTheGameMemory` | thread | 0 of 5 red | 5 of 5, `heap-use-after-free` | 0 of 20 |
+| `Defect_DestroyingAPlaying...` | address + undefined | 0 of 5 red | 5 of 5, `heap-use-after-free` | 0 of 20 |
+| `Defect_DestroyingAPlaying...` | thread | 0 of 5 red | 5 of 5, `heap-use-after-free` | 0 of 20 |
+
+### S5: the same shape in the other test directories (reported, not fixed)
+
+How: a text scan of `core`, `source`, `livelink`, `tool`, `music`, `physics`, `io`, `jobs`, `codec`, `bank`, `dsp`,
+`buildtool`, `platform` and `tests/integration` for locals declared after an object that owns threads or callbacks and
+whose address is taken, then reading the candidates. A text scan can miss a case (an address that goes through a helper,
+`.data()`, a type name the scan does not know), so this is a list of what was found, not a proof that there is no other.
+
+**Can happen in a run that passes (1):**
+
+- `jobs/test/adv_rt_workers_test.cpp:449`, `AdvRtWorkers.RealtimePriorityRequestReportsResult`: `ctx` (`:458`) is declared
+  after `pool` (`:450`), the pool's deadline spin is 1 ms, and the test checks only `.chunks == 4`, not that no chunk was
+  late. A worker held up inside its chunk for longer than that writes to `ctx` after it was freed. Natural runs under load
+  (24 at a time): 0 of 3000, half of them without CAP_SYS_NICE. With a worker forced to stay 20 ms in its chunk (scratch
+  copy): 20 of 20, `heap-use-after-free` in `OnceFn`. The file is unchanged since 979a121.
+
+**Only after a check of the test has already failed** (a wait that timed out, an early return of `SND_REQUIRE`); from
+reading, no sanitizer run was made for them:
+
+- `jobs/test/adv_worker_pool_test.cpp`: `:84` (`gate`, `log`, `jobs`), `:135` (`c`, `done`, the cancel flags), `:207`
+  (`chain`, `slots`, `nodes`), `:254` (`s`, `jobs`, `done`), `:343` (`gate`).
+- `jobs/test/worker_pool_test.cpp`: `:56`, `:101`, `:117`, `:166`, `:190`, `:236` (gates, logs, counters after `pool`).
+- `jobs/test/job_contract_test.cpp`: the locals of the `Contract*` functions, when a wait times out after 10 s.
+- `jobs/test/adv_rt_workers_test.cpp`: `:183`, `:291`, `:336`; `jobs/test/rt_workers_test.cpp:140`;
+  `jobs/test/rt_claim_steal_test.cpp:47`; `jobs/test/indep_d43_quiescent_test.cpp:109`.
+- `io/test`: request, buffer and callback log after the scheduler: `io_adv_stress_test.cpp:405`, `:410`,
+  `io_scheduler_edge_test.cpp:197`, `:796`, `:885`, `:907`, `:950`, `io_scheduler_test.cpp:440`,
+  `default_file_system_test.cpp:199`.
+- `livelink/test/indep_v12_reply_test.cpp:311`: `link` after the fixture that stops the server; the test stops the server
+  itself at its end.
+- `tests/integration/indep_livelink_transport_test.cpp:309`: `qa`, the server's allocator, after the fixture.
+
+**Looked at and not the fault:** locals behind `snd_callbacks` / `SetCallbacks` and the physics observers (called only
+inside `Update` or a call of the test, never by `snd_destroy`); `std::thread` lambdas (they capture what was declared
+before the thread, and the test joins it); live taps (declared before the system); the hooks of the tool's `Session` (its
+destructor does not call them).
+
+### Results of this round (c93a439)
+
+- gcc 13 Debug: `100% tests passed, 0 tests failed out of 362`.
+- tool-core: `100% tests passed, 0 tests failed out of 445`.
+- clang 18 address + undefined, clang 18 thread, clang 18 Release, gcc 13 Release: the five changed binaries, one run
+  each, pass. The whole suites were not run in these four in this round; both clang sanitizer suites follow on the final
+  head.
+- Praesidium (89ebdab, `--base 979a121`): real run `error`, `inspection incomplete: check repository files, limits and
+  praesidium.json`, no `native.configuration-required`; reference run without the Tela units `passed`, 0 findings, 219
+  units, not analysed: the same seven files as in section 4.
+- Not checked in this round: the CI condition (no CAP_SYS_NICE, one core) for the changed binaries, gcc's sanitizers.

@@ -1248,10 +1248,10 @@ void SND_CALL ScaledSmoothSynth(void* user, float* const* out, std::uint32_t cha
 }
 // Sum of squares per channel of a 2D voice at `gain` over ticks [100, 200) with the device `kind` (mask 0x3).
 void StageEnergy(std::uint32_t kind, float gain, double* e0, double* e1) {
+  float g = gain;  // before the rig: the callback may be called until snd_destroy returns
   ProfRig r;
   *e0 = *e1 = -1.0;
   if (r.created != SND_OK) return;
-  float g = gain;
   SND_CHECK(Play2D(r, &ScaledSmoothSynth, &g).value != 0u);
   SND_CHECK_EQ(r.Report(kind, 0x3u), SND_OK);
   r.Tick(100);

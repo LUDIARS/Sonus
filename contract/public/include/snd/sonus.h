@@ -168,7 +168,8 @@ SND_API snd_result SND_CALL snd_set_output_profile_mode(snd_system* sys, snd_out
  * profile. INVALID_ARGUMENT: NULL, kind > VIRTUAL. */
 SND_API snd_result SND_CALL snd_select_output_profile(snd_system* sys, snd_device_kind kind, snd_id profile);
 /* Player calibration added to every profile's latency; [-1, 1] s, else INVALID_ARGUMENT. Recorded with the full
- * double (the state query returns exactly the value set). */
+ * double. The state query's latency_offset_seconds is exactly that value under policy DEVICE, and under the other
+ * policies the round-to-nearest double sum of the profile's offset and that value (D-231). */
 SND_API snd_result SND_CALL snd_set_output_latency_offset(snd_system* sys, double seconds);
 /* Any thread. State of the latest rendered block. INVALID_ARGUMENT: NULL, out->struct_size < 96. */
 SND_API snd_result SND_CALL snd_get_output_profile_state(const snd_system* sys, snd_output_profile_state* out);

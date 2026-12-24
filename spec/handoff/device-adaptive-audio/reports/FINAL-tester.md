@@ -9,7 +9,7 @@ The final results are for **6f9adc3** (b47f28d merged with ed65878, which only c
 
 ## Summary
 
-- Every fix (core-3, api-2, livelink-1, livelink-3, tooling-1, tooling-2, platform-4, items 20–23) holds against tests written from the documents. Undoing any of them fails at least one of my tests.
+- (At 41765be and b47f28d; to be measured again, see the last section.) Every fix (core-3, api-2, livelink-1, livelink-3, tooling-1, tooling-2, platform-4, items 20–23) holds against tests written from the documents. Undoing any of them fails at least one of my tests.
 - At 6f9adc3 all eight configurations are at 100 %. The real Praesidium run is `error` (the Tela units), the reference run is passed.
 - I found two light defects, F1 and F2. The adversarial review found the same two on its own. Both are fixed (items 23 and 22), and their tests are in.
 - Document points still open: D2 (whether the head-shadow constants belong to the owner's question O18), D3–D5, and the rest of D1 and D6.
@@ -242,3 +242,20 @@ The last three test files have not changed since 41765be. In the CI-condition ru
 - `UNVERIFIED(` facts themselves; the ALSA standard order; the pinna and head-shadow constants against any source.
 - The render-time and binaural figures of acceptance §7.1–§7.3 and D-236: not measured again. The §3 counts (358 / 440) are right for e609b2f and 11fe712; they are now 362 / 445 (registered 363 / 449).
 - CI.
+
+## Independent tester: after the third narrow review, T1–T6 (2026-12-24, account B)
+
+Asked for by the last section of `prompts/b-tester-FINAL-fixes.md`. Tests only, in my own files; nothing was removed or loosened. T7, the wrap tests and the new measurement of the whole mutation table are not done yet: they wait for the fixer's items 42 and 43.
+
+| # | new check (expected value from) | mutation, and the line it fails on (gcc Debug, tool-core) |
+| --- | --- | --- |
+| T1 | `CheckNumber`: before the set, `Get` shows NaN (on the bits) for a number the build refuses, else the bits the build writes into the bank; all 35 numbers, DAZ off and on (tooling-1) | `Get` without the range: tool `:140` `stageAmount 1.0000000000000002 (DAZ 0): Get shows 3f800000, expected NaN` |
+| T2 | `RetimedFadesStartFromTheCurrentValue`: the level at the start of 12 blocks after the second switch, from the formula of design.md 4.7, within 1e-4 of the plain level. The slope check stays; its comment is corrected | a fade restarts halfway to its old target: core `:660` `block 1: level 0.227380753, expected 0.246246419`; only a third slot does: `:660` `level 0.256512582` |
+| T3 | `TheSameMagnitudeWithTheOtherSignIsASwitch`: `latencyOffsetMs` 3 → −3 → 3 → −3, `transitionMs` 1000 → −1 → 1000 → −1: one count, one event, TRANSITIONING; the offset's sign and the time used follow the cell (D-228, bank-format.md) | `SameValue` ignores every sign: core `:448` `latencyOffsetMs -> -3: change_count +0, events +0` |
+| T4 | every chain runs with the default capacity and with 3 slots for 3 snapshots; two named chains end on, and leave, the last slot (design.md 4.7) | the loop leaves the last slot out: core `:303` `ends on the last slot: level 0.309359193 …` |
+| T5 | `OnlyTheFirstUnissuedStateIsKeptAndSeqZeroIsUnissued` (§9.3) | a second one replaces the first: live link `:584` `seq 6 replaced the one of seq 7`; seq 0 counts as issued: `:584` `seq 0 replaced the one of seq 7` |
+| T6 | the live-link offset test compares every published offset with the sum of D-231; the size check stays | the sum leaves the profile out: live link `:333` `policy 2, row -10 ms: published 3ff0000000000000, expected 3fefae147b000000` |
+
+At cce2575 (before the merge with the sanitizer session's test changes): gcc Debug `100% tests passed, 0 tests failed out of 362`; tool-core (gcc) `100% tests passed, 0 tests failed out of 445`; the core and live-link binaries under address + undefined (gcc): passed. Praesidium: the real run `error` (inspection incomplete, the Tela units); the reference run, never counted as passed: passed, findings 0, 218 units. The other configurations were not run as whole suites for this step.
+
+Repetitions, failures / runs (alone; 8 at once; CI condition): the core and live-link binaries in gcc Debug and in clang 18 Release, and the tool binary in tool-core (gcc): 0 / 50, 0 / 80, 0 / 30 each. **The tool binary was not run in clang 18 Release** (no such build with the tool here).
