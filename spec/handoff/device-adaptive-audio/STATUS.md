@@ -1364,7 +1364,10 @@ api の直しは 64cd501（12-04 09:16 UTC）。統括が差分を読んだ: `ap
 - 8486a16（4 回目の反証のあとの台帳）から e3b27f3 までに `spec/handoff/` の外で変わったファイル（統括が `git diff --stat` で確かめた）: テスト 5 本（`core/test/core_binaural_test.cpp`、`core/test/indep_core_binaural_info_test.cpp`、`core/test/indep_final_fixes_test.cpp`、`livelink/test/indep_final_fixes_test.cpp`、`livelink/test/livelink_v12_output_test.cpp`）、`livelink/include/snd/livelink/client.hpp`（コメント 2 か所だけ。a09a338）、文書 2 本（`spec/interface/livelink-protocol.md`、提案書）。製品のコードの行は変わっていない。4 回目の反証のあとに、動きを変える直しは無い。
 - 最後のコードの先頭 e3b27f3 で頼んだこと（12-24 13:52 UTC）: O21 の子へ clang 18 の 2 つのサニタイザの全テストと、変わった 5 本の 20 回ずつ。直しの子へ項目 53（8 構成と MinGW と Praesidium の参考の実行を回し直すので 17:00 UTC ごろまでかかる、との返事）。独立テストの子は率の表と変異の表（文書）。統括は e3b27f3 で検査（7 節）を回している。CI のための「push しない時間」は、文書が全部入ってから開ける。
 - 定期確認（12-24 13:26 UTC）: 子セッション 4 つとも、モデルは指定どおりの系列のまま。
-- 残っているもの（12-24 14:10 UTC）: e3b27f3 での統括の検査、clang 18 の 2 つのサニタイザ、項目 53（受け入れの報告の数え直し）、率の表と変異の表、CI の 5 ジョブ、`.github/` を消すコミット、PR の本文、マージ。
+- **統括の検査 e3b27f3（12-24 14:03〜14:59 UTC）**: 全部通った（7 節）。gcc Debug 368/368、ツール込み（gcc）456/456、gcc Release のビルド、MinGW のコンパイル、clang 18 のツール込み 456/456、clang 18 Release 368/368、どれも警告 0。Praesidium の実物は上限で error のまま。参考の実行は 3 分割とも `passed`（通ったとは数えない）。
+- 直しの子の途中の版（1ce3146、12-24 14:14 UTC。統括が差分を読んだ）: 受け入れの記録の文の直しだけ（main の取り込み、Web の行、Praesidium の 2 つの原因、`UNVERIFIED(` 41、O26、4 回目の反証の行、項目 49 の 1 文）。見出しに「途中」と書いてあり、3 節と 4 節の最初の表は前の先頭のもののまま。完成版は、e3b27f3 での 8 構成・MinGW・Praesidium の参考の実行が終わってから。
+- 定期確認（12-24 14:12、14:58 UTC）: 子セッション 4 つとも、モデルは指定どおりの系列のまま（直しの子は 14:12 UTC の確認で、再起動のあと同じ系列の中で版が変わっていた。オーナーにはチャットで知らせた）。
+- 残っているもの（12-24 15:05 UTC）: clang 18 の 2 つのサニタイザの報告、項目 53 の完成版、率の表と変異の表、CI の 5 ジョブ、`.github/` を消すコミット、PR の本文、マージ。
 - 定期確認（12-24 10:22、11:08 UTC）: 子セッション 4 つとも、モデルは指定どおりの系列のまま。
 
 ## 6. この環境では確かめられないこと
@@ -1778,6 +1781,14 @@ CI（前のアカウントが見届けていなかった実行。ジョブのロ
 | a09a338 | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、警告 0） |
 | a09a338 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
 | a09a338 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0） |
+| e3b27f3（**最後のコードの先頭**。コードは a09a338 に、独立テストの T9〜T12（テスト）と直しの子のコメント 3 行を足したもの。製品のコードの行は a09a338 と同じ。12-24 14:03〜14:59 UTC） | gcc Debug、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（登録 369、無効 1。522 秒） |
+| e3b27f3 | ツール込みの構成（gcc）、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（登録 460、無効 4。585 秒） |
+| e3b27f3 | gcc Release、ビルドだけ | 統括 | 通った（終了コード 0、警告 0） |
+| e3b27f3 | Praesidium（道具は無改変。基準は PR の基準 dd91f2f） | 統括 | **error**（終了コード 2、`status: error`、調べた単位なし）。診断用の実行で出たのは `native analysis unit limit` の 1 つ。指摘が出たのではなく、結果が出ない |
+| e3b27f3 | Praesidium の参考の実行（**通ったとは数えない**。基準 dd91f2f、Tela の部分を基準の版に戻した写しを 3 つに分けた。`tool/preview/cli/` の単位は写しの中で外した。写しと基準のコミットは統括の機械の中だけ） | 統括 | 3 つとも `passed`、指摘 0。分割 1: 101 単位。分割 2: 93 単位（調べられなかった: Apple の 4 つと WASAPI の 3 つ。前からのとおり）。分割 3: 56 単位。変わった `.c` / `.cpp` で単位の無いものは無い |
+| e3b27f3 | MinGW、コンパイルだけ（`sonus_platform` と `sonus`） | 統括 | 通った（終了コード 0、警告 0） |
+| e3b27f3 | clang 18、ツール込みの構成、全テスト | 統括 | `100% tests passed, 0 tests failed out of 456`（警告 0） |
+| e3b27f3 | clang 18 Release、全テスト | 統括 | `100% tests passed, 0 tests failed out of 368`（警告 0） |
 
 CI の手動の実行（ジョブのログを統括が読んだ）:
 
