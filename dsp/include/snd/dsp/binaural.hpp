@@ -19,10 +19,14 @@
 // 1.05 / 0.95 / 1.2) are those of the published form credited above, as
 // secondary sources describe it (the paper itself was not checked; no Structor
 // review record); the owner decided on 2026-12-24 to treat them like O18: kept,
-// with the origin stated (owner question O22). The task's records name no other
-// outside source (not checked independently). The other constants are
-// Sonus-defined. All of them are tuning values (FINAL O10): change them only
-// together with the analytic tests in dsp/test/binaural_test.cpp.
+// with the origin stated (owner question O22). The head radius kHeadRadiusM
+// (0.0875 m) and the speed of sound kBinauralSoundSpeed (343 m/s) are commonly
+// used textbook figures (the head radius is the average the public head models
+// use), not values Sonus chose; the pole 2c / a and the Woodworth ITD are the
+// public models' forms credited above. No paper was read for any of these; the
+// task's records name no other outside source (not checked independently). The
+// other constants are Sonus-defined. All of them are tuning values (FINAL O10):
+// change them only together with the analytic tests in dsp/test/binaural_test.cpp.
 //
 // Deliberately NOT modelled: individual HRTFs, concha / ear-canal resonance,
 // shoulder and torso reflection, room reflections, frequency-dependent ITD,
