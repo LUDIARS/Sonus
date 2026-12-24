@@ -7,8 +7,8 @@
 // parents, "all categories" row).
 //
 // Basic 3D (stage 2): EVNT.curveVolume / curveLowpass (distance curves, dB /
-// Hz) or, without a volume curve, inverse distance 1 / max(d, 1) cut to 0
-// beyond EVNT.maxDistance (if set); the cone (EVNT.coneInnerDeg / OuterDeg /
+// Hz) or, without a volume curve, inverse distance 1 / max(d, 1) faded
+// linearly to 0 over [0.8, 1] x EVNT.maxDistance (if set) and 0 beyond; the cone (EVNT.coneInnerDeg / OuterDeg /
 // OuterDb). Occlusion, Doppler and rooms are stage 3.
 #include <algorithm>
 #include <bit>
@@ -23,6 +23,9 @@ namespace snd::core {
 namespace {
 constexpr schema::SystemId kSys = schema::SystemId::EvaluateDspParams;
 constexpr float kPi = 3.14159265358979f;
+// Inverse distance fades out linearly from this fraction of EVNT.maxDistance to maxDistance,
+// so that an emitter crossing it does not jump from 1 / maxDistance to silence.
+constexpr float kMaxDistanceFadeStart = 0.8f;
 
 float Unit(float x) noexcept { return std::clamp(x, 0.0f, 1.0f); }
 
@@ -52,7 +55,10 @@ SpatialTarget SpatialAt(const Impl& im, const SpatialSample& spatial, const bk::
     result.distanceDb = EvaluateCurve(*view, volume, distance);
   } else {
     const float maxD = view->Column<bk::col::EVNT_maxDistance>()[row];
-    if (maxD > 0 && distance > maxD) result.inverse = 0;
+    if (maxD > 0 && distance > kMaxDistanceFadeStart * maxD) {
+      const float fade = (maxD - distance) / ((1 - kMaxDistanceFadeStart) * maxD);
+      result.inverse *= std::clamp(fade, 0.0f, 1.0f);
+    }
   }
   const float inner = view->Column<bk::col::EVNT_coneInnerDeg>()[row];
   const float outer = view->Column<bk::col::EVNT_coneOuterDeg>()[row];

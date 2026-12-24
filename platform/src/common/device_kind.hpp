@@ -1,4 +1,4 @@
-// Pure tables "raw OS value -> Sonus kind / transport / speaker mask" (CONTRACTS.md D-221, D-222,
+// Pure tables "raw OS value -> Sonus kind / transport / speaker mask" (CONTRACTS.md D-241, D-242,
 // D-226; WP-02 design 4). Private to the platform module; no OS header is needed: the OS glue
 // (WASAPI, Core Audio, AVAudioSession, ALSA) reads the raw values into these structs and calls
 // Map*.

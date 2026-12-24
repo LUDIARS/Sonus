@@ -135,7 +135,7 @@ SND_API snd_result SND_CALL snd_advance_output(snd_system* sys, uint32_t periods
 /* Install notification callbacks (copied). NULL clears all. Thread: owner. */
 SND_API snd_result SND_CALL snd_set_callbacks(snd_system* sys, const snd_callbacks* callbacks);
 
-/* ---- Output device, output profiles, binaural (1.3, D-220..D-239) ---- */
+/* ---- Output device, output profiles, binaural (1.3, D-225..D-244) ---- */
 /* Any thread. State as of the latest snd_update(). INVALID_ARGUMENT: NULL, out->struct_size < 184. */
 SND_API snd_result SND_CALL snd_get_output_device_info(const snd_system* sys, snd_output_device_info* out);
 /* Owner thread (else WRONG_THREAD). fn runs on the owner thread inside snd_update() when any field but

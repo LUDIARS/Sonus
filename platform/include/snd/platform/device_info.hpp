@@ -1,5 +1,5 @@
 // What a built-in output backend found out about its device (design.md 2.2, CONTRACTS.md
-// D-221..D-226).
+// D-225, D-226, D-241..D-244).
 //
 // The backend maps the OS values with the pure tables of src/common/device_kind.cpp and publishes
 // the result through PlatformOutputDevice::PublishDeviceInfo; compose (api) reads it with

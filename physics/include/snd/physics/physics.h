@@ -75,7 +75,9 @@
  *   SND_PHYSICS_RECORD_FLAG_UNKNOWN_MATERIAL, and in the stage that decided.
  * Strength (9.3): a single event of A uses A's curves and mass_a (B: B's and
  *   mass_b); a pair override or a default event uses the material and mass of
- *   the lighter object (A when equal; non-finite or negative masses count as 0).
+ *   the lighter object (A when equal). A mass that is not finite and positive (0,
+ *   negative, NaN, infinite) is an immovable object and counts as the heaviest: the
+ *   other object is chosen; both immovable: A. Such a mass is reported as 0.
  *   Impact / Break: volume = impulse_to_volume(impulse), velocity parameter =
  *   impulse_to_velocity(impulse), pitch = mass_to_pitch(mass). Slide / Roll:
  *   volume = speed_to_volume(speed), pitch = speed_to_pitch(speed). A curve with
@@ -149,7 +151,7 @@
  *
  * Footsteps (9.2): surfaces with weight > 0 (finite) are candidates; the two
  *   largest (first on ties) play. volume = weight_to_volume(w / (w1 + w2)) (in double: any
- *   finite weights)
+ *   finite weights; without a table curve sqrt(w / (w1 + w2)): equal power)
  *   (one surface: weight_to_volume(1)). Event: footstep[M][motion] ->
  *   footstep_any[M] -> footstep_default -> nothing (unknown material: straight to
  *   footstep_default). Played on `foot` (2D when the handle is 0). The motion,
@@ -431,7 +433,7 @@ typedef struct snd_physics_curves {
  *   mass_to_pitch       constant 1
  *   speed_to_volume     8 points x = 0.1 * 100^(i/7), y = 10^(dB/20), dB = -30 + 30 * i/7
  *   speed_to_pitch      constant 1
- *   weight_to_volume    identity on [0, 1]
+ *   weight_to_volume    sqrt on [0, 1] (equal power for two uncorrelated surface sounds)
  * PHYS (bank format 2.0) per material PhysCurves {t[4], cents[2], db[2]} is mapped to:
  *   impulse_to_volume   (t0, 0.25) (t1, 0.5) (t2, 0.75) (t3, 1)
  *   impulse_to_velocity (t0, 0) (t1, 1/3) (t2, 2/3) (t3, 1)   (weak / medium / strong layers)
@@ -454,7 +456,7 @@ typedef struct snd_physics_table_desc {
   snd_id default_event[SND_PHYSICS_CONTACT_KIND_COUNT];
   const snd_physics_curves* curves;         /* [N]; NULL = none */
   const snd_physics_curves* default_curves; /* table default curves; NULL = none */
-  snd_physics_curve weight_to_volume;       /* footstep weight -> volume; count 0 = identity */
+  snd_physics_curve weight_to_volume;       /* footstep weight -> volume; count 0 = sqrt */
   float impulse_threshold;                  /* the table's threshold (>= 0) */
   uint32_t reserved;
 } snd_physics_table_desc;

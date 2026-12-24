@@ -1,4 +1,4 @@
-// The C API (snd/sonus.h), output device facts (1.3, D-223..D-225). The state, the host report
+// The C API (snd/sonus.h), output device facts (1.3, D-225, D-243, D-244). The state, the host report
 // slot and the refresh are in device_info.cpp; the thread rules in device_info.hpp.
 #include <atomic>
 #include <cstring>
@@ -11,7 +11,7 @@
 
 extern "C" {
 
-// Any thread. The state as of the latest snd_update (D-223): never touches the device.
+// Any thread. The state as of the latest snd_update (D-243): never touches the device.
 snd_result snd_get_output_device_info(const snd_system* sys, snd_output_device_info* out) {
   if (sys == nullptr || out == nullptr) return SND_ERR_INVALID_ARGUMENT;
   const std::uint32_t size = out->struct_size;
@@ -24,7 +24,7 @@ snd_result snd_get_output_device_info(const snd_system* sys, snd_output_device_i
   return SND_OK;
 }
 
-// Owner thread (D-224).
+// Owner thread (D-244).
 snd_result snd_set_device_callback(snd_system* sys, snd_device_changed_fn fn, void* user) {
   if (sys == nullptr) return SND_ERR_INVALID_ARGUMENT;
   if (std::this_thread::get_id() != sys->owner) return SND_ERR_WRONG_THREAD;

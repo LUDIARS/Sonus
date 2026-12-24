@@ -1,4 +1,4 @@
-// Output device facts (1.3, CONTRACTS.md D-223..D-226). See device_info.hpp for the thread rules.
+// Output device facts (1.3, CONTRACTS.md D-225, D-226, D-243, D-244). See device_info.hpp for the thread rules.
 #include "device_info.hpp"
 
 #include <bit>

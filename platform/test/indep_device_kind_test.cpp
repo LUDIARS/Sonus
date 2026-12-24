@@ -1,4 +1,4 @@
-// Independent tests of the pure device tables (CONTRACTS.md D-221..D-226, seam S1, WP-02 design 2 and
+// Independent tests of the pure device tables (CONTRACTS.md D-225, D-226, D-241..D-244, seam S1, WP-02 design 2 and
 // 4), written from the design and from the operating systems' own definitions, not from the
 // implementation. Rule under test: a value that no table row names is UNKNOWN (kind 0, transport 0,
 // mask 0); the form of a device is never inferred.

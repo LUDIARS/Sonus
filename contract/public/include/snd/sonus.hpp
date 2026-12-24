@@ -120,7 +120,7 @@ enum class OutputKind : std::uint32_t {
   Manual = SND_OUTPUT_MANUAL,
 };
 
-// 1.3 (D-221, D-222): output device facts (snd_output_device_info).
+// 1.3 (D-241, D-242): output device facts (snd_output_device_info).
 enum class DeviceKind : std::uint32_t {
   Unknown = SND_DEVICE_KIND_UNKNOWN,
   BuiltinSpeaker = SND_DEVICE_KIND_BUILTIN_SPEAKER,
@@ -285,7 +285,7 @@ using Timing = snd_timing;
 using Callbacks = snd_callbacks;
 using UserBufferDesc = snd_user_buffer_desc;
 using InputDesc = snd_input_desc;
-// 1.3 (D-223..D-236): caller-sized structs; use the Make* helpers below (zero + struct_size).
+// 1.3 (D-225..D-236, D-243, D-244): caller-sized structs; use the Make* helpers below (zero + struct_size).
 using OutputDeviceInfo = snd_output_device_info;
 using OutputDeviceReport = snd_output_device_report;
 using DeviceChangedFn = snd_device_changed_fn;
@@ -416,7 +416,7 @@ struct Config {
   SND_CONFIG_TOP_1_2_HOST(SND_CONFIG_CPP_FIELD)  // contract 1.2 (fileSystemRoot, outputKind; D-102, D-103)
   SND_CONFIG_TOP_S3_VOICE_FX(SND_CONFIG_CPP_FIELD)  // stage 3 (maxVoiceEffects .. voiceEffectSettings; D-132)
   SND_CONFIG_TOP_S3_SPATIAL(SND_CONFIG_CPP_FIELD)
-  SND_CONFIG_TOP_1_3(SND_CONFIG_CPP_FIELD)  // contract 1.3 (outputProfileMode .. outputDownmix; D-220)
+  SND_CONFIG_TOP_1_3(SND_CONFIG_CPP_FIELD)  // contract 1.3 (outputProfileMode .. outputDownmix; D-240)
   MemoryConfig memory;
   CommandsConfig commands;
   JobsConfig jobs;
@@ -525,7 +525,7 @@ inline Result SetCallbacks(System* sys, const Callbacks* callbacks) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// Output device, output profiles, binaural (1.3, D-220..D-239)
+// Output device, output profiles, binaural (1.3, D-225..D-244)
 // ---------------------------------------------------------------------------
 inline Result GetOutputDeviceInfo(const System* sys, OutputDeviceInfo* out) noexcept {
   return detail::R(snd_get_output_device_info(sys, out));

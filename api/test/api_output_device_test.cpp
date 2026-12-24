@@ -1,4 +1,4 @@
-// 1.3 output device facts through the C API (D-223..D-226): the query, the device-changed callback,
+// 1.3 output device facts through the C API (D-225, D-226, D-243, D-244): the query, the device-changed callback,
 // the host report, the latency refresh and the built-in (PLATFORM) path with a fake backend.
 #include <algorithm>
 #include <atomic>
@@ -856,6 +856,25 @@ SND_TEST(ApiOutputDevice, PlatformPathNeverPublished) {
   SND_CHECK_EQ(i.speaker_layout, SND_SPEAKER_LAYOUT_UNKNOWN);
   SND_CHECK_EQ(i.name[0], '\0');
   const snd_output_device_report rep = Report(SND_DEVICE_KIND_HDMI, 0x3u, "Host");
+  SND_CHECK_EQ(snd_report_output_device(p.sys, &rep), SND_ERR_UNSUPPORTED);
+}
+
+// The Web Audio backend (D-220) is one of Sonus's own backends that never publishes: the browser
+// does not name the device, so everything it could say stays unknown.
+SND_TEST(ApiOutputDevice, WebAudioBackendIsPlatformAndUnknown) {
+  apitest::FakeDeviceSetup setup;
+  setup.backend = snd::platform::OutputBackend::WebAudio;
+  PlatformSystem p(&setup);
+  SND_REQUIRE_EQ(p.created, SND_OK);
+  const snd_output_device_info i = Info(p.sys);
+  SND_CHECK_EQ(i.source, SND_DEVICE_INFO_SOURCE_PLATFORM);
+  SND_CHECK_EQ(i.kind, SND_DEVICE_KIND_UNKNOWN);
+  SND_CHECK_EQ(i.transport, SND_DEVICE_TRANSPORT_UNKNOWN);
+  SND_CHECK_EQ(i.speaker_layout, SND_SPEAKER_LAYOUT_UNKNOWN);
+  SND_CHECK_EQ(i.speaker_mask, 0u);
+  SND_CHECK_EQ(i.name[0], '\0');
+  SND_CHECK_EQ(i.flags & SND_DEVICE_INFO_LATENCY_REPORTED, 0u);
+  const snd_output_device_report rep = Report(SND_DEVICE_KIND_HEADPHONES, 0x3u, "Host");
   SND_CHECK_EQ(snd_report_output_device(p.sys, &rep), SND_ERR_UNSUPPORTED);
 }
 

@@ -1,4 +1,4 @@
-// Independent tests of SanitizeDeviceName (seam S1, CONTRACTS.md D-224, WP-02 design 3), written from
+// Independent tests of SanitizeDeviceName (seam S1, CONTRACTS.md D-244, WP-02 design 3), written from
 // the design's rules and from the Unicode definition of well-formed UTF-8 (The Unicode Standard,
 // chapter 3.9, table 3-7 "Well-Formed UTF-8 Byte Sequences"), not from the implementation.
 //

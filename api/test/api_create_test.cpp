@@ -373,7 +373,7 @@ SND_TEST(ApiCreate, LiveLinkOffMeansNoServerAndNoExtraThread) {
   SND_CHECK_EQ(limit.load(), 1);
 }
 
-// 1.3 (D-220, F13): the layout before 1.3 is recognised by its sizeof; its tail padding is not read,
+// 1.3 (D-240, F13): the layout before 1.3 is recognised by its sizeof; its tail padding is not read,
 // and every shorter layout gets profiles OFF, no binaural voices and no bridge downmix.
 SND_TEST(ApiCreate, PreOneThreeLayoutBySizeofGetsProfilesOff) {
   using snd::compose::kConfigEndPre13;
@@ -410,7 +410,7 @@ SND_TEST(ApiCreate, PreOneThreeLayoutBySizeofGetsProfilesOff) {
   SND_CHECK_EQ(snd::compose::ValidateConfig(norm, false), SND_OK);
 }
 
-// 1.3 (D-220, O11): the 1.2 layout with the host fields (request B-3) is accepted by its sizeof.
+// 1.3 (D-240, O11): the 1.2 layout with the host fields (request B-3) is accepted by its sizeof.
 SND_TEST(ApiCreate, OneTwoHostLayoutBySizeofGetsStageThreeDefaults) {
   using snd::compose::kConfigEnd12Host;
   using snd::compose::kConfigSize12Host;

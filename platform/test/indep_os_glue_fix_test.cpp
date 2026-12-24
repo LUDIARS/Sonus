@@ -15,7 +15,7 @@
 //          reopenOnLoss: re-open the same device)
 //  [d226]  spec/interface/CONTRACTS.md D-226 as extended in ffb5c14 ("infoRefreshMaxNs に数えるのは、
 //          動いているストリームでの読み直しだけ")
-//  [d221]  spec/interface/CONTRACTS.md D-221 (BLUETOOTH and EXTERNAL_DAC are connection classes; the
+//  [d241]  spec/interface/CONTRACTS.md D-241 (BLUETOOTH and EXTERNAL_DAC are connection classes; the
 //          form is unknown; never filled by a guess)
 //  [s2]    FINAL.md section 2, seam S2 (publish only after the open / re-open succeeded, before the
 //          CHANGED that announces it; infoRefreshMaxNs = "longest endpoint re-read on a running stream")
@@ -711,7 +711,7 @@ SND_TEST(IndepOsGlueFixWasapi, FailedPropertyReReadGivesTheLeastSpecificKindTheK
   // [d6]: the property-only re-read resets the store fields; when its reads fail, the kind is the least
   // specific value the kept facts (bus, KSJACK) allow: bus USB -> EXTERNAL_DAC (row 15 "else bus Usb ->
   // EXTERNAL_DAC", transport USB), bus Bluetooth / Bluetooth LE -> BLUETOOTH (row 4, transport by bus);
-  // never a shaped kind (headphones, headset, speaker) [d221]. Layout UNKNOWN (speakers read failed).
+  // never a shaped kind (headphones, headset, speaker) [d241]. Layout UNKNOWN (speakers read failed).
   const WinCase cases[] = {
       {5u, WinJack::Headset, WinBus::Usb, SND_DEVICE_KIND_HEADSET, SND_DEVICE_KIND_EXTERNAL_DAC, SND_DEVICE_TRANSPORT_USB},
       {3u, WinJack::Headphones, WinBus::Usb, SND_DEVICE_KIND_HEADPHONES, SND_DEVICE_KIND_EXTERNAL_DAC,

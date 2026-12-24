@@ -89,7 +89,7 @@ SND_TEST(IndepCreate, StructSizeSweep) {
     // The 1.2 layout before the host fields (D-102 / D-103) is a known layout end too; it is
     // checked by IndepHostOutput.Defect_EarlierOneTwoStructSizeGetsTheHostDefaults.
     if (size == offsetof(snd_config, file_system_root)) continue;
-    // 1.3 (D-220): the 1.2-host and pre-1.3 layouts are accepted by their sizeof as well.
+    // 1.3 (D-240): the 1.2-host and pre-1.3 layouts are accepted by their sizeof as well.
     const bool want = size == kConfigSize10 || size == kConfigSize11 || size == snd::compose::kConfigSize12Host ||
                       size == snd::compose::kConfigSizePre13 || size >= sizeof(snd_config);
     SND_CHECK_MSG((r == SND_OK) == want, "struct_size %llu -> %d", static_cast<unsigned long long>(size), r);

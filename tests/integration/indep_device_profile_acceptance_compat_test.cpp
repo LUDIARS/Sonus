@@ -1,6 +1,6 @@
 // Independent acceptance test of WP-12, subject "compatibility": a game built against the header before 1.3
 // (row OldConfigIsUntouched of the WP-12 brief's table). Expectations:
-//  - CONTRACTS.md D-220, FINAL F13 / §1.6: a shorter accepted snd_config layout (kConfigSizePre13 among them) gets
+//  - CONTRACTS.md D-240, FINAL F13 / §1.6: a shorter accepted snd_config layout (kConfigSizePre13 among them) gets
 //    output_profile_mode OFF, max_binaural_voices 0 and output_downmix 0, so its sound is bit-for-bit today's: the
 //    same commands with and without device reports give the same captured audio, bit for bit;
 //  - sonus.h: reports are still accepted and reach the device info (the query and the callback work for every
@@ -15,7 +15,7 @@
 // ---- Shared scaffolding of the WP-12 independent acceptance tests (the same text in each of the five files:
 // a shared header would be analysed by Praesidium under another unit's include paths) ----
 // Written from the WP-12 brief's table (wp/WP-12-docs-acceptance.md section 1), the public headers
-// (snd/sonus.h, snd/types.h), CONTRACTS.md D-220..D-239 and spec/interface/project-format.md
+// (snd/sonus.h, snd/types.h), CONTRACTS.md D-225..D-244 and spec/interface/project-format.md
 // ("outputProfile"), not from the implementation or the implementer's acceptance test.
 //
 // The project is built in memory by the buildtool (no file on disk, no external data). It has two banks so

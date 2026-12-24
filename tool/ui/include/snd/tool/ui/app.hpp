@@ -45,6 +45,7 @@ struct Workspace {
   IPreviewEngine* preview = nullptr;    // the preview engine (Frame pumps it)
   AuditionRouter* audition = nullptr;   // auditions (3D, music transitions, events)
   ReplayService* replay = nullptr;      // replays and bug reports (services.hpp)
+  SuggestService* suggest = nullptr;    // the sound-effect suggester's runtime (services.hpp)
 };
 
 struct AppDesc {

@@ -1,4 +1,4 @@
-// Pure tables "raw OS value -> Sonus kind / transport / speaker mask" (CONTRACTS.md D-221, D-222,
+// Pure tables "raw OS value -> Sonus kind / transport / speaker mask" (CONTRACTS.md D-241, D-242,
 // D-226). See device_kind.hpp. Constants that could not be checked against a header or document
 // available where this was written are marked UNVERIFIED(...): the acceptance report lists them.
 #include "common/device_kind.hpp"
@@ -95,7 +95,7 @@ std::uint32_t SpeakerCount(std::uint32_t mask) noexcept {
 }
 
 std::uint32_t SpeakerLayoutFromMask(std::uint32_t mask, std::uint32_t flags) noexcept {
-  // Classification by the exact bed (D-222): a channel count never makes a layout.
+  // Classification by the exact bed (D-242): a channel count never makes a layout.
   if ((flags & kDeviceInfoMaskUndefined) != 0u) return SND_SPEAKER_LAYOUT_OTHER;
   if (mask == 0u) return SND_SPEAKER_LAYOUT_UNKNOWN;
   const std::uint32_t bed =
@@ -367,7 +367,7 @@ constexpr FourCCRow kMacTransportRows[] = {
     {FourCC('g', 'r', 'u', 'p'), SND_DEVICE_KIND_VIRTUAL, SND_DEVICE_TRANSPORT_VIRTUAL},  // aggregate
     {FourCC('v', 'i', 'r', 't'), SND_DEVICE_KIND_VIRTUAL, SND_DEVICE_TRANSPORT_VIRTUAL},
 };
-// (1) also a USB headset or headphones: the form is not reported (EXTERNAL_DAC, D-221); the same for
+// (1) also a USB headset or headphones: the form is not reported (EXTERNAL_DAC, D-241); the same for
 //     Thunderbolt / FireWire / PCI. (2) form unknown: IOBluetooth would raise a privacy prompt.
 
 constexpr std::uint32_t kMacBuiltIn = FourCC('b', 'l', 't', 'n');
@@ -568,7 +568,7 @@ DeviceInfo MapAlsaEndpoint(const AlsaEndpointRaw& raw) noexcept {
   // PCM "IEC958..." was not checked (no kernel source, no hardware here).
   if (hw && StartsWith(pcmId, "HDMI")) return Make(kHdmi, 0u, hwCut, hwName);
   if (hw && StartsWith(pcmId, "IEC958")) return Make(kSpdif, 0u, hwCut, hwName);
-  // A USB interface, form not reported (EXTERNAL_DAC, D-221).
+  // A USB interface, form not reported (EXTERNAL_DAC, D-241).
   if (hw && usbCard) return Make(kUsb, 0u, hwCut, hwName);
   return Make(kUnknownRow, 0u, hwCut, hwName);
 }

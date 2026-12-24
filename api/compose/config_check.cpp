@@ -32,7 +32,7 @@ snd_result NormalizeConfig(const snd_config* in, snd_config* out) noexcept {
   snd_config_init(out);  // defaults for the fields a shorter struct does not have
   std::memcpy(static_cast<void*>(out), in, copy);
   if (size < sizeof(snd_config)) {
-    // 1.3 (F13, D-220): a game built against an earlier header keeps the sound it had.
+    // 1.3 (F13, D-240): a game built against an earlier header keeps the sound it had.
     out->output_profile_mode = SND_OUTPUT_PROFILE_OFF;
     out->max_binaural_voices = 0u;
     out->output_downmix = 0u;

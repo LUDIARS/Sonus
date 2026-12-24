@@ -116,7 +116,7 @@ typedef uint32_t snd_output_kind;
   X(file_system_root, fileSystemRoot, const char*, const char*, NULL)                             \
   X(output_kind, outputKind, snd_output_kind, ::snd::OutputKind, SND_OUTPUT_PLATFORM)
 
-/* Top level, added in stage 3 (coverage, D-132; contract 1.3 (D-220)).
+/* Top level, added in stage 3 (coverage, D-132; contract 1.3 (D-240)).
  * Stored at the END of snd_config (after the 1.2 host fields): a shorter struct gets the
  * defaults. Heavy voice effects (7 "再生単位のフィルタ"): a fixed pool allocated at
  * snd_create (MemTag::DspPool) of max_voice_effects slots of voice_effect_bytes each.
@@ -142,7 +142,7 @@ typedef uint32_t snd_output_kind;
   X(doppler_factor, dopplerFactor, float, float, 1.0f) \
   X(speed_of_sound, speedOfSound, float, float, 343.0f)
 
-/* Top level, added in contract 1.3 (D-220, D-228, D-232, D-236): output profiles, binaural
+/* Top level, added in contract 1.3 (D-240, D-228, D-232, D-236): output profiles, binaural
  * rendering and the bridge downmix. Stored at the END of snd_config (after the stage-3
  * fields). A config whose struct_size is an accepted shorter layout (1.0, 1.1, first 1.2,
  * 1.2 with the host fields, or the layout before 1.3) does NOT get the defaults of the first,
@@ -308,7 +308,7 @@ typedef struct snd_config {
   /* --- stage 3 (coverage): voice effects (D-132) --- */
   SND_CONFIG_TOP_S3_VOICE_FX(SND_CONFIG_C_FIELD)
   SND_CONFIG_TOP_S3_SPATIAL(SND_CONFIG_C_FIELD)
-  /* --- contract 1.3 (D-220): output profiles, binaural, bridge downmix --- */
+  /* --- contract 1.3 (D-240): output profiles, binaural, bridge downmix --- */
   SND_CONFIG_TOP_1_3(SND_CONFIG_C_FIELD)
 } snd_config;
 

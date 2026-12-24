@@ -34,7 +34,20 @@ snd_add_module(tool
     src/recording_report.cpp
     src/preview.cpp
     src/live_sync.cpp
-    src/output_profile_editor.cpp)
+    src/output_profile_editor.cpp
+    # The sound-effect suggester (snd/tool/suggest/*): recipes, words, features, fitting.
+    src/suggest/patch_spec.cpp
+    src/suggest/recipe.cpp
+    src/suggest/recipes_noise.cpp
+    src/suggest/recipes_tonal.cpp
+    src/suggest/recipes_texture.cpp
+    src/suggest/text_query.cpp
+    src/suggest/knob_tools.cpp
+    src/suggest/text_suggest.cpp
+    src/suggest/features.cpp
+    src/suggest/audio_fit.cpp
+    src/suggest/project_insert.cpp
+    src/suggest/suggest_session.cpp)
 # The public headers use C++20 (defaulted operator== in edit_history / project /
 # recording_file.hpp): a C++17 host gets cxx_std_20 for the files that include them.
 target_compile_features(sonus_tool INTERFACE cxx_std_20)
@@ -75,6 +88,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/music_view.cpp
   ui/src/material_view.cpp
   ui/src/patch_view.cpp
+  ui/src/suggest_view.cpp
   ui/src/replay_view.cpp
   ui/src/link_view.cpp
   ui/src/app.cpp
@@ -87,7 +101,7 @@ target_link_libraries(sonus_tool_ui PUBLIC sonus_tool sonus_buildtool sonus_cont
 
 # --- sonus_tool_ui_replay: the replay screen's ReplayService over Sonus::tool_preview (the preview
 # library composes the runtime; the UI library itself stays on the tool's core).
-add_library(sonus_tool_ui_replay STATIC ui/src/replay_service.cpp)
+add_library(sonus_tool_ui_replay STATIC ui/src/replay_service.cpp ui/src/suggest_service.cpp)
 snd_apply_options(sonus_tool_ui_replay)
 target_link_libraries(sonus_tool_ui_replay PUBLIC sonus_tool_ui PRIVATE sonus_tool_preview)
 
@@ -95,6 +109,14 @@ target_link_libraries(sonus_tool_ui_replay PUBLIC sonus_tool_ui PRIVATE sonus_to
 # macOS (Tela::MacOS). The host files call Tela's throwing API and are the only Sonus
 # code compiled with exceptions (they catch everything at the boundary).
 set(_tool_app_sources app/main.cpp app/options.cpp app/host_headless.cpp)
+# The host files call Tela's throwing API: exceptions on for them. GCC / Clang take -fexceptions
+# (the rest of Sonus builds with -fno-exceptions); MSVC-style front ends (cl, clang-cl) already have
+# exceptions from CMAKE_CXX_FLAGS (/EHsc, SonusOptions.cmake) and reject -fexceptions.
+if(MSVC)
+  set(_tool_host_eh "")
+else()
+  set(_tool_host_eh "-fexceptions")
+endif()
 add_executable(sonus-tool ${_tool_app_sources})
 snd_apply_options(sonus-tool)
 target_link_libraries(sonus-tool PRIVATE sonus_tool_ui sonus_tool_ui_replay sonus_tool_preview sonus_tool sonus_platform)
@@ -103,7 +125,7 @@ if(WIN32)
     message(FATAL_ERROR "sonus-tool on Windows needs Tela built with -DTELA_BUILD_WINDOWS=ON (Tela::Windows)")
   endif()
   target_sources(sonus-tool PRIVATE app/host_windows.cpp)
-  set_source_files_properties(app/host_windows.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+  set_source_files_properties(app/host_windows.cpp PROPERTIES COMPILE_OPTIONS "${_tool_host_eh}")
   target_compile_definitions(sonus-tool PRIVATE SND_TOOL_HOST_WINDOWS=1 UNICODE _UNICODE NOMINMAX)
   target_link_libraries(sonus-tool PRIVATE Tela::Windows user32)
 elseif(APPLE)
@@ -121,7 +143,7 @@ endif()
 # it the CPU compositor draws everything but the text.
 if(TARGET Tela::Pictor)
   target_sources(sonus-tool PRIVATE app/pictor_text.cpp)
-  set_source_files_properties(app/pictor_text.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+  set_source_files_properties(app/pictor_text.cpp PROPERTIES COMPILE_OPTIONS "${_tool_host_eh}")
   target_compile_definitions(sonus-tool PRIVATE SND_TOOL_HAVE_PICTOR=1)
   target_link_libraries(sonus-tool PRIVATE Tela::Pictor)
 endif()

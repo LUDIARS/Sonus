@@ -1,12 +1,12 @@
 // Independent tests of the output device query, the device-changed callback, the host report and the
-// latency refresh (contract 1.3, WP-05; CONTRACTS.md D-223..D-226; FINAL.md F1, F2, F14, §1.1, §1.3, §2 S1-S4).
+// latency refresh (contract 1.3, WP-05; CONTRACTS.md D-225, D-226, D-243, D-244; FINAL.md F1, F2, F14, §1.1, §1.3, §2 S1-S4).
 // Written from the header comments of snd_get_output_device_info / snd_set_device_callback /
-// snd_report_output_device (sonus.h), the types.h comments, D-223..D-226, the WP-05 brief ("Attack surface for
+// snd_report_output_device (sonus.h), the types.h comments, D-225, D-226, D-243, D-244, the WP-05 brief ("Attack surface for
 // the independent tester") and the WP-02 sanitiser and Android rules (as amended in STATUS.md 5), before
 // reading the implementation or the implementer's tests. Expected values come from those texts.
 // Properties:
 //  Q1 query: INVALID_ARGUMENT for NULL sys / out and struct_size below 184, nothing written; a larger caller
-//     struct is filled up to 184 bytes only, struct_size stays as the caller set it; any thread (D-223, F14).
+//     struct is filled up to 184 bytes only, struct_size stays as the caller set it; any thread (D-243, F14).
 //  Q2 state at create: source NONE for a game device / SILENT / MANUAL, kind UNKNOWN, name "", channels and
 //     rate of the device, render_channels = output_channels (0 -> 2), latency = the device's, change_count 0.
 //  R1 report: INVALID_ARGUMENT for each listed condition, one at a time, nothing changes; boundaries accepted;
@@ -285,7 +285,7 @@ float StatsLatency(const snd_system* sys) {
 }  // namespace
 
 // ================================================================================================
-// Q1: query struct_size rules (D-223, F14)
+// Q1: query struct_size rules (D-243, F14)
 // ================================================================================================
 
 SND_TEST(IndepOutputDevice, QueryRejectsNullAndShortStructsWithoutWriting) {

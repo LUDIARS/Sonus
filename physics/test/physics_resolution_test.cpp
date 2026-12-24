@@ -16,6 +16,7 @@ using namespace phystest;
 namespace {
 
 constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+constexpr float kInf = std::numeric_limits<float>::infinity();
 
 struct Fixture {
   explicit Fixture(snd_physics_config cfg) {
@@ -179,14 +180,27 @@ SND_TEST(PhysicsResolution, StrengthCurvesAndTheLighterObjectRule) {
   SND_REQUIRE_EQ(p.size(), 1u);
   SND_CHECK_NEAR(p[0].r.volume, 0.55f, 1e-6f);
   SND_CHECK_NEAR(p[0].r.pitch, 1.55f, 1e-6f);
-  // A NaN mass counts as 0: that object is the lighter one.
+  // A mass that is not finite and positive is immovable (the heaviest): the other object (A,
+  // material 1, 6 kg: the default volume, built-in pitch) is heard, for NaN, infinite, 0 and
+  // negative masses alike.
+  float x = 40.0f;  // a new place per hit (no cooldown)
+  for (float immovable : {kNan, kInf, 0.0f, -1.0f}) {
+    rec.Clear();
+    SND_CHECK_EQ(f.Submit({Contact(SND_CONTACT_IMPACT, 1, 2, 1, 0, x, 0, 0, 5.0f, 2.0f, 6.0f, immovable)}), SND_OK);
+    x += 10.0f;
+    p = rec.Of(SND_PHYSICS_RECORD_PLAY);
+    SND_REQUIRE_EQ(p.size(), 1u);
+    SND_CHECK_EQ(p[0].r.mass, 6.0f);
+    SND_CHECK_EQ(p[0].r.volume, 0.5f);
+    SND_CHECK_EQ(p[0].r.pitch, 1.0f);
+  }
+  // Both immovable: A, reported with mass 0 (material 1: the default volume).
   rec.Clear();
-  SND_CHECK_EQ(f.Submit({Contact(SND_CONTACT_IMPACT, 1, 2, 1, 0, 40, 0, 0, 5.0f, 2.0f, 6.0f, kNan)}), SND_OK);
+  SND_CHECK_EQ(f.Submit({Contact(SND_CONTACT_IMPACT, 1, 2, 1, 0, x, 0, 0, 5.0f, 2.0f, kInf, 0.0f)}), SND_OK);
   p = rec.Of(SND_PHYSICS_RECORD_PLAY);
   SND_REQUIRE_EQ(p.size(), 1u);
   SND_CHECK_EQ(p[0].r.mass, 0.0f);
-  SND_CHECK_NEAR(p[0].r.volume, 0.55f, 1e-6f);  // B is material 0 here
-  SND_CHECK_EQ(p[0].r.pitch, 2.0f);             // mass 0 is left of the first point
+  SND_CHECK_EQ(p[0].r.volume, 0.5f);
   // Curve values out of their meaning are refused: volume y in [0, 1000], pitch y in
   // [1/16, 16], velocity |y| <= 1e6; the bounds themselves are fine (and reach the record).
   {
