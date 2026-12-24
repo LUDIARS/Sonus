@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -100,13 +101,15 @@ Tuple Of(const Info& i) {
 // on only after each reader has completed a read that started after the previous block was published (bounded,
 // named failure), so the reads are spread over every block.
 //
-// That alone does not make a read overlap a write (the write of the values is a few stores inside a whole block): in
-// an optimised build a run could pass without one. So the readers read in bursts with nothing but the store of the
-// copy between two reads, and count the hits: two neighbouring reads of one burst with different tuples, i.e. a write
-// that came between the start of the one and the end of the other. After its blocks the writer goes on until every
-// reader has kMinHits (bounded in time, named failure) and the scene has lasted minTime: only a few of the hits catch
-// the write half done (its stores go to one cache line), so a machine that is quick with the blocks writes more of
-// them, and a slow one is not held to a larger number.
+// That alone does not make a read overlap a write (the write of the values is a few stores inside a whole block): in an
+// optimised build a run could pass without one. So the readers read in bursts and count the hits: two neighbouring
+// reads of one burst with different tuples, i.e. a write that came between the start of the one and the end of the
+// other. A hit is not yet a read that overlapped the write; the test cannot see those. Each read is constructed in its
+// place in the burst: a copy of the returned value between two reads made a torn read of a product without the retry
+// many times rarer in an optimised build (measured, reports/FINAL-tester.md, T10). After its blocks the writer goes on
+// until every reader has kMinHits (bounded in time, named failure) and the scene has lasted minTime: only a few of the
+// hits catch the write half done (its stores go to one cache line), so a machine that is quick with the blocks writes
+// more of them, and a slow one is not held to a larger number.
 namespace {
 
 struct Scene {
@@ -178,7 +181,9 @@ void RunReaders(const Scene& sc) {
     std::vector<Info> burst(kBurst);
     while (!stop.load(std::memory_order_acquire)) {
       const std::uint64_t at = published.load(std::memory_order_acquire);
-      for (std::uint32_t n = 0; n < kBurst; ++n) burst[n] = h.sys->GetBinauralInfo();
+      for (std::uint32_t n = 0; n < kBurst; ++n) {
+        ::new (static_cast<void*>(&burst[n])) Info(h.sys->GetBinauralInfo());  // in place: no copy, see above
+      }
       std::uint64_t hit = 0;
       for (std::uint32_t n = 0; n < kBurst; ++n) {
         const Info& i = burst[n];
