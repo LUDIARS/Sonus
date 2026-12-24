@@ -74,7 +74,8 @@ struct Tap {
 };
 
 struct Rig {
-  explicit Rig(const snd_config& config) : cfg(config) {
+  // snapshotSlots: the capacity of snapshot slots; 0 = the default.
+  explicit Rig(const snd_config& config, std::uint32_t snapshotSlots = 0) : cfg(config) {
     kinds.kinds[static_cast<int>(snd::SourceKind::Sample)] = &sample;
     kinds.kinds[static_cast<int>(snd::SourceKind::Oscillator)] = &osc;
     snd::core::CoreDesc d;
@@ -84,6 +85,7 @@ struct Rig {
     d.jobs = &jobs;
     d.bankFileSystem = &fs;
     d.rtWorkerRealtimePriority = false;
+    if (snapshotSlots != 0u) d.limits.maxSnapshots = snapshotSlots;
     d.liveTap.user = &tap;
     d.liveTap.event = [](void* u, const snd::notify::EventRecord& r) noexcept {
       if (r.type == static_cast<std::uint16_t>(snd::notify::EventType::OutputProfile)) ++static_cast<Tap*>(u)->events;
@@ -259,8 +261,8 @@ float ExpectedRatio(int snap) {
 // the one that clears the flag. Two blocks are left out for that (the old fades went on for hundreds).
 constexpr std::uint32_t kGrace = 2;
 
-void RunChain(const Chain& c) {
-  Rig r(Cfg());
+void RunChainWith(const Chain& c, std::uint32_t snapshotSlots) {
+  Rig r(Cfg(), snapshotSlots);
   SND_REQUIRE_EQ(r.created, SND_OK);
   std::vector<P::Candidate> rows;
   for (std::uint32_t i = 0; i < c.profs.size(); ++i) rows.push_back(RowOf(c.profs[i], i));
@@ -300,6 +302,12 @@ void RunChain(const Chain& c) {
   const float want = plain * ExpectedRatio(last.snap);
   SND_CHECK_MSG(std::fabs(r.all[from] - want) < 1e-4f * plain, "%s: level %.9g after the last switch, expected %.9g",
                 c.name, double(r.all[from]), double(want));
+}
+
+// With the default capacity, and with exactly as many slots as the scene has snapshots: S3 is then in the last slot.
+void RunChain(const Chain& c) {
+  RunChainWith(c, 0u);
+  RunChainWith(c, 3u);
 }
 
 constexpr std::uint32_t kKinds[6] = {SND_DEVICE_KIND_SPEAKERS, SND_DEVICE_KIND_LINE_OUT, SND_DEVICE_KIND_SPDIF,
@@ -411,6 +419,47 @@ SND_TEST(IndepFinalFixesCore, SubnormalsAreValuesNotZeros) {
   if (!ran) snd::test::Note("no denormal control on this CPU: not run");
 }
 
+// The same magnitude with the other sign is another value: a switch each time (D-228: a change of the resolved fields).
+// transitionMs below 0 means "not authored" (bank-format.md): the create-time setting is used instead of the row's time.
+SND_TEST(IndepFinalFixesCore, TheSameMagnitudeWithTheOtherSignIsASwitch) {
+  namespace c = bf::col;
+  struct Case {
+    const char* name;
+    std::uint32_t column;
+    float first, second;
+    float transitionMs, offsetMs;  // of the bank's row (its column holds `first`)
+  };
+  const Case cases[] = {{"latencyOffsetMs", c::OPRF_latencyOffsetMs, 3.0f, -3.0f, 20.0f, 3.0f},
+                        {"transitionMs", c::OPRF_transitionMs, 1000.0f, -1.0f, 1000.0f, 0.0f}};
+  for (const Case& x : cases) {
+    snd_config cfg = Cfg();
+    cfg.output_profile_transition_ms = 100.0f;
+    Rig r(cfg);
+    SND_REQUIRE_EQ(r.created, SND_OK);
+    r.Load("rows", RowBank(0.5f, x.transitionMs, x.offsetMs));
+    r.Dev(SND_DEVICE_KIND_HEADPHONES);
+    r.Steps(2);
+    INDEP_REQUIRE_MSG(r.S().profile == HashId("Row"), "the row is not selected");
+    SND_REQUIRE(r.Settle() >= 0);
+    std::uint32_t count = r.S().change_count, events = r.tap.events;
+    for (float v : {x.second, x.first, x.second}) {
+      r.Write(x.column, v);
+      const snd_output_profile_state s = r.S();
+      SND_CHECK_MSG(s.change_count == count + 1u && r.tap.events == events + 1u, "%s -> %g: change_count +%u, events +%u", x.name,
+                    double(v), s.change_count - count, r.tap.events - events);
+      SND_CHECK_MSG((s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u, "%s -> %g: no TRANSITIONING", x.name, double(v));
+      if (x.column == c::OPRF_latencyOffsetMs) {
+        SND_CHECK_NEAR(s.latency_offset_seconds, double(v) / 1000.0, 1e-9);
+      } else {
+        SND_CHECK_NEAR(double(s.transition_seconds), v < 0.0f ? 0.1 : 1.0, 1e-6);
+      }
+      count = s.change_count;
+      events = r.tap.events;
+      SND_REQUIRE(r.Settle() >= 0);
+    }
+  }
+}
+
 // The published stage_amount has the bits of the cell after a write that only flips its sign, in both directions, and
 // that write is still no switch (item 21: a recording started afterwards holds the cell, so its replay must agree).
 SND_TEST(IndepFinalFixesCore, ASignOnlyWriteIsPublishedWithTheBitsOfTheCell) {
@@ -486,6 +535,10 @@ SND_TEST(IndepFinalFixesCore, NamedChainsSettleWithTheLastSwitch) {
        {{k[0], -1, kLong}, {k[1], 0, kLong}, {k[2], 1, kLong}, {k[3], 1, kShort}}, {1, 2, 1, 0, 3}, {0, 20, 25, 30, 35}},
       {"A(S1) -> S2 long -> S3 long -> S1 at the shortest fade",
        {{k[0], 0, 0.0f}, {k[1], 1, kLong}, {k[2], 2, kLong}}, {1, 2, 0}, {0, 3, 3}},
+      {"A(S1) -> S2 long -> S3 short (ends on the last slot)",
+       {{k[0], 0, kShort}, {k[1], 1, kLong}, {k[2], 2, kShort}}, {1, 2}, {0, 40}},
+      {"A(S3) -> none long -> S1 short (leaves the last slot)",
+       {{k[0], 2, kShort}, {k[1], -1, kLong}, {k[2], 0, kShort}}, {1, 2}, {0, 40}},
   };
   for (const Chain& c : chains) RunChain(c);
 }
@@ -560,8 +613,10 @@ SND_TEST(IndepFinalFixesCore, SlotFreedDuringAFadeAndTakenAgain) {
   SND_CHECK_NEAR(r.all[from], plain, 1e-4f * plain);
 }
 
-// A fade that is re-timed starts from the current value: no step at the switch. The steepest correct slope is the
-// whole range of the short switch in its own time; a jump would be many times that.
+// A fade that is re-timed starts from the current value. Two checks:
+//  - the step per frame. It is coarse: a jump is spread over one block, so the bound catches only a jump of more than
+//    about 7.5 % of the plain level (a fade that restarts at its old target is only just above it);
+//  - the level at the start of each block after the second switch, which is what pins the start value (design.md 4.7).
 SND_TEST(IndepFinalFixesCore, RetimedFadesStartFromTheCurrentValue) {
   Rig r(Cfg());
   SND_REQUIRE_EQ(r.created, SND_OK);
@@ -587,6 +642,24 @@ SND_TEST(IndepFinalFixesCore, RetimedFadesStartFromTheCurrentValue) {
   // the plain level over the time; twice that is allowed for the per-block interpolation.
   const float bound = 2.0f * 1.4f * plain / 9600.0f;
   SND_CHECK_MSG(most <= bound, "largest step %.3g, bound %.3g", double(most), double(bound));
+  // design.md 4.7: the weights move linearly over the switch's time from their current value and multiply the dB value.
+  // 60 blocks into the 1 s switch S1 has the weight 1 - p and S3 the weight p; from there the 0.2 s switch takes both to
+  // 0 and S2 to 1. S1 is then neither the old nor the new snapshot. The tolerance, 1e-4 of the plain level (0.0009 dB),
+  // is far above float rounding of the mix and below a start 0.5 % of the way to the old target.
+  const double p = 60.0 * double(r.Block()) / 48000.0;
+  const std::size_t second = from + std::size_t{60} * r.Block() * r.Ch();
+  for (std::uint32_t k = 0; k < 12; ++k) {
+    const double q = double(k) * double(r.Block()) / 9600.0;
+    const double weight[3] = {(1.0 - p) * (1.0 - q), q, p * (1.0 - q)};
+    double sum = 0.0, all = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      all += double(kLevel[i]);
+      sum += double(kLevel[i]) * std::pow(10.0, double(kSnapDb[i]) * weight[i] / 20.0);
+    }
+    const double want = double(plain) * sum / all, got = double(r.all[second + std::size_t{k} * r.Block() * r.Ch()]);
+    SND_CHECK_MSG(std::fabs(got - want) < 1e-4 * double(plain), "block %u after the second switch: level %.9g, expected %.9g", k,
+                  got, want);
+  }
 }
 
 // Two switches at one clock: while the system is suspended commands are applied but the clock stands still. Away from a

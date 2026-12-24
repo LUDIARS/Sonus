@@ -99,7 +99,19 @@ bool Cell(const DocBuild& b, Member m, std::uint32_t* bits) {
   return true;
 }
 
-// `refused`: the build refuses the written number (checked), and the editor rewrites it; else it is kept.
+// What OutputProfileEditor::Get shows for the member.
+bool Shown(const OutputProfileEditor& ed, const std::string& p, Member m, std::uint32_t* bits) {
+  OutputProfileValues v;
+  if (!ed.Get(p, &v) || (m == Member::TransitionMs && !v.transitionMs.has_value())) return false;
+  *bits = std::bit_cast<std::uint32_t>(m == Member::StageAmount    ? v.stageAmount
+                                       : m == Member::TransitionMs ? *v.transitionMs
+                                                                   : v.latencyOffsetMs);
+  return true;
+}
+bool IsNanBits(std::uint32_t b) { return (b & 0x7FFFFFFFu) > 0x7F800000u; }
+
+// `refused`: the build refuses the written number (checked), and the editor rewrites it; else it is kept. Get shows
+// NaN for a refused number, else the float the build writes into the bank.
 void CheckNumber(const NumberCase& c, bool refused, bool daz) {
   ProjectDocument doc;
   const std::string p = G(3);
@@ -107,7 +119,11 @@ void CheckNumber(const NumberCase& c, bool refused, bool daz) {
   const snd::platform::FpControl saved = snd::platform::SetFlushDenormals(daz);
   Load(doc, c);
   OutputProfileEditor ed(doc);
-  const bool builtBefore = BuildDocument(doc).ok;
+  const DocBuild first = BuildDocument(doc);
+  const bool builtBefore = first.ok;
+  std::uint32_t shown = 0, read = 0;
+  const bool haveShown = Shown(ed, p, c.member, &shown);
+  const bool haveRead = first.ok && Cell(first, c.member, &read);
   const std::size_t undo = doc.UndoCount();
   const std::string before = doc.TextOf(*doc.Find(p));
   const bool taken = Set(ed, p, c.member, c.set);
@@ -121,6 +137,9 @@ void CheckNumber(const NumberCase& c, bool refused, bool daz) {
   const char* const name = NameOf(c.member);
   SND_CHECK_MSG(builtBefore == !refused, "%s %s (DAZ %d): the build %s it", name, c.written.c_str(), daz,
                 builtBefore ? "takes" : "refuses");
+  SND_CHECK_MSG(haveShown && (refused ? IsNanBits(shown) : haveRead && shown == read),
+                "%s %s (DAZ %d): Get shows %08x, expected %s (the build reads %08x)", name, c.written.c_str(), daz, shown,
+                refused ? "NaN" : "what the build reads", read);
   SND_CHECK_MSG(taken, "%s %s (DAZ %d): the editor refused %g", name, c.written.c_str(), daz, double(c.set));
   SND_CHECK_MSG(steps == (refused ? 1u : 0u), "%s %s set to %g (DAZ %d): %zu undo steps, expected %u", name,
                 c.written.c_str(), double(c.set), daz, steps, refused ? 1u : 0u);
