@@ -1549,7 +1549,7 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
   constexpr std::uint64_t kReadsWanted = 200000;  // per reader, counted only while the writer publishes
   constexpr auto kLimit = std::chrono::seconds(600);  // below CTest's 1500 s
   constexpr std::uint32_t kBurst = 16;       // publishes back to back, then a short wait for the readers
-  constexpr std::uint32_t kWaitSpins = 4096;  // the wait is bounded: a reader that is not running is not waited for
+  constexpr std::uint32_t kWaitSpins = 4096;  // then one yield if a reader has not read yet
   std::atomic<std::uint32_t> ready{0}, done{0};
   std::atomic<std::uint64_t> reads[2] = {0, 0}, allReads[2] = {0, 0}, mixed[2] = {0, 0}, fullAboveBinaural{0};
   std::atomic<std::uint64_t> publishes{0};
@@ -1576,10 +1576,12 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
       // that never pauses gives its processor away (GetBinauralInfo yields after 64 retries) while the writer runs
       // on; the audio thread publishes once per block, not back to back.
       const std::uint64_t a0 = allReads[0].load(std::memory_order_acquire), a1 = allReads[1].load(std::memory_order_acquire);
-      for (std::uint32_t spin = 0; spin < kWaitSpins && (allReads[0].load(std::memory_order_acquire) == a0 ||
-                                                          allReads[1].load(std::memory_order_acquire) == a1);
-           ++spin) {
+      auto waiting = [&] {
+        return allReads[0].load(std::memory_order_acquire) == a0 || allReads[1].load(std::memory_order_acquire) == a1;
+      };
+      for (std::uint32_t spin = 0; spin < kWaitSpins && waiting(); ++spin) {
       }
+      if (waiting()) std::this_thread::yield();  // a reader is not running (one processor, or a loaded machine)
       if ((i & 0xFFFFu) == 0u && std::chrono::steady_clock::now() > end) timedOut.store(true);
     }
     done.store(1u);
@@ -1603,7 +1605,11 @@ SND_TEST(CoreBinaural, InfoIsOneBlocksValues) {
         }
         if (v.voicesFull > v.voicesBinaural) fullAboveBinaural.fetch_add(1u, std::memory_order_relaxed);
         allReads[t].fetch_add(1u, std::memory_order_relaxed);
-        if (after != previous) reads[t].fetch_add(1u, std::memory_order_relaxed);  // the writer published meanwhile
+        if (after != previous) {
+          reads[t].fetch_add(1u, std::memory_order_relaxed);  // the writer published meanwhile
+        } else {
+          std::this_thread::yield();  // nothing new to read: leave the processor to the writer
+        }
         previous = after;
       }
     });
