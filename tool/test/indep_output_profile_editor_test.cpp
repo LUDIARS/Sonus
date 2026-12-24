@@ -31,8 +31,6 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
-
 #include "doc_fixture.hpp"
 #include "snd/buildtool/build.hpp"
 #include "snd/format/bank_format.hpp"
@@ -41,6 +39,7 @@
 #include "snd/tool/doc_build.hpp"
 #include "snd/tool/document.hpp"
 #include "snd/tool/output_profile_editor.hpp"
+#include "test_process_id.hpp"
 
 #define INDEP_REQUIRE_MSG(cond, ...)                                       \
   do {                                                                     \
@@ -175,7 +174,7 @@ bool OprfCell(const DocBuild& b, const std::string& bankName, const std::string&
 std::string TempPath(const std::string& name) {
   static int n = 0;
   const fs::path p = fs::temp_directory_path() /
-                     ("sonus-indep-oprf-" + std::to_string(::getpid()) + "-" + std::to_string(++n) + "-" + name);
+                     ("sonus-indep-oprf-" + std::to_string(tooltest::ProcessId()) + "-" + std::to_string(++n) + "-" + name);
   std::error_code ec;
   fs::remove_all(p, ec);
   return p.string();

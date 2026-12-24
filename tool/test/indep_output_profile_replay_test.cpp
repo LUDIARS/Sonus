@@ -25,8 +25,6 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
-
 #include "indep_s7_live_fixture.hpp"
 #include "snd/core/core.hpp"
 #include "snd/internal/commands.hpp"
@@ -38,6 +36,7 @@
 #include "snd/tool/profiler.hpp"
 #include "snd/tool/profiler_streams.hpp"
 #include "snd/tool/recording_report.hpp"
+#include "test_process_id.hpp"
 
 #define INDEP_REQUIRE_MSG(cond, ...)                                       \
   do {                                                                     \
@@ -566,7 +565,7 @@ SND_TEST(IndepOutputProfileReplay, BugReportKeepsTheConfigAndReplaysWithIt) {
   BugReport rep = MakeBugReport(rd.rec, rd.banks, &rd.config, "oprf", "notes", true);
   SND_CHECK(rep.configKnown);
   SND_CHECK(rep.replayed && rep.decisionsMatch);
-  const fs::path dir = fs::temp_directory_path() / ("sonus-indep-oprf-report-" + std::to_string(::getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("sonus-indep-oprf-report-" + std::to_string(tooltest::ProcessId()));
   std::error_code ec;
   fs::remove_all(dir, ec);
   std::string err;
