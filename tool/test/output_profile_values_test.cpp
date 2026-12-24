@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <thread>
 
@@ -334,6 +335,49 @@ SND_TEST(OutputProfileEditor, MembersTheBuildRefusesAreRewrittenNotTakenAsTheSam
     SND_CHECK_EQ(doc.UndoCount(), steps);
     SND_CHECK_EQ(doc.revision(), rev);
     SND_CHECK_EQ(doc.Find(G(56))->doc.Find("stageAmount")->text, std::string("0.99999999999999999"));
+  }
+  // Round 2, item 23 (review livelink-tool-3): the same on a thread with DAZ on (MXCSR DAZ, and FTZ + DAZ).
+  // A negative double subnormal is refused by the build (decided on the bits) and must not count as the
+  // -0 that is set: "the same meaning" of two numbers is decided on the bits too.
+  for (const unsigned csr : {0x0040u, 0x8040u}) {
+    for (const RangeCase& c : {RangeCase{"stageAmount", "-1e-320", -0.0f, "-0"}, RangeCase{"transitionMs", "-4.9e-324", -0.0f, "-0"}}) {
+      std::map<std::string, std::string> files = ProfileFiles();
+      files["outputProfiles/HdmiHigh.json"] =
+          File("HdmiHigh", G(56), std::string("\"deviceKinds\": [\"hdmi\"], \"") + c.member + "\": " + c.literal);
+      ProjectDocument doc;
+      LoadProfiles(doc, files);
+      SND_CHECK_MSG(!BuildDocument(doc).ok, "%s %s builds", c.member, c.literal);
+      OutputProfileEditor ed(doc);
+      const std::size_t steps = doc.UndoCount();
+      const std::string m = c.member;
+      bool ok = false;
+      WithCsr(csr, [&] {
+        ok = m == "stageAmount" ? ed.SetStage(G(56), SND_OUTPUT_STAGE_INHERIT, c.value) : ed.SetTransitionMs(G(56), c.value);
+      });
+      SND_REQUIRE(ok);
+      SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "MXCSR %04x, %s %s -> -0: %zu steps", csr, c.member, c.literal,
+                    doc.UndoCount() - steps);
+      const json::Value* v = doc.Find(G(56))->doc.Find(c.member);
+      SND_CHECK_MSG(v != nullptr && v->text == c.written, "MXCSR %04x, %s %s written as '%s'", csr, c.member, c.literal,
+                    v != nullptr ? v->text.c_str() : "(absent)");
+      const DocBuild b = BuildDocument(doc);
+      SND_CHECK_MSG(b.ok, "MXCSR %04x, %s %s: %s", csr, c.member, c.literal, Dump(b.issues).c_str());
+    }
+  }
+}
+
+// Round 2, item 23: the document layer's "same meaning" of two numbers does not depend on DAZ: two
+// different subnormal literals, a subnormal and 0, and +0 / -0 are not the same; equal bits are.
+SND_TEST(OutputProfileEditor, NumbersOfTheSameMeaningAreDecidedOnTheBits) {
+  const json::Value a = Number(std::numeric_limits<double>::denorm_min()), b = Number(1e-320), z = Number(0.0),
+                    nz = Number(-0.0), a2 = Number(std::numeric_limits<double>::denorm_min());
+  for (const unsigned csr : {0x0000u, 0x0040u, 0x8040u}) {
+    WithCsr(csr, [&] {
+      SND_CHECK_MSG(!JsonSameMeaning(a, b), "MXCSR %04x: two subnormals the same", csr);
+      SND_CHECK_MSG(!JsonSameMeaning(a, z), "MXCSR %04x: a subnormal and 0 the same", csr);
+      SND_CHECK_MSG(!JsonSameMeaning(z, nz), "MXCSR %04x: +0 and -0 the same", csr);
+      SND_CHECK_MSG(JsonSameMeaning(a, a2), "MXCSR %04x: equal bits not the same", csr);
+    });
   }
 }
 

@@ -288,8 +288,10 @@ once right after `Begin`: the four create-time config values of F5 and the profi
   default (config.h:119-135);
   (3) a struct built against the 1.2-host header (384 bytes) is now accepted instead of `SND_ERR_VERSION_MISMATCH`;
   (4) (added 2026-12-05, final review api-3) a latency returned by the game's own output device that is negative, NaN,
-  infinite or 60 s or more is taken as 0 from `snd_create` on (4d484d6), so `output_latency_s` and `audible_delay_seconds`
-  no longer carry the raw value (before: the raw value, NaN and infinities included).
+  infinite or 60 s or more is not used (4d484d6): at `snd_create` it is taken as 0, at a later re-read (CHANGED) the
+  previous value stays (corrected 2026-12-23, review of the fixes docs-rules-3: the first wording said "taken as 0 from
+  `snd_create` on"). Either way `output_latency_s` and `audible_delay_seconds` no longer carry the raw value (before: the
+  raw value, NaN and infinities included).
 - Sonus's own OS backends (iOS / macOS) changed some behaviour since 979a121 for every game, whatever its header: the lost
   state and reason 7 (WP-03), which changes how many `on_error(SND_ERR_NO_DEVICE)` a game sees and whether the sound comes
   back after a failed re-initialisation (added 2026-12-05, final review rules-1; the acceptance report §2.3 lists them).
@@ -337,7 +339,7 @@ once right after `Begin`: the four create-time config values of F5 and the profi
 4. **組み込みの既定プロファイルはスナップショットを持たない。** スナップショットはバンクの行で、プロジェクトごとのバスを指す。組み込みは空間化の方式・遅延の方針・実行側が持つ出力段（低音を控える + 音量差を縮める）だけを決める。バンクのプロファイルは既存のスナップショットも指せる。
 5. **サラウンドへの配置は条件つき。** 描画のチャンネル数は `snd_create` で決まる。4 / 6 / 8ch で作られたときだけ後方へ配置され、そうでなければ照会のフラグ `SURROUND_FALLBACK` で知らせる。既定の設定（2ch）で作ったシステムは 5.1 / 7.1 の機器でも後方へ配置しない。機器の情報は `snd_create` の後にしか分からないので、ゲームは作った直後に照会し、配置がサラウンドなら `output_channels` を 6 / 8 にして作り直す（README の手順。作る前の照会や自動の作り直しは足していない）。
 6. **バイノーラルは `IDspEffect` ではなく core の描画段。** エフェクトの IF は入出力のチャンネル数が同じで、方向を受け取れない（`ext.h:194-214`）。ステレオの描画ではボイス単位（パンの段）、4 / 6 / 8ch では出力の仮想スピーカー。標準エフェクトの種類は足さない。
-7. **HRTF のデータを使わない。** データ不要のモデル（Woodworth の ITD、頭の影の 1 次フィルタ、後方のシェルフ、耳介の反射、近距離の ILD）を自前で書く。外部のコードは無い。**12-05 の訂正（最後の反証の rules-4、O18）**: 耳介の反射の係数（rho・A・B・D、44.1 kHz のサンプル数）は、Brown & Duda（1998）の耳介のモデルの表の公表された値と同じらしい（二次資料で 5 行のうち 2 行を確かめた。原著は確かめていない）。04 の指示書から入った値で、「外部のデータが無い」は係数については言えない。値を使い続けるか置き換えるかはオーナーの判断待ち（STATUS.md の O18）ので Structor は通さない。定数は Sonus の値として D-236 に書く。
+7. **HRTF のデータを使わない。** データ不要のモデル（Woodworth の ITD、頭の影の 1 次フィルタ、後方のシェルフ、耳介の反射、近距離の ILD）を自前で書く。外部のコードは無い。**12-05 の訂正（最後の反証の rules-4、O18）**: 耳介の反射の係数（rho・A・B・D、44.1 kHz のサンプル数）は、Brown & Duda（1998）の耳介のモデルの表の公表された値と同じらしい（二次資料で 5 行のうち 2 行を確かめた。原著は確かめていない）。04 の指示書から入った値で、「外部のデータが無い」は係数については言えない。値を使い続けるか置き換えるかは、オーナーが 12-23 に「今のまま」と決めた（STATUS.md の O18。値は変えず、出どころを正直に書く。Structor の審査の記録は無い）。D-236 は、耳介の係数の出どころをこのとおりに書き、ほかの定数を Sonus の値として書く。
 8. **Lorica を足さない。** 依存表は凍結で、サードパーティは libopus だけ（D-56）。OS・ホスト・バンクから来る値は境界の小さな純関数（名前の検査、写像表、`bank_check.hpp` の `CheckOutputProfiles`）で検査する。指示書 5 節（Lorica で検査）と違うので、4 節の確認事項に入れた。
 9. **コマンド種別を足さない。** 予約欄の variant にする（D-88 / D-130 / D-165 と同じ）。1.2 の core は知らない variant を捨てる。
 10. **機器の形を推測しない。** Bluetooth（A2DP / LE）と USB などの外付けインターフェースは、OS が形（ヘッドホンかスピーカーか）を言わないかぎり `BLUETOOTH` / `EXTERNAL_DAC`（どちらも接続の種類で、先に何がつながっているかは不明）のままにする。組み込みの既定はこの 2 つでは何も変えない（バイノーラルにしない）。iOS・Android の A2DP、macOS の Bluetooth、macOS / iOS / Linux の USB ヘッドセットがこれに当たる。バンクの行か手動の選択で指定できる。
@@ -349,7 +351,7 @@ once right after `Begin`: the four create-time config values of F5 and the profi
   1. 機器が変わったあと `audible_delay_seconds` と `output_latency_s` が新しい機器の遅延になる（文書どおりの意味）。
   2. `snd_create` が確保するメモリが増える（新しい確保が 2 回: 出力段（ParamEq と Compressor の状態、1 ブロック分のバッファ）と、スナップショット数ぶんのランプ。2 チャンネル・64 スナップショットで 4352 バイト）。**12-05 の訂正（最後の反証の api-1）**: 毎ボイスの配列も、06 のバイノーラルの項目のぶん大きくなる（仮想ボイス 1 つにつき 64 バイト、実ボイスとフェードの予備 1 つにつき 224 バイト、固定で 2496 バイト）。既定の設定で合わせて +102,848 バイト（LP64、gcc 13。数は D-230）。「数 KiB」ではなく、ボイス数とともに増える。ツールの「機器のふり」がどのゲームでもプロファイルを動かせるように、短い配置でも確保する。段階 3 のボイスエフェクトのプールも短い配置に既定値で入っている（前例）。
   3. 1.2 のホスト用の項目まで入ったヘッダ（2026-11-19、LP64 で `sizeof` 384）の `snd_config` を受け取るようになる（今は `SND_ERR_VERSION_MISMATCH`）。
-  4. （12-05 に足した。最後の反証の api-3）ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上なら、`snd_create` の時点から 0 として扱う。`output_latency_s` と `audible_delay_seconds` に生の値を出さない（前は生の値で、NaN・無限もそのまま出ていた）。
+  4. （12-05 に足した。最後の反証の api-3）ゲームの出力機器が返す遅延が負・NaN・無限・60 秒以上なら、その値を使わない。`snd_create` では 0 として扱い、そのあとの読み直し（CHANGED）では直前の値のままにする（12-23 の訂正。直しの差分への反証の docs-rules-3。前は「`snd_create` の時点から 0 として扱う」と書いていた）。どちらでも `output_latency_s` と `audible_delay_seconds` に生の値を出さない（前は生の値で、NaN・無限もそのまま出ていた）。
 - 1.3 のヘッダで作ったゲーム: 既定は自動（ヘッドホン類でバイノーラル、内蔵スピーカーと HDMI のステレオで出力段）、広い描画は畳む。止めるには `output_profile_mode = SND_OUTPUT_PROFILE_OFF`、`output_downmix = 0`。
 - `snd_config` の受け取れる大きさに 2 つ足す: 直前の配置（LP64 で 408、最後の項目の終わりは 404）と 1.2 のホスト用の配置（384、終わりは 380）。どちらも次の項目が末尾の詰め物の位置から始まるので、`sizeof` で見分けて最後の項目の終わりまでだけ写す（依頼 B-3 の `struct_size` の部分。範囲の検査とテストの依頼は残る）。段階 3 の途中の配置（ボイスエフェクトだけ、400）は公開されていないので受け取らない。
 - 記録: 1.3 の実行側が書く記録は先頭にライブリンク 1.2 の種別 `Output` を持つ。ライブリンク 1.1 までの読み手は未知の種別として止まる（1.0 の読み手と 1.1 の種別と同じ扱い）。開始時の状態に `OutputDevice` のオーバーライドがある記録も 1.1 までの再生は拒否する（`SND_ERR_CORRUPT`）。1.3 より前の記録は今までどおり再生できる（プロファイルは OFF、バイノーラルなしとして）。
@@ -403,7 +405,7 @@ D-91 notes (:287) add 「D-91 に足す（1.3、D-220）」 for the two new acce
 | D-233 | バンク形式 2.2 `OPRF`（13 列、64 行まで、`CheckOutputProfiles`） |
 | D-234 | プロジェクト形式 `outputProfile`。どのバンクにも無いスナップショットはビルドエラー |
 | D-235 | ライブリンク 1.2（機器のふり、状態の照会）。`OPRF` のセルのライブ編集 |
-| D-236 | バイノーラルのモデルと定数（Sonus の値）、config 2 項目、`snd_get_binaural_info`、メモリ、測った CPU（定常・入れ替わり続ける場面・仮想スピーカー。平均と p99 と最大） |
+| D-236 | バイノーラルのモデルと定数（耳介の反射の係数は Brown & Duda（1998）の値と同じらしい: O18。ほかは Sonus の値）、config 2 項目、`snd_get_binaural_info`、メモリ、測った CPU（定常・入れ替わり続ける場面・仮想スピーカー。平均と p99 と最大） |
 | D-237 | バイノーラルの置き場所、間引き（近い N、15 %、20 ms、重みが 0 でないボイスは capacity + max(1, capacity/2) まで）、LOD、モノラル機器では使わない |
 | D-238 | モックの `SetLatencySeconds`、公開関数の置き場所 `c_api_*.cpp` |
 | D-239 | 記録の開始時の状態: 種別 `Output`（作成時の設定 4 項目とその時点の入力）、再生はそれで設定と開始時の状態を合わせる。バグ報告の設定に 1.3 の項目 |

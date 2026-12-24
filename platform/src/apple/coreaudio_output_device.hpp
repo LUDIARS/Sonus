@@ -28,9 +28,13 @@
 //   macOS data source / preferred channel layout changed (device info, WP-03)
 //         -> CHANGED when the published info (or the latency) changed;
 //   iOS interruption began -> SUSPENDED (the system stopped the unit);
-//       ended with ShouldResume -> setActive:YES, restart if started -> RESUMED;
-//       ended without it -> stays SUSPENDED until the app calls Start() again
-//       (AudioDriver::Resume); began / ended coalesced: the last one wins;
+//       ended with ShouldResume -> setActive:YES, then (endpoint_logic.hpp IosResumePlan):
+//         lost: no restart, RESUMED (the lost-state path starts the unit when the device is back);
+//         otherwise restart if started, RESUMED only when no restart was needed or it succeeded
+//         (a failed restart posts nothing and the device stays SUSPENDED);
+//       ended without it -> stays SUSPENDED until the app calls Start() again (AudioDriver::Resume),
+//       which follows the same rule (lost: true and RESUMED without a start; a failed start: false,
+//       still SUSPENDED); began / ended coalesced: the last one wins;
 //       an ended without a preceding began does nothing;
 //   iOS route change -> CHANGED / LOST by reason (RouteChangeEvent; a port
 //       change with the same format counts as "differs", WP-03);

@@ -6,6 +6,8 @@
 // Expected values come from the protocol (livelink_protocol.hpp, livelink-protocol.md §9), the
 // command layout (commands.hpp, D-229) and the selection rules (FINAL §1, built-ins: headphones ->
 // binaural, built-in speaker -> COMPACT_SPEAKER, HDMI -> TELEVISION), never from the implementation.
+#include <algorithm>
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1689,4 +1691,113 @@ SND_TEST(LivelinkV12Compat, OutputStateOfTheNextSeqIsTheOldest) {
   SND_CHECK(c->WaitOutputState(q2, 2000, &got));
   SND_CHECK_EQ(got.profile, 3u);
   ll::Client::Destroy(c);
+}
+
+// Round 2, item 22 (review livelink-tool-2): whether a state's seq was issued is decided when the state
+// arrives. A state carrying a seq the client had not issued then is kept only while nothing is stored, is
+// replaced by any state whose seq was issued at its arrival (whatever the ages) and never answers
+// WaitOutputState; LatestOutputState still reads it. (a) the next seq, sent before the first QueryOutput;
+// (b) a seq three ahead, then QueryOutput and three ReadCells (so that the early seq is issued by then),
+// then the real answer to the query; (c) as (a) with the state arriving during the handshake. The
+// heartbeat and the timeout are longer than the test, so no Ping takes a seq.
+namespace {
+struct SeqRig {
+  ll::MemoryLink link;
+  ll::Client* c = nullptr;
+  RawGame game;
+  std::uint32_t lastSeq = 0;  // the largest seq the client sent so far
+  ~SeqRig() { ll::Client::Destroy(c); }
+  bool Open(const std::function<void(RawGame&, std::uint32_t)>& beforeReply = {}) {
+    if (!link.Init(snd::base::DefaultAllocator(), 1u << 20)) return false;
+    ll::ClientDesc cd = MemoryClient(link);
+    cd.heartbeatMs = 600000u;
+    cd.timeoutMs = 600000u;
+    if (ll::Client::Create(cd, &c) != SND_OK || c->Start() != SND_OK) return false;
+    if (!game.Accept(link.acceptor())) return false;
+    const RawGame::Frame* hello = game.WaitFor(MT::Hello);
+    if (hello == nullptr) return false;
+    lastSeq = hello->header.seq;
+    if (beforeReply) beforeReply(game, lastSeq);
+    ll::HelloReply r{};
+    r.protocolMajor = 1;
+    r.protocolMinor = 2;
+    r.status = static_cast<std::uint32_t>(ll::HelloStatus::Accepted);
+    r.runtimeBuildHash = kProjectHash;
+    if (!game.Send(MT::HelloReply, &r, sizeof(r), hello->header.seq) || !c->WaitReady(2000)) return false;
+    game.Pump(100);  // whatever the client sends on Ready
+    for (const RawGame::Frame& f : game.frames) lastSeq = std::max(lastSeq, f.header.seq);
+    game.frames.clear();
+    return true;
+  }
+  bool SendState(std::uint32_t profile, std::uint32_t seq) {
+    snd_output_profile_state s{};
+    s.struct_size = 96;
+    s.profile = profile;
+    return game.Send(MT::OutputState, &s, sizeof(s), seq);
+  }
+  std::uint32_t Latest(std::uint64_t count, std::uint32_t* replySeq = nullptr) {
+    SND_CHECK(WaitFor([&] { return c->Sequences().outputStates >= count; }));
+    snd_output_profile_state s{};
+    return c->LatestOutputState(&s, replySeq) ? s.profile : 0u;
+  }
+};
+}  // namespace
+
+SND_TEST(LivelinkV12Compat, StateOfASeqNotIssuedAtArrivalNeverAnswersAQuery) {
+  {  // (a)
+    SeqRig r;
+    SND_REQUIRE(r.Open());
+    const std::uint32_t next = r.lastSeq + 1u;
+    SND_REQUIRE(r.SendState(1u, next));
+    SND_CHECK_EQ(r.Latest(1), 1u);  // nothing stored before: kept, readable
+    const std::uint32_t q1 = r.c->QueryOutput(false);
+    SND_REQUIRE_EQ(q1, next);
+    snd_output_profile_state got{};
+    SND_CHECK_MSG(!r.c->WaitOutputState(q1, 50, &got), "(a) the early state answered q1");
+    SND_REQUIRE(r.SendState(2u, q1));
+    SND_CHECK_EQ(r.Latest(2), 2u);
+    SND_CHECK(r.c->WaitOutputState(q1, 2000, &got));
+    SND_CHECK_EQ(got.profile, 2u);
+  }
+  {  // (b)
+    SeqRig r;
+    SND_REQUIRE(r.Open());
+    const std::uint32_t ahead = r.lastSeq + 3u;
+    SND_REQUIRE(r.SendState(1u, ahead));
+    SND_CHECK_EQ(r.Latest(1), 1u);
+    const std::uint32_t q1 = r.c->QueryOutput(false);
+    SND_REQUIRE_EQ(q1, r.lastSeq + 1u);
+    ll::SetValue cell{};
+    cell.chunk = bf::chunk::OPRF;
+    cell.column = bf::col::OPRF_id;
+    cell.valueType = static_cast<std::uint32_t>(ll::ValueType::U32);
+    for (int i = 0; i < 3; ++i) SND_REQUIRE(r.c->ReadCell(cell, false) != 0u);  // `ahead` is issued now
+    SND_REQUIRE(r.SendState(2u, q1));
+    std::uint32_t replySeq = 0;
+    SND_CHECK_EQ(r.Latest(2, &replySeq), 2u);  // the real answer, although q1 is older than `ahead`
+    SND_CHECK_EQ(replySeq, q1);
+    snd_output_profile_state got{};
+    SND_CHECK(r.c->WaitOutputState(q1, 2000, &got));
+    SND_CHECK_EQ(got.profile, 2u);
+  }
+  {  // (c)
+    SeqRig r;
+    std::uint32_t early = 0;
+    SND_REQUIRE(r.Open([&](RawGame& g, std::uint32_t helloSeq) {
+      early = helloSeq + 1u;
+      snd_output_profile_state s{};
+      s.struct_size = 96;
+      s.profile = 1u;
+      SND_REQUIRE(g.Send(MT::OutputState, &s, sizeof(s), early));
+    }));
+    SND_REQUIRE(WaitFor([&] { return r.c->Sequences().outputStates >= 1u; }));
+    const std::uint32_t q1 = r.c->QueryOutput(false);
+    SND_REQUIRE_EQ(q1, early);
+    snd_output_profile_state got{};
+    SND_CHECK_MSG(!r.c->WaitOutputState(q1, 50, &got), "(c) the state of the handshake answered q1");
+    SND_REQUIRE(r.SendState(2u, q1));
+    SND_CHECK_EQ(r.Latest(2), 2u);
+    SND_CHECK(r.c->WaitOutputState(q1, 2000, &got));
+    SND_CHECK_EQ(got.profile, 2u);
+  }
 }

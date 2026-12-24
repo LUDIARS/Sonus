@@ -420,7 +420,7 @@ bool JsonSameMeaning(const Value& a, const Value& b) {
     case json::Type::Number: {
       if (a.text == b.text) return true;
       const double x = std::strtod(a.text.c_str(), nullptr), y = std::strtod(b.text.c_str(), nullptr);
-      return x == y && std::signbit(x) == std::signbit(y);
+      return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);  // by the bits: a thread with DAZ on must not read a subnormal as 0
     }
     case json::Type::Array:
       if (a.items.size() != b.items.size()) return false;

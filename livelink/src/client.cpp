@@ -93,6 +93,7 @@ struct Client::Impl final : FrameReader::Handler {
   mutable base::Mutex mutex;  // everything below
 
   std::uint32_t seqOut = 1;
+  bool wrapped = false;  // seqOut went past 0xFFFFFFFF once: from then on every seq counts as issued
   std::uint64_t lastRecvNs = 0, lastPingNs = 0, nextAttemptNs = 0, handshakeNs = 0;
   HelloReply reply{};
   std::uint32_t profilerMask = 0, profilerHz = 0;
@@ -117,6 +118,7 @@ struct Client::Impl final : FrameReader::Handler {
   std::uint32_t outputStateSeq = 0;
   std::uint64_t outputStateNs = 0;
   bool haveOutputState = false;
+  bool outputStateIssued = false;  // the stored state's seq had been issued when the state arrived
   StreamInfo* streams = nullptr;
   std::uint32_t streamCount = 0;
   std::uint64_t streamsNs = 0;
@@ -201,11 +203,15 @@ struct Client::Impl final : FrameReader::Handler {
   // --- sending (mutex held) -----------------------------------------------------------
   std::uint32_t NextSeq() noexcept {
     if (seqOut == 0u) seqOut = 1u;  // 0 means "no seq" in the API
-    return seqOut++;
+    const std::uint32_t seq = seqOut++;
+    if (seqOut == 0u) wrapped = true;
+    return seq;
   }
   // How many seqs ago `seq` was issued (0 = the last one). A seq this client never issued (at or after
   // seqOut, the next one included) wraps to a large age: it counts as the oldest. Mutex held.
   std::uint32_t AgeOf(std::uint32_t seq) const noexcept { return (seqOut - 1u) - seq; }
+  // Whether this client had issued `seq` (not 0; before the first wrap of seqOut, below it). Mutex held.
+  bool Issued(std::uint32_t seq) const noexcept { return seq != 0u && (wrapped || seq < seqOut); }
   std::uint32_t QueueLocked(bool control, MessageType type, bool wantAck, const void* a, std::uint32_t na,
                             const void* b = nullptr, std::uint32_t nb = 0) noexcept {
     if (conn == nullptr) return 0;
@@ -371,12 +377,19 @@ struct Client::Impl final : FrameReader::Handler {
       case MessageType::OutputState:  // 1.2: the answer to QueryOutput (a shorter payload reads as zero-filled)
         // Kept only when it answers a query not older than the stored one's (by the order in which this
         // client issued the seqs): a state the game sent through its bulk queue can arrive after a newer
-        // one. A seq this client never issued counts as the oldest.
-        if (!haveOutputState || AgeOf(h.seq) <= AgeOf(outputStateSeq)) {
-          outputState = ReadFixed<snd_output_profile_state>(p, n);
-          outputStateSeq = h.seq;
-          outputStateNs = now;
-          haveOutputState = true;
+        // one. A state whose seq was not issued when the state arrives counts as the oldest: it is kept
+        // only while nothing is stored, any state whose seq was issued at its arrival replaces it, and it
+        // never answers WaitOutputState (LatestOutputState still reads it).
+        {
+          const bool issued = Issued(h.seq);
+          if (!haveOutputState ||
+              (issued && (!outputStateIssued || AgeOf(h.seq) <= AgeOf(outputStateSeq)))) {
+            outputState = ReadFixed<snd_output_profile_state>(p, n);
+            outputStateSeq = h.seq;
+            outputStateNs = now;
+            haveOutputState = true;
+            outputStateIssued = issued;
+          }
         }
         ++seqs.outputStates;
         return;
@@ -746,7 +759,8 @@ bool Client::WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_out
   for (;;) {
     if (seq != 0u) {
       base::LockGuard g(impl_->mutex);
-      if (impl_->haveOutputState && impl_->AgeOf(impl_->outputStateSeq) <= impl_->AgeOf(seq)) {
+      if (impl_->haveOutputState && impl_->outputStateIssued &&
+          impl_->AgeOf(impl_->outputStateSeq) <= impl_->AgeOf(seq)) {
         if (out != nullptr) *out = impl_->outputState;
         return true;
       }
