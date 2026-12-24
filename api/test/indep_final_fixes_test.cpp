@@ -206,8 +206,16 @@ Delays RunGame(double latency, bool preV13) {
   td.beat_unit = 4;
   td.start_playing = 1;
   SND_CHECK(snd_create_transport(r.sys, &td).value != 0u);
-  r.Step(120);
-  SND_CHECK_EQ(r.refillTimeouts, 0u);
+  // The delay of a beat contains (clock - rendered end) / rate at the update that delivers it. The audio thread
+  // refills after every pumped period, so each update waits until it has: otherwise the same beat is one block
+  // (5.3 ms) nearer or farther from run to run.
+  bool refilled = r.WaitRefill();
+  for (int i = 0; i < 120 && refilled; ++i) {
+    snd_update(r.sys);
+    r.device.Pump(1);
+    refilled = r.WaitRefill();
+  }
+  SND_CHECK_MSG(refilled, "the audio thread did not refill the ring");
   snd_stats s{};
   SND_CHECK_EQ(snd_get_stats(r.sys, &s), SND_OK);
   d.stats = s.output_latency_s;
