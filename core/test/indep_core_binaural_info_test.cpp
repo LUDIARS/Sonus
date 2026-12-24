@@ -11,6 +11,7 @@
 // relation or the tuple match.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -98,20 +99,34 @@ Tuple Of(const Info& i) {
 // nearest set rotates, voices start and stop, the LOD scales the limit, the mode fades in and out). The writer moves
 // on only after each reader has completed a read that started after the previous block was published (bounded,
 // named failure), so the reads are spread over every block.
+//
+// That alone does not make a read overlap a write (the write of the values is a few stores inside a whole block): in
+// an optimised build a run could pass without one. So the readers read in bursts with nothing but the store of the
+// copy between two reads, and count the hits: two neighbouring reads of one burst with different tuples, i.e. a write
+// that came between the start of the one and the end of the other. After its blocks the writer goes on until every
+// reader has kMinHits (bounded in time, named failure) and the scene has lasted minTime: only a few of the hits catch
+// the write half done (its stores go to one cache line), so a machine that is quick with the blocks writes more of
+// them, and a slow one is not held to a larger number.
 namespace {
 
 struct Scene {
   const char* what;
   std::uint32_t blocks, voices;
   bool limitEveryBlock;  // the voice limit changes every block (members promoted / demoted all the time)
+  std::uint32_t blockSize;  // 0: the default
+  std::chrono::milliseconds minTime;
 };
 
 void RunReaders(const Scene& sc) {
   constexpr std::uint32_t kReaders = 3;
   const std::uint32_t kBlocks = sc.blocks;
-  constexpr std::size_t kKeptPerReader = 1u << 17;  // distinct consecutive reads kept for the tuple match
+  constexpr std::size_t kKeptPerReader = 1u << 20;  // distinct consecutive reads kept for the tuple match
   constexpr std::uint64_t kMaxYieldsPerBlock = 20000000;
-  const snd_config cfg = Cfg(16);
+  constexpr std::uint32_t kBurst = 64;     // reads in a row, checked afterwards
+  constexpr std::uint64_t kMinHits = 100;  // writes that fell on neighbouring reads, per reader
+  constexpr std::chrono::seconds kMaxExtra{120};  // for the blocks after kBlocks
+  snd_config cfg = Cfg(16);
+  if (sc.blockSize != 0u) cfg.block_size = sc.blockSize;
   Harness h(cfg);
   SND_REQUIRE_EQ(h.created, SND_OK);
   const snd_bank_handle bank = h.Load("noise", NoiseBank().Build(HashId("Noise")));
@@ -149,28 +164,37 @@ void RunReaders(const Scene& sc) {
   std::atomic<std::uint64_t> published{0};
   std::atomic<std::uint64_t> seen[kReaders];
   std::atomic<std::uint64_t> reads[kReaders];
+  std::atomic<std::uint64_t> hits[kReaders];
   std::atomic<std::uint32_t> badRelation{0}, badFixed{0};
   std::vector<std::vector<Tuple>> kept(kReaders);
   for (std::uint32_t k = 0; k < kReaders; ++k) {
     seen[k].store(0);
     reads[k].store(0);
+    hits[k].store(0);
     kept[k].reserve(kKeptPerReader);
   }
   auto reader = [&](std::uint32_t id) {
     std::vector<Tuple>& mine = kept[id];
+    std::vector<Info> burst(kBurst);
     while (!stop.load(std::memory_order_acquire)) {
       const std::uint64_t at = published.load(std::memory_order_acquire);
-      const Info i = h.sys->GetBinauralInfo();
-      const bool relations = i.voicesFull <= i.voicesBinaural && i.voicesBinaural <= cap &&
-                             i.voiceLimit <= i.capacity && i.modeWeight >= 0.0f && i.modeWeight <= 1.0f;
-      if (!relations) badRelation.fetch_add(1, std::memory_order_relaxed);
-      if (i.capacity != fixed.capacity || i.renderChannels != fixed.renderChannels || i.path != fixed.path ||
-          i.quality != fixed.quality || i.kernelCap != fixed.kernelCap) {
-        badFixed.fetch_add(1, std::memory_order_relaxed);
+      for (std::uint32_t n = 0; n < kBurst; ++n) burst[n] = h.sys->GetBinauralInfo();
+      std::uint64_t hit = 0;
+      for (std::uint32_t n = 0; n < kBurst; ++n) {
+        const Info& i = burst[n];
+        const bool relations = i.voicesFull <= i.voicesBinaural && i.voicesBinaural <= cap &&
+                               i.voiceLimit <= i.capacity && i.modeWeight >= 0.0f && i.modeWeight <= 1.0f;
+        if (!relations) badRelation.fetch_add(1, std::memory_order_relaxed);
+        if (i.capacity != fixed.capacity || i.renderChannels != fixed.renderChannels || i.path != fixed.path ||
+            i.quality != fixed.quality || i.kernelCap != fixed.kernelCap) {
+          badFixed.fetch_add(1, std::memory_order_relaxed);
+        }
+        const Tuple t = Of(i);
+        if (n != 0u && !(Of(burst[n - 1u]) == t)) ++hit;
+        if (mine.size() < kKeptPerReader && (mine.empty() || !(mine.back() == t))) mine.push_back(t);  // each change
       }
-      const Tuple t = Of(i);
-      if (mine.size() < kKeptPerReader && (mine.empty() || !(mine.back() == t))) mine.push_back(t);  // each change
-      reads[id].fetch_add(1, std::memory_order_relaxed);
+      reads[id].fetch_add(kBurst, std::memory_order_relaxed);
+      hits[id].fetch_add(hit, std::memory_order_relaxed);
       seen[id].store(at, std::memory_order_release);
     }
   };
@@ -178,7 +202,20 @@ void RunReaders(const Scene& sc) {
 
   std::vector<snd_playback_handle> transient;
   std::uint32_t stuck = 0, writerRelation = 0;
-  for (std::uint32_t b = 0; b < kBlocks && stuck == 0u; ++b) {
+  const auto allHit = [&] {
+    for (const std::atomic<std::uint64_t>& n : hits) {
+      if (n.load(std::memory_order_relaxed) < kMinHits) return false;
+    }
+    return true;
+  };
+  const std::chrono::steady_clock::time_point minEnd = std::chrono::steady_clock::now() + sc.minTime;
+  std::chrono::steady_clock::time_point extraEnd{};
+  for (std::uint32_t b = 0; stuck == 0u; ++b) {
+    if (b >= kBlocks) {
+      const auto t = std::chrono::steady_clock::now();
+      if (b == kBlocks) extraEnd = std::max(t, minEnd) + kMaxExtra;
+      if ((allHit() && t >= minEnd) || t >= extraEnd) break;
+    }
     // A different nearest set every block.
     const std::uint32_t base = (b * 11u) % nv;
     for (std::uint32_t i = 0; i < nv; ++i) {
@@ -239,6 +276,8 @@ void RunReaders(const Scene& sc) {
   for (std::uint32_t k = 0; k < kReaders; ++k) {
     SND_CHECK_MSG(reads[k].load() >= kBlocks, "%s: reader %u made %llu reads over %u blocks", sc.what, k,
                   static_cast<unsigned long long>(reads[k].load()), kBlocks);
+    SND_CHECK_MSG(hits[k].load() >= kMinHits, "%s: only %llu writes fell on neighbouring reads of reader %u", sc.what,
+                  static_cast<unsigned long long>(hits[k].load()), k);
     total += reads[k].load();
     keptTotal += kept[k].size();
     for (const Tuple& t : kept[k]) foreign += std::binary_search(sorted.begin(), sorted.end(), t) ? 0u : 1u;
@@ -255,9 +294,11 @@ void RunReaders(const Scene& sc) {
   }
   SND_CHECK(changes >= kBlocks / 4u);
   SND_CHECK(fullBelowBinaural >= kBlocks / 4u);
-  snd::test::Note("%s: %llu reads by %u readers over %u blocks (%llu kept and matched); %u blocks changed the "
-                  "tuple, %u had voices in a ramp",
-                  sc.what, static_cast<unsigned long long>(total), kReaders, kBlocks, static_cast<unsigned long long>(keptTotal),
+  snd::test::Note("%s: %llu reads by %u readers over %zu blocks (%llu kept and matched; %llu / %llu / %llu writes on "
+                  "neighbouring reads); %u blocks changed the tuple, %u had voices in a ramp",
+                  sc.what, static_cast<unsigned long long>(total), kReaders, blocks.size() - 1u,
+                  static_cast<unsigned long long>(keptTotal), static_cast<unsigned long long>(hits[0].load()),
+                  static_cast<unsigned long long>(hits[1].load()), static_cast<unsigned long long>(hits[2].load()),
                   changes, fullBelowBinaural);
 }
 
@@ -265,8 +306,12 @@ void RunReaders(const Scene& sc) {
 
 // The churn scene: 48 voices whose nearest set rotates every block, voices starting and stopping next to the
 // listener, the LOD scaling the limit, the limit changing every 6 blocks and the mode fading out and in.
-SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) { RunReaders(Scene{"churn", 240, 48, false}); }
+SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValues) {
+  RunReaders(Scene{"churn", 240, 48, false, 0, std::chrono::milliseconds{2000}});
+}
 
 // A light scene with many blocks (the writer publishes as often as it can) whose tuple changes in every block: the
 // limit alternates between 2 and 10 every block, so members are promoted and demoted all the time.
-SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValuesWithAFastWriter) { RunReaders(Scene{"fast writer", 4000, 12, true}); }
+SND_TEST(IndepBinauralInfo, ReadersSeeOneBlocksValuesWithAFastWriter) {
+  RunReaders(Scene{"fast writer", 4000, 12, true, 64, std::chrono::milliseconds{10000}});
+}
