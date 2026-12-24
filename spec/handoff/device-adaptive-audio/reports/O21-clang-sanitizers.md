@@ -238,3 +238,8 @@ sanitizer. `livelink_indep_v12_reply_test`: 5 of 5 in gcc Debug and under each c
 clang 18 Release and gcc 13 Release.
 Praesidium on 189dbd1: real run `error`, `inspection incomplete: ...`, no `native.configuration-required`; reference run
 without the Tela units `passed`, 0 findings, 220 units, seven files not analysed as before.
+
+After merging the other sessions' commits (94302fe) I rebuilt both and ran the tests whose names match `livelink`, `tool`,
+`jobs` or `indep_final`: gcc Debug `100% tests passed, 0 tests failed out of 70`; tool-core `99% tests passed, 1 tests
+failed out of 156`: `physics_indep_final` at `indep_final_test.cpp:474`, the known failure of `STATUS.md` section 5; alone
+5 of 5 pass. The commits merged after that change only comments and documents; they were built, not tested again.
