@@ -613,7 +613,7 @@ void DeclareBuses(tela::Document& doc, ViewContext& ctx, float width, float heig
   App* app = ctx.app;
   BusesView& bv = app->view().buses;
   BusesView* bvp = &bv;
-  kit.Tabs("mx.tab", {"Buses", "Snapshots", "Ducking", "Categories"}, bv.tab, [bvp](std::uint32_t i) {
+  kit.Tabs("mx.tab", {"Buses", "Snapshots", "Ducking", "Categories", "Output profiles"}, bv.tab, [bvp](std::uint32_t i) {
     bvp->tab = i;
     bvp->listPage = 0;
     bvp->valuePage = 0;
@@ -627,6 +627,7 @@ void DeclareBuses(tela::Document& doc, ViewContext& ctx, float width, float heig
       case 1: SnapshotsTab(kit, width, h); break;
       case 2: DuckingTab(kit, width, h); break;
       case 3: CategoriesTab(kit, width, h); break;
+      case 4: DeclareOutputProfiles(doc, ctx, width, h); break;
       default: BusesTab(kit, width, h); break;
     }
   });

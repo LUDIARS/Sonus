@@ -55,6 +55,9 @@ class NullOutputDevice final : public IOutputDevice {
   // Delivers an event to the listener (any kind). CHANGED also applies the
   // event's non-zero channels / sampleRate / periodFrames to the device.
   void EmitEvent(const DeviceEvent& event);
+  // Changes the value OutputLatencySeconds() returns (1.3, D-238); emit CHANGED to make the
+  // runtime re-read it.
+  void SetLatencySeconds(double seconds);
 
   bool IsOpen() const { return open_; }
   bool IsStarted() const { return started_; }

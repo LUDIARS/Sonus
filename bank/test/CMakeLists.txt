@@ -137,3 +137,6 @@ target_link_libraries(bank_indep_mixed11_thread_test PRIVATE Threads::Threads)
 set_tests_properties(bank_indep_mixed11_thread_test PROPERTIES TIMEOUT 600)
 # Re-check of 7e2155b: dependencies resolve by bankId + hash (matching / mismatching copies, request order, Abort).
 snd_add_test(bank_indep_hashcopy11_test SOURCES indep_bank_hashcopy11_test.cpp fixture_bank.cpp LINK sonus_bank sonus_io sonus_mocks)
+# WP-09 independent tests: bank format 2.2 OPRF chunk and its validation (bank-format.md §6, §8).
+snd_add_test(bank_indep_oprf_test SOURCES indep_oprf_test.cpp fixture_bank.cpp LINK sonus_bank sonus_mocks)
+set_tests_properties(bank_indep_oprf_test PROPERTIES TIMEOUT 600)

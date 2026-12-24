@@ -877,7 +877,10 @@ void ApplyOne(Impl& im, const cmd::CommandHeader& h, const std::uint8_t* p) noex
     }
     case CT::ApplySnapshot: {
       const auto c = Load<cmd::ApplySnapshot>(p);
-      if (c.reserved > 1u) break;
+      if (c.reserved > 1u) {  // 1 = action transition (the whole field); anything else is a variant or unknown
+        ApplyOutputProfileVariant(im, c);  // output_profile.cpp: variants 2..4, re-validated; the rest dropped
+        break;
+      }
       const std::uint32_t slot = im.snapMap.Find(c.snapshot);
       const std::uint32_t d = slot == IdMap::kNotFound ? kNoSlot : base::rows::DenseOf(t.Snapshot.rows, slot);
       if (d == kNoSlot) {
@@ -1015,7 +1018,10 @@ void ApplyOne(Impl& im, const cmd::CommandHeader& h, const std::uint8_t* p) noex
       ApplyPriv& ap = im.ap;
       std::uint32_t at = kNoSlot;
       for (std::uint32_t i = 0; i < ap.overrideCount; ++i) {
-        if (ap.overrides[i].used != 0u && ap.overrides[i].kind == c.kind && ap.overrides[i].id == c.id) at = i;
+        if (ap.overrides[i].used != 0u && ap.overrides[i].kind == c.kind &&
+            (ap.overrides[i].id == c.id || c.kind == static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice))) {
+          at = i;  // WP-07 (S12): one device override, matched by kind only
+        }
       }
       if (c.enable == 0u) {
         if (at != kNoSlot) ap.overrides[at].used = 0u;
@@ -1304,6 +1310,7 @@ void ApplyCommands(Impl& im) noexcept {
     }
   }
   ProcessBanks(im);
+  UpdateOutputProfile(im);  // WP-07: selection on the inputs of this block (also while suspended)
 }
 
 }  // namespace snd::core

@@ -15,7 +15,7 @@ namespace {
 
 const char* const kKindNames[] = {"project", "bank",  "bus",     "category", "parameter",
                                   "snapshot", "voiceLimitGroup", "ducking", "asset", "event",
-                                  "segment",  "playlist", "materialTable", "patch"};
+                                  "segment",  "playlist", "materialTable", "patch", "outputProfile"};
 static_assert(sizeof(kKindNames) / sizeof(kKindNames[0]) == static_cast<std::size_t>(Kind::Count));
 
 // Members each kind understands, at every level (project-format.md §1:
@@ -150,6 +150,9 @@ SND_FIELDS(kPlaylistF, SND_COMMON, {"mode", nullptr}, {"loopCount", nullptr}, {"
 SND_FIELDS(kMaterialF, SND_COMMON, {"materials", nullptr}, {"single", &kPerMaterialContact}, {"pairs", &kPair},
            {"footsteps", &kFreeScalars}, {"defaults", &kContact}, {"curves", &kPerMaterialCurve})
 SND_FIELDS(kPatchF, SND_COMMON, {"nodes", &kPatchNode}, {"connections", &kPatchConn}, {"output", nullptr})
+SND_FIELDS(kOutputProfileF, SND_COMMON, {"deviceKinds", nullptr}, {"transports", nullptr}, {"speakerLayouts", nullptr},
+           {"snapshot", nullptr}, {"spatial", nullptr}, {"latency", nullptr}, {"latencyOffsetMs", nullptr},
+           {"stage", nullptr}, {"stageAmount", nullptr}, {"transitionMs", nullptr}, {"priority", nullptr})
 #undef SND_COMMON
 #undef SND_FIELDS
 
@@ -158,7 +161,7 @@ constexpr Schema kKindSchemas[] = {
     {kCategoryF, false, nullptr}, {kParameterF, false, nullptr}, {kSnapshotF, false, nullptr},
     {kGroupF, false, nullptr},    {kDuckingF, false, nullptr},   {kAssetF, false, nullptr},
     {kEventF, false, nullptr},    {kSegmentF, false, nullptr},   {kPlaylistF, false, nullptr},
-    {kMaterialF, false, nullptr}, {kPatchF, false, nullptr},
+    {kMaterialF, false, nullptr}, {kPatchF, false, nullptr},    {kOutputProfileF, false, nullptr},
 };
 static_assert(sizeof(kKindSchemas) / sizeof(kKindSchemas[0]) == static_cast<std::size_t>(Kind::Count));
 
@@ -204,7 +207,8 @@ bool IsArrayKey(const std::string& k) {
   static const char* const kArrays[] = {"tracks", "clips", "actions", "curves", "sends", "effects", "values", "states",
                                         "transitions", "stingers", "tempo", "markers", "stems", "entries", "pairs",
                                         "nodes", "inputs", "args", "connections", "aliases", "dependsOn", "languagesList", "params",
-                                        "points", "layer", "materials", "scope", "position"};
+                                        "points", "layer", "materials", "scope", "position",
+                                        "deviceKinds", "transports", "speakerLayouts"};
   for (const char* a : kArrays) {
     if (k == a) return true;
   }

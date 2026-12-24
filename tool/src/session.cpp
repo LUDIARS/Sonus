@@ -40,7 +40,10 @@ int Session::Connect(ConnectionDesc desc) {
   return r;
 }
 
-void Session::Disconnect() { connection_.Close(); }
+void Session::Disconnect() {
+  if (beforeDisconnect_ && connection_.IsOpen()) beforeDisconnect_();
+  connection_.Close();
+}
 
 void Session::Tick(std::uint64_t nowNs) {
   ++ticks_;
@@ -65,6 +68,7 @@ void Session::Tick(std::uint64_t nowNs) {
     for (; problemsSeen_ < p.size(); ++problemsSeen_) Message("live: " + p[problemsSeen_].message);
   }
   if (streamsOn_) streams_.Poll(c, nowNs);
+  if (afterTick_) afterTick_();
 }
 
 void Session::AttachDocument(const ProjectDocument* doc, LiveSyncOptions options) {

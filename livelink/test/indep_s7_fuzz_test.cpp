@@ -247,7 +247,7 @@ SND_TEST(IndepS7Fuzz, UnknownTypesAreNotAnswered) {
   RawPeer p;
   SND_REQUIRE(Handshake(f, p));
   std::uint8_t pay[64] = {};
-  for (std::uint16_t t : {std::uint16_t{0x001D}, std::uint16_t{0x00FE}, std::uint16_t{0x010D}, std::uint16_t{0x7FFF}}) {
+  for (std::uint16_t t : {std::uint16_t{0x001F}, std::uint16_t{0x00FE}, std::uint16_t{0x010E}, std::uint16_t{0x7FFF}}) {
     std::vector<std::uint8_t> b(ll::kFrameHeaderBytes + sizeof(pay));
     ll::EncodeHeader(b.data(), t, ll::kFrameWantsAck, sizeof(pay), 900u + t);
     std::memcpy(b.data() + ll::kFrameHeaderBytes, pay, sizeof(pay));

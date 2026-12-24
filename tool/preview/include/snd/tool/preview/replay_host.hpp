@@ -6,10 +6,14 @@
 // banks/ folder). The runtime Config: the caller's (a bug report's), else ReplayConfigFor (the
 // recording's rate, block size and fallback capacities, LOD off, one render thread).
 //
-// Replay: the banks load first; then blocks are rendered until the next block is the recording's
-// first block minus the lead blocks (the recorded block numbers are kept when bank loading took
-// fewer blocks and the gap is within maxAlignBlocks: ReplayRun::blockNumbersKept), Start, and
-// Blocks() blocks (+ extraBlocks) are rendered. Recordings longer than maxBlocks are refused. The ReplayRun gets the Replayer's info, conditions, decision log, the OutputDigest of
+// Replay: the banks load first. For a mid-run recording, blocks are then rendered until the
+// published output-profile state is not TRANSITIONING (loading the banks may switch the profile;
+// at most 11 s of blocks plus one, beyond that the replay fails with SND_ERR_NOT_READY). Then
+// blocks are rendered until the next block is the recording's first block minus the lead blocks
+// (the recorded block numbers are kept when alignBlockNumbers is on, bank loading and the settle
+// blocks together took fewer blocks, and the gap is within maxAlignBlocks: ReplayRun::blockNumbersKept;
+// with alignBlockNumbers off nothing is rendered here), Start, and Blocks()
+// blocks (+ extraBlocks) are rendered. Recordings longer than maxBlocks are refused. The ReplayRun gets the Replayer's info, conditions, decision log, the OutputDigest of
 // the recorded blocks and (keepOutput) the output.
 //
 // ReplayTwice: two replays in two runtimes and their comparison (recording_report.hpp
@@ -55,6 +59,10 @@ struct ReplayOptions {
   // (ReplayRun::blockNumbersKept = false, as C-21 describes).
   std::uint64_t maxBlocks = 0;
   std::uint64_t maxAlignBlocks = 0;
+  // false: start right after loading the banks (and settling, see Replay), never rendering up to the recorded
+  // block numbers (ReplayRun::blockNumbersKept = false). For listening at once, and for tests that need the
+  // unaligned case whatever number of blocks the bank load took (it waits in real time).
+  bool alignBlockNumbers = true;
 };
 
 // The banks of a build as report banks (files, ids, content hashes, bytes).

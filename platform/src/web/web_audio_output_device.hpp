@@ -8,6 +8,12 @@
 // thread's event loop after Start(); until then, and while the browser keeps
 // the AudioContext suspended, there are no callbacks.
 //
+// Device facts (D-226): the browser does not say which device plays the
+// context, so this backend never calls PublishDeviceInfo: kind, transport,
+// speaker mask and name stay unknown (CurrentDeviceInfo returns generation 0).
+// UNVERIFIED(not built with this interface: the distribution's Emscripten 3.1.6
+// has no <emscripten/webaudio.h> and no std::atomic_ref): only reviewed.
+//
 // Host requirements (the game's link flags): -pthread, -sAUDIO_WORKLET=1 and
 // -sWASM_WORKERS=1 (the platform target passes the last two through its
 // INTERFACE link options), and a page served cross-origin isolated

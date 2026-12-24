@@ -14,6 +14,7 @@ snd_add_header_checks(platform_header_check
     snd/platform/manual_output_device.hpp snd/platform/web_audio.hpp
     snd/platform/device_enum.hpp snd/platform/workgroup.hpp snd/platform/output_ring.hpp
     snd/platform/load_monitor.hpp snd/platform/driver_core.hpp snd/platform/audio_driver.hpp
+    snd/platform/device_info.hpp
   LINK sonus_platform)
 
 # --- Stage 2: output backends and the audio-thread driver (CONTRACTS.md D-61..D-66) ---------
@@ -22,6 +23,11 @@ snd_add_test(platform_stream_policy_test SOURCES stream_policy_test.cpp LINK son
 target_include_directories(platform_stream_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 snd_add_test(platform_driver_core_test SOURCES driver_core_test.cpp LINK sonus_platform)
 snd_add_test(platform_audio_driver_test SOURCES audio_driver_test.cpp LINK sonus_platform sonus_mocks)
+# Device kind / transport / layout tables and the name sanitiser (D-225, D-226, D-241..D-244): pure, every OS.
+snd_add_test(platform_device_kind_test SOURCES device_kind_test.cpp LINK sonus_platform)
+target_include_directories(platform_device_kind_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# PlatformOutputDevice::PublishDeviceInfo / CurrentDeviceInfo (seam S2); its race test is for [tsan].
+snd_add_test(platform_device_info_publish_test SOURCES device_info_publish_test.cpp LINK sonus_platform)
 # The manual silent device (D-102).
 snd_add_test(platform_manual_device_test SOURCES manual_device_test.cpp LINK sonus_platform)
 # The Web Audio backend's native side (D-220): absent, and the unlock helper a no-op.
@@ -32,6 +38,7 @@ if(SND_PLATFORM_ALSA_ENABLED)
   add_executable(platform_alsa_test alsa_device_test.cpp alsa_test_main.cpp)
   snd_apply_options(platform_alsa_test)
   target_link_libraries(platform_alsa_test PRIVATE sonus_testkit sonus_testkit_rthooks sonus_platform)
+  target_include_directories(platform_alsa_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
   add_test(NAME platform_alsa_test COMMAND platform_alsa_test)
   set_tests_properties(platform_alsa_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
@@ -94,3 +101,28 @@ if(SND_PLATFORM_ALSA_ENABLED)
 endif()
 snd_add_test(platform_indep_driver_fix_test SOURCES indep_driver_fix_test.cpp LINK sonus_platform)
 snd_add_test(platform_indep_driver_resume_test SOURCES indep_driver_resume_test.cpp LINK sonus_platform)
+
+# --- Independent tests of the device tables, the name sanitiser and the info accessor (D-225, D-226, D-241..D-244) ---
+snd_add_test(platform_indep_device_kind_test SOURCES indep_device_kind_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_device_kind_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+snd_add_test(platform_indep_device_name_test SOURCES indep_device_name_test.cpp LINK sonus_platform)
+# The ALSA part (private null / file PCMs) is compiled only with the ALSA backend.
+snd_add_test(platform_indep_device_info_test SOURCES indep_device_info_test.cpp LINK sonus_platform)
+set_tests_properties(platform_indep_device_info_test PROPERTIES TIMEOUT 180)
+if(SND_PLATFORM_ALSA_ENABLED)
+  target_compile_definitions(platform_indep_device_info_test PRIVATE SND_PLATFORM_HAVE_ALSA=1)
+endif()
+
+# --- Pure decisions of the WASAPI / Core Audio / AVAudioSession glue (WP-03): every OS ---
+snd_add_test(platform_os_glue_logic_test SOURCES os_glue_logic_test.cpp LINK sonus_platform)
+target_include_directories(platform_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# Independent tests of the same decisions, written from the WP-03 brief (not from the implementation).
+snd_add_test(platform_indep_os_glue_logic_test SOURCES indep_os_glue_logic_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_os_glue_logic_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# Independent tests of the WP-03 review fixes (R-1, R-2, the Apple lost state, R-5, windows-1),
+# written from the documents and the recorded decisions (not from the implementation).
+snd_add_test(platform_indep_os_glue_fix_test SOURCES indep_os_glue_fix_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_os_glue_fix_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# Independent tests of the fixes after the final review: how iOS resumes after an interruption.
+snd_add_test(platform_indep_final_fixes_test SOURCES indep_final_fixes_test.cpp LINK sonus_platform)
+target_include_directories(platform_indep_final_fixes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)

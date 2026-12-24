@@ -82,9 +82,9 @@ double QuarterPerSample(double bpm) { return bpm / 60.0 / 48000.0; }
 
 SND_TEST(ApiSynth, TransportBeatsCountQuarterNotesLowLatency) {
   for (const std::uint16_t unit : {std::uint16_t{4}, std::uint16_t{8}}) {  // 4/4 and 6/8
+    Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
     Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
-    Recorder rec;
     const snd_transport_desc td{120.0f, static_cast<std::uint16_t>(unit == 4 ? 4 : 6), unit, 1u, 0u};
     const snd_transport_handle t = snd_create_transport(r.sys, &td);
     const snd_synth_desc d = Desc(&rec, SND_SYNTH_LOW_LATENCY);
@@ -117,9 +117,9 @@ SND_TEST(ApiSynth, TransportBeatsCountQuarterNotesLowLatency) {
 }
 
 SND_TEST(ApiSynth, TransportBeatsFollowTempoAndPitch) {
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Recorder rec;
   const snd_transport_desc td{120.0f, 4, 4, 1u, 0u};
   const snd_transport_handle t = snd_create_transport(r.sys, &td);
   const snd_synth_desc d = Desc(&rec, SND_SYNTH_LOW_LATENCY);
@@ -166,9 +166,9 @@ SND_TEST(ApiSynth, TransportBeatsFollowTempoAndPitch) {
 }
 
 SND_TEST(ApiSynth, NoTransportMeansMinusOne) {
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Recorder rec;
   const snd_synth_desc d = Desc(&rec, SND_SYNTH_LOW_LATENCY);
   SND_REQUIRE(snd_play_synth(r.sys, &d, snd_emitter_handle{0}, nullptr).value != 0u);
   r.Step(8);
@@ -178,9 +178,9 @@ SND_TEST(ApiSynth, NoTransportMeansMinusOne) {
 }
 
 SND_TEST(ApiSynth, TransportDestroyedUnderTheSynth) {
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Recorder rec;
   const snd_transport_desc td{120.0f, 4, 4, 1u, 0u};
   const snd_transport_handle t = snd_create_transport(r.sys, &td);
   const snd_synth_desc d = Desc(&rec, SND_SYNTH_LOW_LATENCY);
@@ -196,9 +196,9 @@ SND_TEST(ApiSynth, TransportDestroyedUnderTheSynth) {
 }
 
 SND_TEST(ApiSynth, BufferedRendersAheadOnTheSameTimeLine) {
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Recorder rec;
   rec.value = 0.5f;
   const snd_transport_desc td{120.0f, 4, 4, 1u, 0u};
   const snd_transport_handle t = snd_create_transport(r.sys, &td);
@@ -257,9 +257,9 @@ SND_TEST(ApiSynth, BufferedRendersAheadOnTheSameTimeLine) {
 }
 
 SND_TEST(ApiSynth, CppWrapperCallbackGetsTheContext) {
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Recorder rec;
   rec.value = 0.125f;
   snd::SynthDesc d;
   d.callback = &CppSynth;

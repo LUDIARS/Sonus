@@ -148,3 +148,53 @@ SND_TEST(LiveLink, MessagesAreKnownAndSized) {
   SND_CHECK_EQ(sizeof(ll::FrameHeader), 16u);
   SND_CHECK_EQ(ll::kMagic, snd::Fourcc('S', 'N', 'L', 'L'));
 }
+
+// Bank format 2.2 (D-233): the OPRF chunk as bank-format.md §6 / FINAL §1.5 define it.
+SND_TEST(BankFormat, Format22OutputProfiles) {
+  SND_CHECK_EQ(bf::kFormatMajor, 2u);
+  SND_CHECK_EQ(bf::kFormatMinor, 2u);
+  SND_CHECK_EQ(bf::chunk::OPRF, snd::Fourcc('O', 'P', 'R', 'F'));
+  // Appended after ALIS: the last chunk, existing indices unchanged.
+  constexpr std::size_t n = sizeof(bf::kChunks) / sizeof(bf::kChunks[0]);
+  SND_REQUIRE(n >= 2u);
+  SND_CHECK_EQ(bf::kChunks[n - 1].fourcc, bf::chunk::OPRF);
+  SND_CHECK_EQ(bf::kChunks[n - 2].fourcc, bf::chunk::ALIS);
+  SND_CHECK(bf::kChunks[n - 1].kind == bf::ChunkKind::Table);
+  SND_CHECK_EQ(bf::kChunks[n - 1].requiredFlags, 0u);
+  SND_CHECK_EQ(static_cast<std::uint32_t>(bf::NameKind::OutputProfile), 8u);
+  struct Expected {
+    const char* name;
+    std::uint16_t id;
+    bf::ColumnType type;
+    bool required;
+    double def;
+  };
+  const Expected want[] = {
+      {"OPRF.id", 0, bf::ColumnType::U32, true, 0},
+      {"OPRF.kindMask", 1, bf::ColumnType::U32, true, 0},
+      {"OPRF.transportMask", 2, bf::ColumnType::U32, false, 0},
+      {"OPRF.layoutMask", 3, bf::ColumnType::U32, false, 0},
+      {"OPRF.snapshot", 4, bf::ColumnType::U32, false, 0},
+      {"OPRF.spatialMode", 5, bf::ColumnType::U32, false, 0},
+      {"OPRF.latencyPolicy", 6, bf::ColumnType::U32, false, 0},
+      {"OPRF.latencyOffsetMs", 7, bf::ColumnType::F32, false, 0},
+      {"OPRF.stagePreset", 8, bf::ColumnType::U32, false, 0},
+      {"OPRF.stageAmount", 9, bf::ColumnType::F32, false, 1},
+      {"OPRF.transitionMs", 10, bf::ColumnType::F32, false, -1},
+      {"OPRF.priority", 11, bf::ColumnType::U32, false, 0},
+      {"OPRF.flags", 12, bf::ColumnType::U32, false, 0},
+  };
+  std::size_t seen = 0;
+  for (const bf::ColumnInfo& c : bf::kColumns) {
+    if (c.chunk != bf::chunk::OPRF) continue;
+    SND_REQUIRE(seen < sizeof(want) / sizeof(want[0]));
+    const Expected& w = want[seen++];
+    SND_CHECK_MSG(std::strcmp(c.name, w.name) == 0, "column %s, expected %s", c.name, w.name);
+    SND_CHECK_EQ(c.columnId, w.id);
+    SND_CHECK(c.type == w.type);
+    SND_CHECK_EQ(c.required, w.required);
+    SND_CHECK_EQ(c.defaultValue, w.def);
+  }
+  SND_CHECK_EQ(seen, 13u);
+  SND_CHECK_EQ(bf::col::OPRF_flags, 12u);
+}

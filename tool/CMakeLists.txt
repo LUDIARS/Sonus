@@ -34,6 +34,7 @@ snd_add_module(tool
     src/recording_report.cpp
     src/preview.cpp
     src/live_sync.cpp
+    src/output_profile_editor.cpp
     # The sound-effect suggester (snd/tool/suggest/*): recipes, words, features, fitting.
     src/suggest/patch_spec.cpp
     src/suggest/recipe.cpp
@@ -81,6 +82,7 @@ add_library(sonus_tool_ui STATIC
   ui/src/editor_draw.cpp
   ui/src/event_view.cpp
   ui/src/buses_view.cpp
+  ui/src/output_profiles_view.cpp
   ui/src/params_view.cpp
   ui/src/spatial_view.cpp
   ui/src/music_view.cpp

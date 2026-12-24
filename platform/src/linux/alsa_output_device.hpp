@@ -18,6 +18,12 @@
 // reopenIntervalMs; success posts CHANGED with the new format.
 // With OutputDeviceOptions::alsaConfig only device_index 0 is accepted (the
 // PCM is chosen by deviceName); any other index fails at Open.
+// Device info (D-226): every successful open / re-open publishes what ALSA
+// says about the PCM (MapAlsaEndpoint: PCM name, type and id, card driver).
+// Honest limits: the default device on a PulseAudio / PipeWire desktop is
+// UNKNOWN; a sink switch inside the sound server produces no event; the
+// speaker layout is never known; an HDA analog output (headphones or
+// speakers) stays UNKNOWN because the jack control is not read (FINAL O15).
 #ifndef SND_PLATFORM_SRC_LINUX_ALSA_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_SRC_LINUX_ALSA_OUTPUT_DEVICE_HPP
 

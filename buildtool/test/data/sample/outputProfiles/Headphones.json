@@ -1,0 +1,23 @@
+{
+  "type": "outputProfile",
+  "guid": "5a0e0000-0000-4000-8000-000000000101",
+  "name": "Headphones",
+  "bank": "Common",
+  "deviceKinds": [
+    "headphones",
+    "bluetoothHeadphones"
+  ],
+  "transports": [
+    "bluetooth",
+    "bluetoothLe"
+  ],
+  "speakerLayouts": [],
+  "snapshot": "Pause",
+  "spatial": "binaural",
+  "latency": "devicePlusOffset",
+  "latencyOffsetMs": 40,
+  "stage": "off",
+  "stageAmount": 1,
+  "transitionMs": 300,
+  "priority": 0
+}

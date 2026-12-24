@@ -330,6 +330,10 @@ bool LiveRuntime::StaleProducer() const noexcept {
   return s != 0u && s < latestSession_.load(std::memory_order_acquire);
 }
 
+namespace {
+constexpr std::uint32_t kOutputDeviceKind = static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice);
+}  // namespace
+
 // D-87: an older session's LiveOverride / LiveClearOverrides is dropped, except the
 // LiveClearOverrides of a disconnect revert (the first one after kFieldRevertBegin of the
 // same producer): that one removes only the overrides its session (or an older one) set
@@ -346,7 +350,9 @@ bool LiveRuntime::Admit(cmd::CommandType type, const void* payload) noexcept {
       const auto c = Load<cmd::LiveOverride>(payload);
       OverrideOwner* slot = nullptr;
       for (OverrideOwner& o : overrideOwners_) {
-        if (o.used != 0u && o.kind == c.kind && o.id == c.id) slot = &o;
+        // 1.2 (S12): one device override at a time, matched by kind only like core's applier, so
+        // that enable = 0 removes it whatever profile id the enabling message carried.
+        if (o.used != 0u && o.kind == c.kind && (o.id == c.id || c.kind == kOutputDeviceKind)) slot = &o;
       }
       if (c.enable == 0u) {
         if (slot != nullptr) *slot = OverrideOwner{};
@@ -942,10 +948,23 @@ void LiveRuntime::RecordStartState(core::System& sys) noexcept {
     sys.LiveStats(&st);
     lost += st.playbacks;
   }
+  {  // 1.2: a profile switch still running is state the recording does not carry either (the record
+     // Output holds the inputs only; the replay snaps to the target in its lead blocks). The audio
+     // thread is the only writer of the state's seqlock, so this read succeeds at its first try.
+    snd_output_profile_state ps{};
+    if (sys.GetOutputProfileState(&ps) == SND_OK && (ps.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) != 0u) ++lost;
+  }
   const RecordBegin b{kRecordBegin,
                       static_cast<std::uint16_t>(arenasSeen_ == 0u ? RecordOrigin::FromCreation : RecordOrigin::MidRun),
                       static_cast<std::uint16_t>(lost < 0xFFFFu ? lost : 0xFFFFu), block_};
   PushRecord(&b, sizeof(b));
+  {  // 1.2 (S13, D-239): the output-profile config and inputs at the start, for both origins
+    core::LiveOutputInputs in{};
+    sys.LiveOutputInputs(&in);
+    const RecordOutput o{kRecordOutput,  in.configMode, in.maxBinauralVoices, in.binauralQuality, in.transitionMs,
+                         in.modeWord,    in.manualProfile, in.device,         in.playerOffsetSeconds};
+    PushRecord(&o, sizeof(o));
+  }
   for (std::uint32_t i = 0; i < edits; ++i) {
     const EditView& e = editScratch_[i];
     Id id = 0;

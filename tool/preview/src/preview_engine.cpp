@@ -7,6 +7,9 @@
 #include <set>
 
 #include "runtime_host.hpp"
+#include "snd/core/core.hpp"
+#include "snd/internal/commands.hpp"
+#include "snd/livelink/wire.hpp"
 #include "snd/tool/doc_build.hpp"
 
 namespace snd::tool::preview {
@@ -94,6 +97,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
   // The previous banks go first (their playbacks stop with a short fade).
   StopAll();
   for (auto it = banks_.rbegin(); it != banks_.rend(); ++it) host_->UnloadBank(snd_bank_handle{*it}, desc_.bankTimeoutMs);
+  loadOrder_.clear();
   banks_.clear();
   // Banks a hot reload loaded (the live link's ReloadBank from the files PutRebuiltBank wrote): the
   // engine holds no handle of them. LoadBankAsync of a loaded path gives its handle (a path that is
@@ -157,6 +161,7 @@ bool PreviewEngine::LoadBuild(const DocBuild& build, std::string* error) {
     const snd_bank_handle h = host_->LoadBank(path, desc_.bankTimeoutMs, &err);
     if (h.value == 0u) return fail(err);
     banks_.push_back(h.value);
+    loadOrder_.push_back(b->bankId);
   }
   buildHash_ = build.buildHash;
   error_.clear();
@@ -223,6 +228,36 @@ bool PreviewEngine::SetListener(const ListenerPose& pose) {
 }
 
 bool PreviewEngine::SetParam(Id param, float value) { return host_->core_system()->SetParamGlobal(param, value) == SND_OK; }
+
+// Device preview: the same command a game's live link records for OverrideOutput (server.cpp
+// OnOverrideOutput: LiveOverride{OutputDevice}, id = forced profile, value = PackOutputDevice), with the
+// same checks (wire.hpp CheckOverrideOutput), recorded by the owner thread.
+bool PreviewEngine::SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
+  ll::OverrideOutput m{};
+  m.enable = 1;
+  m.deviceKind = device.kind;
+  m.transport = device.transport;
+  m.layout = device.layout;
+  m.channels = device.channels;
+  m.profile = profile;
+  if (ll::CheckOverrideOutput(m) != SND_OK) return false;
+  cmd::LiveOverride c{};
+  c.kind = static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice);
+  c.id = profile;
+  c.value = cmd::PackOutputDevice(m.deviceKind, m.transport, m.layout, m.channels);
+  c.enable = 1;
+  return host_->core_system()->RecordLive(cmd::CommandType::LiveOverride, &c, sizeof c) == SND_OK;
+}
+
+bool PreviewEngine::ReleaseOutputDevice() {
+  cmd::LiveOverride c{};  // enable = 0: removes the device override whatever profile it forced
+  c.kind = static_cast<std::uint32_t>(cmd::LiveOverrideKind::OutputDevice);
+  return host_->core_system()->RecordLive(cmd::CommandType::LiveOverride, &c, sizeof c) == SND_OK;
+}
+
+bool PreviewEngine::OutputState(snd_output_profile_state* out) const {
+  return out != nullptr && host_->core_system()->GetOutputProfileState(out) == SND_OK;
+}
 
 bool PreviewEngine::SetMusicState(std::uint64_t playback, Id state, std::uint64_t atBlock) {
   if (playback == 0u || state == 0u) return false;

@@ -2,9 +2,15 @@
 #include "snd/tool/profiler_streams.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <string>
 
+#include "snd/internal/notify.hpp"
 #include "snd/livelink/client.hpp"
 #include "snd/livelink/runtime.hpp"
+#include "snd/tool/names.hpp"
+#include "snd/tool/output_profile_editor.hpp"
+#include "snd/types.h"
 
 namespace snd::tool {
 namespace ll = livelink;
@@ -37,6 +43,41 @@ bool LogFilter::Matches(const ll::LogEntry& e) const {
 std::string LogEntryKindName(std::uint32_t kind) {
   if (kind == ll::kLogPlaybackEnded) return "playback ended";
   return LogKindName(kind);
+}
+
+std::string LogEntryText(const ll::LogEntry& e) {
+  if (e.kind == static_cast<std::uint32_t>(notify::EventType::OutputProfile)) {
+    // cmd::PackOutputDevice: kind | transport << 8 | layout << 16 | channels << 24.
+    const std::uint32_t kind = e.detail & 0xFFu, transport = (e.detail >> 8) & 0xFFu, layout = (e.detail >> 16) & 0xFFu,
+                        channels = e.detail >> 24;
+    auto named = [](const std::string& n, std::uint32_t v) { return n.empty() ? std::to_string(v) : n; };
+    std::string flags;
+    static const struct {
+      std::uint32_t bit;
+      const char* text;
+    } kFlags[] = {{SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE, "device preview"},
+                  {SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, "transitioning"},
+                  {SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING, "snapshot missing"},
+                  {SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE, "surround"},
+                  {SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK, "surround fallback"},
+                  {SND_OUTPUT_PROFILE_FLAG_BINAURAL_FALLBACK, "binaural fallback"},
+                  {SND_OUTPUT_PROFILE_FLAG_MANUAL_NOT_FOUND, "manual profile not found"}};
+    std::uint32_t rest = e.id;
+    for (const auto& f : kFlags) {
+      if ((e.id & f.bit) == 0u) continue;
+      flags += (flags.empty() ? "" : ", ") + std::string(f.text);
+      rest &= ~f.bit;
+    }
+    if (rest != 0u) flags += (flags.empty() ? "" : ", ") + ("0x" + Hex32(rest));
+    // The profile id is the OPRF id when the source is a bank, else 0 (types.h: mode off and the built-in
+    // profile both give 0; the event does not carry the source).
+    return LogEntryKindName(e.kind) + "  profile " + (e.handleSlot == 0u ? std::string("0 (no bank profile)") : Hex32(e.handleSlot)) +
+           "  device " + named(DeviceKindName(kind), kind) + "/" + named(TransportName(transport), transport) + "/" +
+           named(SpeakerLayoutName(layout), layout) + "/" + std::to_string(channels) + "ch  flags " +
+           (flags.empty() ? std::string("-") : flags);
+  }
+  return LogEntryKindName(e.kind) + "  id " + Hex32(e.id) + "  slot " + std::to_string(e.handleSlot) + "  detail " +
+         std::to_string(e.detail);
 }
 
 bool ProfilerStreams::Available(std::uint32_t view, std::string* why) const {

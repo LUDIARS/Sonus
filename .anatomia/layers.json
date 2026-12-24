@@ -110,6 +110,10 @@
       "layer": "application"
     },
     {
+      "glob": "buildtool/test/data/sample/outputProfiles/*",
+      "layer": "application"
+    },
+    {
       "glob": "buildtool/test/data/sample/parameters/*",
       "layer": "application"
     },
@@ -183,6 +187,10 @@
     },
     {
       "glob": "core/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "core/test/golden/*",
       "layer": "domain-logic"
     },
     {
@@ -439,6 +447,10 @@
     },
     {
       "glob": "tool/test/*",
+      "layer": "application"
+    },
+    {
+      "glob": "tool/test_fixtures/*",
       "layer": "application"
     },
     {

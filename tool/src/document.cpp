@@ -3,6 +3,7 @@
 #include "snd/tool/file_open.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +42,8 @@ SND_ORDER(kSegmentO, SND_COMMON_KEYS, "asset", "bars", "tempo", "entryFrame", "e
 SND_ORDER(kPlaylistO, SND_COMMON_KEYS, "mode", "loopCount", "entries")
 SND_ORDER(kMaterialO, SND_COMMON_KEYS, "materials", "single", "pairs", "footsteps", "defaults", "curves")
 SND_ORDER(kPatchO, SND_COMMON_KEYS, "nodes", "connections", "output")
+SND_ORDER(kOutputProfileO, SND_COMMON_KEYS, "deviceKinds", "transports", "speakerLayouts", "snapshot", "spatial", "latency",
+          "latencyOffsetMs", "stage", "stageAmount", "transitionMs", "priority")
 #undef SND_COMMON_KEYS
 SND_ORDER(kSendO, "bus", "levelDb", "preFader")
 SND_ORDER(kEffectO, "type", "params", "blob", "flags")
@@ -91,6 +94,7 @@ const OrderEntry kOrders[] = {
     {"playlist", "", kPlaylistO},
     {"materialTable", "", kMaterialO},
     {"patch", "", kPatchO},
+    {"outputProfile", "", kOutputProfileO},
     {"bus", "sends[]", kSendO},
     {"bus", "effects[]", kEffectO},
     {"snapshot", "values[]", kSnapValueO},
@@ -279,6 +283,7 @@ const RefRule kRefRules[] = {
     {"materialTable", "footsteps.*", "event"},
     {"materialTable", "defaults.*", "event"},
     {"patch", "nodes[].params.parameter", "parameter"},
+    {"outputProfile", "snapshot", "snapshot"},
 };
 
 // Walks `v` along pattern segments, calling fn(path, value, parentObject) at the end.
@@ -333,8 +338,8 @@ int HexDigit(char c) {
 }
 
 const std::vector<std::string> kKinds = {"project", "bank",  "bus",   "category", "parameter", "snapshot",
-                                         "voiceLimitGroup", "ducking", "asset", "event", "segment", "playlist",
-                                         "materialTable", "patch"};
+                                         "voiceLimitGroup", "ducking", "outputProfile", "asset", "event", "segment",
+                                         "playlist", "materialTable", "patch"};
 
 std::uint64_t SplitMix(std::uint64_t& s) {
   std::uint64_t z = (s += 0x9E3779B97F4A7C15ull);
@@ -373,8 +378,13 @@ bool JsonEqual(const Value& a, const Value& b) {
 
 std::string FormatNumber(double v) {
   if (!std::isfinite(v)) return "0";  // last guard (D-176c): edits refuse non-finite numbers before this
-  if (v == 0.0) return std::signbit(v) ? "-0" : "0";  // D-176b: the sign of zero survives
-  if (std::fabs(v) < 9007199254740992.0 && v == std::trunc(v)) {
+  // Decided on the bits, not by comparisons: with DAZ on (a thread that renders, a job), a double subnormal
+  // compares equal to 0 and would be written as "0" / "-0".
+  const std::uint64_t bits = std::bit_cast<std::uint64_t>(v);
+  const std::uint64_t magnitude = bits & 0x7FFFFFFFFFFFFFFFull;
+  if (magnitude == 0u) return (bits >> 63) != 0u ? "-0" : "0";  // D-176b: the sign of zero survives
+  const bool subnormal = (bits & 0x7FF0000000000000ull) == 0u;
+  if (!subnormal && std::fabs(v) < 9007199254740992.0 && v == std::trunc(v)) {
     char b[32];
     std::snprintf(b, sizeof b, "%.0f", v);
     return b;
@@ -382,9 +392,19 @@ std::string FormatNumber(double v) {
   char b[40];
   for (int prec = 1; prec <= 17; ++prec) {
     std::snprintf(b, sizeof b, "%.*g", prec, v);
-    if (std::strtod(b, nullptr) == v) break;
+    if (std::bit_cast<std::uint64_t>(std::strtod(b, nullptr)) == bits) break;
   }
   return b;
+}
+
+double FloatToNumber(float f) {
+  const std::uint32_t b = std::bit_cast<std::uint32_t>(f);
+  // A float subnormal: m * 2^-149 built from integers (a conversion of the float would read it as 0 under DAZ).
+  if ((b & 0x7F800000u) == 0u && (b & 0x007FFFFFu) != 0u) {
+    const double m = std::ldexp(static_cast<double>(b & 0x007FFFFFu), -149);
+    return (b & 0x80000000u) != 0u ? -m : m;
+  }
+  return static_cast<double>(f);  // normal, +-0, inf, NaN: exact, no subnormal operand
 }
 
 Value Number(double v) {
@@ -393,14 +413,18 @@ Value Number(double v) {
   return json::MakeNumber(FormatNumber(v));
 }
 
-// Like JsonEqual, but numbers compare by value (and the sign of zero): "2", "2.0" and "2e0" are the same.
+// Like JsonEqual, but numbers compare by the double the build reads (json::Value::AsDouble: from_chars, finite),
+// on its bits: "2", "2.0" and "2e0" are the same, -0 and 0 are not, two different subnormals are not, whatever the
+// thread's FTZ / DAZ state. A literal the build refuses (one that underflows or overflows a double, such as 1e-400 or
+// 1e400) is the same only as the identical text, so a setter given the value it seems to hold rewrites it.
 bool JsonSameMeaning(const Value& a, const Value& b) {
   if (a.type != b.type) return false;
   switch (a.type) {
     case json::Type::Number: {
       if (a.text == b.text) return true;
-      const double x = std::strtod(a.text.c_str(), nullptr), y = std::strtod(b.text.c_str(), nullptr);
-      return x == y && std::signbit(x) == std::signbit(y);
+      double x = 0.0, y = 0.0;
+      if (!a.AsDouble(&x) || !b.AsDouble(&y)) return false;  // a literal the build refuses
+      return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);
     }
     case json::Type::Array:
       if (a.items.size() != b.items.size()) return false;
@@ -591,6 +615,7 @@ const char* KindFolder(std::string_view kind) {
   if (kind == "playlist") return "playlists";
   if (kind == "materialTable") return "materials";
   if (kind == "patch") return "patches";
+  if (kind == "outputProfile") return "outputProfiles";
   return "objects";
 }
 

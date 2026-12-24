@@ -26,11 +26,26 @@ endforeach()
 # The preview engine and the replay host are in Sonus::tool_preview (tool/preview).
 set(_tool_live_link sonus_tool_preview ${_tool_core_test_link})
 foreach(_t live_preview_test live_sync_test live_revert_test profiler_streams_test replay_test
-        live_concurrency_test live_v10_test suggest_render_test)
+        live_concurrency_test live_v10_test output_profile_editor_test output_profile_resolve_test
+        output_profile_live_test output_profile_live_columns_test output_profile_router_test
+        output_profile_values_test
+        suggest_render_test)
   _snd_tool_test(${_t} "${_tool_live_link}")
 endforeach()
 # The 1.0 game of live_v10_test is the live link tests' hand-driven game (livelink/test).
 target_include_directories(tool_live_v10_test PRIVATE ${PROJECT_SOURCE_DIR}/livelink/test)
+# The output-profile tests share their rig (tool/test_fixtures); the router test talks to a hand-driven 1.1 game
+# (livelink/test) for the device preview.
+target_include_directories(tool_output_profile_editor_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_resolve_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_live_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_live_columns_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_values_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_router_test PRIVATE ${PROJECT_SOURCE_DIR}/livelink/test
+                           ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+# replay_test records from creation on the preview library's runtime host (tool/preview/src).
+target_include_directories(tool_replay_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/preview/src ${PROJECT_SOURCE_DIR}/api/include
+                           ${PROJECT_SOURCE_DIR}/music/include ${PROJECT_SOURCE_DIR}/source/include)
 # sonus-replay on the bug report replay_test writes (FIXTURES: replay_test first).
 set_tests_properties(tool_replay_test PROPERTIES FIXTURES_SETUP tool_replay_report
                      ENVIRONMENT "SND_TOOL_REPLAY_REPORT_DIR=${CMAKE_CURRENT_BINARY_DIR}/replay-report")
@@ -117,6 +132,16 @@ foreach(_d Defect_NegativeZeroLosesItsSign Defect_SetSameValueReturnsFalse
         Defect_SameValueSettersRewriteExplicitDefaults Defect_SaveToSameDirectoryOtherSpellingLeavesStaleFiles)
   add_test(NAME tool_indep_s7_${_d} COMMAND tool_indep_s7_defects_test --filter ${_d})
   snd_tests_follow_posix_stub(tool_indep_s7_defects_test RUNS tool_indep_s7_${_d})
+endforeach()
+
+# Independent tests of WP-11 (output profiles: the editor, Resolve against the runtime, live edits, the device
+# preview, replay config and bug report; written from the specs before reading the code).
+foreach(_t indep_output_profile_resolve_test indep_output_profile_editor_test indep_output_profile_live_test
+        indep_output_profile_replay_test indep_output_profile_order_test
+        indep_output_profile_fixes_test indep_output_profile_router_test
+        indep_final_fixes_test)
+  _snd_tool_test(${_t} "${_tool_live_link}")
+  target_include_directories(tool_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/livelink/test)
 endforeach()
 
 if(NOT SND_BUILD_TOOL)

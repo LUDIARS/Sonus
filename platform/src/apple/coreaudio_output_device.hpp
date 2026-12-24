@@ -25,18 +25,39 @@
 //   macOS chosen device died -> LOST; it comes back when a device with the
 //         same UID appears again (reopenOnLoss) -> CHANGED;
 //   macOS nominal rate / buffer size changed -> CHANGED (client format kept);
+//   macOS data source / preferred channel layout changed (device info, WP-03)
+//         -> CHANGED when the published info (or the latency) changed;
 //   iOS interruption began -> SUSPENDED (the system stopped the unit);
-//       ended with ShouldResume -> setActive:YES, restart if started -> RESUMED;
-//       ended without it -> stays SUSPENDED until the app calls Start() again
-//       (AudioDriver::Resume); began / ended coalesced: the last one wins;
+//       ended with ShouldResume -> setActive:YES (with a session Sonus manages, a failed reactivation
+//         posts nothing and the device stays SUSPENDED), then (endpoint_logic.hpp IosResumePlan):
+//         lost: no restart, RESUMED (the lost-state path starts the unit when the device is back);
+//         otherwise restart if started, RESUMED only when no restart was needed or it succeeded
+//         (a failed restart posts nothing and the device stays SUSPENDED);
+//       ended without it -> stays SUSPENDED until the app calls Start() again (AudioDriver::Resume),
+//       which follows the same rule (with a session Sonus manages, a failed reactivation: false, nothing
+//       posted, still SUSPENDED; lost: true and RESUMED without a start; a failed start: false,
+//       still SUSPENDED); began / ended coalesced: the last one wins;
 //       an ended without a preceding began does nothing;
-//   iOS route change -> CHANGED / LOST by reason (RouteChangeEvent);
+//   iOS route change -> CHANGED / LOST by reason (RouteChangeEvent; a port
+//       change with the same format counts as "differs", WP-03);
 //   iOS media services reset -> LOST, rebuild the session and the unit -> CHANGED.
 // The workgroup (D-65) is the unit's kAudioOutputUnitProperty_OSWorkgroup,
 // re-read after every change. Replaced workgroups stay retained until Close
 // so threads that joined them never see a freed object.
+// Device info (WP-03, D-226): RefreshRoute publishes it on every success path
+// (open, re-build, before every CHANGED), always under control_; never for a
+// device that did not open and never in front of a LOST.
+// Lost state (WP-03 review fix, endpoint_logic.hpp AppleLostState): while lost no CHANGED is posted
+// and nothing is published. A gone device / lost media services (cause i) end only with the
+// rebuild; a failed Reconfigure (cause ii) ends with the next successful re-initialisation, which
+// the next default-output change (macOS) or route change other than reason 7 (iOS) attempts also
+// with the same channel count. Success: publish, CHANGED, restart (D-62).
 #ifndef SND_PLATFORM_SRC_APPLE_COREAUDIO_OUTPUT_DEVICE_HPP
 #define SND_PLATFORM_SRC_APPLE_COREAUDIO_OUTPUT_DEVICE_HPP
+
+// Apple only (whole file): the header is never compiled elsewhere, and a header check on
+// another OS sees an empty file.
+#if defined(__APPLE__)
 
 #include <dispatch/dispatch.h>
 
@@ -44,6 +65,7 @@
 #include <cstdint>
 
 #include "apple/coreaudio_unit.hpp"
+#include "apple/endpoint_logic.hpp"
 #include "common/owned_string.hpp"
 #include "snd/base/mutex.hpp"
 #include "snd/platform/platform_output_device.hpp"
@@ -86,9 +108,15 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
 
   // Under control_.
   bool BuildUnit() noexcept;        // create, configure, initialize (not started)
-  void RefreshRoute() noexcept;     // period, latency, workgroup from the current device / session
+  // Period, latency, workgroup from the current device / session; with publishInfo also the device
+  // info (WP-03: MacQueryEndpoint / IosSessionInfo::route -> PublishDeviceInfo, before the CHANGED
+  // the caller posts). true = the published info or the latency changed.
+  bool RefreshRoute(bool publishInfo = true) noexcept;
   bool Reconfigure(std::uint32_t channels) noexcept;  // new client channel count (stop, re-init; not restarted)
-  void ApplyChannelsAndAnnounce(std::uint32_t channels) noexcept;  // switch, CHANGED, then restart (LOST on failure)
+  // Re-initialise the unit with `channels` (Reconfigure). Success: the lost state ends, RefreshRoute
+  // publishes, CHANGED, then the restart (D-62). Failure: lost with cause (ii), LOST
+  // (endpoint_logic.hpp, AppleLostState).
+  void ReinitAndAnnounce(std::uint32_t channels) noexcept;
   void StopUnit() noexcept;         // AudioOutputUnitStop + wait for the last render to finish
   bool StartUnit() noexcept;
   void RefreshWorkgroup() noexcept;
@@ -114,7 +142,7 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
   bool followDefault_ = true;
   bool open_ = false;
   bool wantRunning_ = false;
-  bool lost_ = false;
+  AppleLostState lost_{false, false};  // endpoint_logic.hpp: the two causes of "lost"
 #if TARGET_OS_IPHONE
   IosAudioSession session_;
   bool sessionActive_ = false;
@@ -143,5 +171,7 @@ class CoreAudioOutputDevice final : public PlatformOutputDevice {
 };
 
 }  // namespace snd::platform::detail::coreaudio
+
+#endif  // defined(__APPLE__)
 
 #endif  // SND_PLATFORM_SRC_APPLE_COREAUDIO_OUTPUT_DEVICE_HPP

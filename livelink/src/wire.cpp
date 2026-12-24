@@ -104,6 +104,14 @@ snd_result CheckOverrideState(const OverrideState& m) noexcept {
   return SND_OK;
 }
 
+snd_result CheckOverrideOutput(const OverrideOutput& m) noexcept {
+  if (!Bool01(m.enable) || m.deviceKind >= 32u || m.transport >= 32u || m.layout > SND_SPEAKER_LAYOUT_OTHER ||
+      m.channels > 8u) {
+    return SND_ERR_INVALID_ARGUMENT;
+  }
+  return SND_OK;
+}
+
 snd_result CheckSetProfilerMask(const SetProfilerMask& m) noexcept { return CheckSetProfilerMask(m, 0u); }
 
 snd_result CheckSetProfilerMask(const SetProfilerMask& m, std::uint16_t minor) noexcept {
@@ -273,6 +281,9 @@ const char* MessageTypeName(std::uint16_t type) noexcept {
     case MessageType::StreamList: return "StreamList";
     case MessageType::BlockDetail: return "BlockDetail";
     case MessageType::ReloadStatus: return "ReloadStatus";
+    case MessageType::OverrideOutput: return "OverrideOutput";
+    case MessageType::QueryOutput: return "QueryOutput";
+    case MessageType::OutputState: return "OutputState";
   }
   return "Unknown";
 }

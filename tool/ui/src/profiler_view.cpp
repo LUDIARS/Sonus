@@ -103,10 +103,10 @@ void DeclareLog(tela::Document& doc, ViewContext& ctx, float x, float y, float w
     const auto& log = prof.log();
     for (std::size_t r = 0; r < std::min(rows, log.size()); ++r) {
       const livelink::LogEntry& e = log[log.size() - 1 - r].entry;
-      char b[160];
-      SnprintfFinite(b, sizeof b, "%10llu  %-18s id %s  slot %u  detail %u", static_cast<unsigned long long>(e.clockSample),
-                    LogKindName(e.kind).c_str(), Hex32(e.id).c_str(), e.handleSlot, e.detail);
-      Text(doc, "prof.log." + std::to_string(r), b, 0, kRow * static_cast<float>(r + 1), w, kRow, 0.5f);
+      // The clock, then the decoded line (LogEntryText: the output-profile event in words, other kinds raw).
+      char clock[32];
+      SnprintfFinite(clock, sizeof clock, "%10llu  ", static_cast<unsigned long long>(e.clockSample));
+      Text(doc, "prof.log." + std::to_string(r), clock + LogEntryText(e), 0, kRow * static_cast<float>(r + 1), w, kRow, 0.5f);
     }
   }, 6.0f);
 }
@@ -322,12 +322,11 @@ void LogTab(Kit& kit, const ProfilerStreams& ps, ProfilerViewState* st, float w,
   const std::uint32_t per = static_cast<std::uint32_t>(std::max(1.0f, (h - 76.0f) / 18.0f));
   const std::uint32_t first = kit.Pager("prof.log.pager", static_cast<std::uint32_t>(rows.size()), per, &st->page, w - 200, 26, 200);
   float y = 50.0f;
-  char b[160];
+  char clock[32];
   for (std::uint32_t i = first; i < rows.size() && i < first + per; ++i) {
     const livelink::LogEntry& e = rows[rows.size() - 1 - i].entry;
-    SnprintfFinite(b, sizeof b, "%10llu  %-20s id %s  slot %u  detail %u", static_cast<unsigned long long>(e.clockSample),
-                  LogEntryKindName(e.kind).c_str(), Hex32(e.id).c_str(), e.handleSlot, e.detail);
-    kit.Label("prof.log.row." + std::to_string(i - first), b, 0, y, w, 18, 0.5f);
+    SnprintfFinite(clock, sizeof clock, "%10llu  ", static_cast<unsigned long long>(e.clockSample));
+    kit.Label("prof.log.row." + std::to_string(i - first), clock + LogEntryText(e), 0, y, w, 18, 0.5f);
     y += 18.0f;
   }
 }

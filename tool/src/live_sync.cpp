@@ -47,9 +47,6 @@ LiveSupport LiveSupportOf(std::uint32_t fourcc, std::uint32_t column, std::uint6
       s.supported = false;
       s.reason = "curve target: the runtime does not apply this target yet (stage 3, D-179)";
     }
-  } else if (fourcc == ch::SNPV && column == co::SNPV_targetKind && haveBits && bits != 0u) {
-    s.supported = false;
-    s.reason = "snapshot value: the runtime applies bus volumes only (effect parameters and send levels later)";
   }
   return s;
 }
@@ -156,6 +153,10 @@ bool Transient(std::int32_t r) { return r == SND_ERR_COMMAND_BUFFER_FULL || r ==
 
 void LiveSync::SetBaseline(const DocBuild& build) {
   baseline_ = build.banks;
+  order_.clear();
+  for (const BankImage& b : build.banks) {  // one entry per bank (language variants share the id)
+    if (std::find(order_.begin(), order_.end(), b.bankId) == order_.end()) order_.push_back(b.bankId);
+  }
   baselineHash_ = build.buildHash;
   haveBaseline_ = true;
   for (const BankImage& b : build.banks) known_[b.contentHash] = b;
@@ -203,6 +204,7 @@ bool LiveSync::Build(std::uint64_t nowNs) {
     return false;
   }
   current_ = std::move(b);
+  currentRevision_ = builtRevision_;
   if (!haveBaseline_) SetBaseline(current_);
   return true;
 }
@@ -1099,6 +1101,14 @@ void LiveSync::Settle(const Op& op, std::int32_t r) {
       p.phase = ll::ReloadPhase::Done;
     }
     if (op.route == LiveRoute::Reload) {
+      // A reloaded bank registers again: it is now the last in the game's registration order (editor-1).
+      for (std::size_t i = 0; i < order_.size(); ++i) {
+        if (order_[i] == op.bankId) {
+          order_.erase(order_.begin() + static_cast<std::ptrdiff_t>(i));
+          break;
+        }
+      }
+      order_.push_back(op.bankId);
       // The game holds the bank's file again: no live cell, table or structural edit of it is left.
       failedBanks_.erase(op.bank);
       for (auto it = sentCells_.begin(); it != sentCells_.end();) {
@@ -1274,6 +1284,8 @@ std::vector<LiveFeature> LiveSync::features() const {
       LiveFeature{"item revert (RevertValue)", v11, why},
       LiveFeature{"read-back (ReadCell)", v11, why},
       LiveFeature{"stop all auditions", v11, why},
+      LiveFeature{"device preview (OverrideOutput)", peerMinor_ >= 2u,
+                  peerMinor_ >= 2u ? std::string() : "device preview needs a live link 1.2 game"},
   };
 }
 

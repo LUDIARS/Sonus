@@ -31,6 +31,7 @@ enum class Kind : std::uint8_t {
   Playlist,
   MaterialTable,
   Patch,  // waveform synthesis patch (design.md 5.1; project-format.md "patch")
+  OutputProfile,  // device kind -> snapshot / spatial / latency / stage (bank 2.2 OPRF, D-234)
   Count,
 };
 const char* KindName(Kind k);  // JSON "type" value

@@ -45,6 +45,7 @@ class Server;
 }  // namespace snd::livelink
 namespace snd::platform {
 class AudioDriver;
+class PlatformOutputDevice;
 }  // namespace snd::platform
 namespace snd::jobs {
 class WorkerPool;
@@ -95,6 +96,15 @@ const char* const* LinkedModules(unsigned* count) noexcept;
 // D-93 order), on the calling thread. Process-wide; nullptr removes it.
 using LifecycleObserver = void (*)(void* user, const char* step) noexcept;
 void SetLifecycleObserver(LifecycleObserver observer, void* user) noexcept;
+
+// While set, a system created with output.device == NULL and output_kind == SND_OUTPUT_PLATFORM
+// gets its device from `factory` instead of platform::CreateOutputDevice (the built-in path of
+// 1.3 device facts, D-226, run with a test double). The object must be constructed in
+// `allocator` memory (MemTag::Misc): compose destroys it with platform::DestroyOutputDevice
+// (virtual destructor + Free). Process-wide; nullptr restores the platform factory. A system
+// already created keeps its device.
+using OutputDeviceFactory = platform::PlatformOutputDevice* (*)(void* user, IAllocator& allocator) noexcept;
+void SetOutputDeviceFactoryForTesting(OutputDeviceFactory factory, void* user) noexcept;
 
 // The objects a system was composed of (nullptr when absent). For tests and tools:
 // the thread rules of each object apply.

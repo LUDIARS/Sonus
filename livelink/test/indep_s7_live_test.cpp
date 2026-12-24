@@ -63,7 +63,7 @@ SND_TEST(IndepS7Handshake, OldToolOnNewGame) {
   SND_REQUIRE(r != nullptr);
   const auto hr = ll::ReadFixed<ll::HelloReply>(r->payload.data(), static_cast<std::uint32_t>(r->payload.size()));
   SND_CHECK_EQ(hr.status, static_cast<std::uint32_t>(ll::HelloStatus::Accepted));
-  SND_CHECK_EQ(hr.protocolMinor, 1u);
+  SND_CHECK_EQ(hr.protocolMinor, 2u);
   // every 1.0 profiler stream; nothing of 1.1 may arrive
   ll::SetProfilerMask m{ll::ProfilerMaskOf(0), 60};
   SND_REQUIRE(p.Send(ll::MessageType::SetProfilerMask, &m, sizeof(m), ll::kFrameWantsAck, 2));
@@ -116,7 +116,7 @@ SND_TEST(IndepS7Handshake, NewClientOnOldGame) {
   SND_REQUIRE(h != nullptr);
   const auto hello = ll::ReadFixed<ll::Hello>(h->payload.data(), static_cast<std::uint32_t>(h->payload.size()));
   SND_CHECK_EQ(hello.protocolMajor, 1u);
-  SND_CHECK_EQ(hello.protocolMinor, 1u);  // the client names its own minor
+  SND_CHECK_EQ(hello.protocolMinor, 2u);  // the client names its own minor
   ll::HelloReply hr{};
   hr.protocolMajor = 1;
   hr.protocolMinor = 0;

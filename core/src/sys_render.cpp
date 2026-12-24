@@ -26,6 +26,7 @@
 #include <new>
 
 #include "access.hpp"
+#include "binaural_host.hpp"
 #include "core_impl.hpp"
 #include "markers.hpp"
 #include "snd/platform/clock.hpp"
@@ -278,6 +279,7 @@ void PostProcessItem(Impl& im, RenderSet& set, const source::RenderItem& it, Ite
   const PanMatrix& prev = (in.flags & kItemInitPan) != 0u ? in.pan : t.RealVoice.col.panMatrix[r];
   ScaleMatrix(prev, in.gain0 * history.directGain, &from);
   ScaleMatrix(in.pan, in.gain1 * in.directGain, &to);
+  const float directGain0 = history.directGain;  // WP-06: the binaural gain ramps like the matrix
   history.directGain = in.directGain;
   float* seg = SegBuffer(im, set, chunk, in.segment);
   float* outPtr[kMaxChannels];
@@ -288,6 +290,7 @@ void PostProcessItem(Impl& im, RenderSet& set, const source::RenderItem& it, Ite
     for (std::uint32_t i = 0; i < in.channels; ++i) v += voiceOut[i][frames - 1u] * to.gain[i][o];
     in.tail[o] = v;
   }
+  BinauralPostProcess(im, in, r, voiceOut, outPtr, in.gain0 * directGain0, in.gain1 * in.directGain);  // WP-06
   t.RealVoice.col.panMatrix[r] = in.pan;
   in.status.late = 0u;
   t.RealVoice.col.renderStatus[r] = in.status;
@@ -381,10 +384,11 @@ void RenderRun(Impl& im, RenderSet& set, std::uint32_t chunk, std::uint32_t firs
       ItemInput& in = set.inputs[k];
       in.status = status[k - i];
       const std::size_t itemMark = scratch.used;
+      const std::uint32_t channels = in.channels;  // one count for the loops below
       float* voiceOut[kMaxChannels];
       if ((in.flags & kItemSourceRate) != 0u) {
         bool ok = true;
-        for (std::uint32_t c = 0; c < in.channels; ++c) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
           voiceOut[c] = static_cast<float*>(scratch.Take(sizeof(float) * frames));
           if (voiceOut[c] == nullptr) ok = false;
         }
@@ -398,14 +402,14 @@ void RenderRun(Impl& im, RenderSet& set, std::uint32_t chunk, std::uint32_t firs
         const std::uint32_t pad = dsp::ResamplerPadFrames(dsp::ResamplerGetQuality(rs), im.cfg.maxPitchRatio);
         float* inBase[kMaxChannels];
         float* outAt[kMaxChannels];
-        for (std::uint32_t c = 0; c < in.channels; ++c) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
           inBase[c] = it.out[c] - pad;
           if (in.frameOffset != 0u) std::memset(voiceOut[c], 0, sizeof(float) * in.frameOffset);
           outAt[c] = voiceOut[c] + in.frameOffset;
         }
         dsp::ResamplerProcess(rs, inBase, it.framesRequested, outAt, frames - in.frameOffset, in.ratio0, in.ratio1);
       } else {
-        for (std::uint32_t c = 0; c < in.channels; ++c) voiceOut[c] = it.out[c];
+        for (std::uint32_t c = 0; c < channels; ++c) voiceOut[c] = it.out[c];
       }
       PostProcessItem(im, set, it, in, chunk, voiceOut, t);
       scratch.used = itemMark;
@@ -670,6 +674,7 @@ void Render(Impl& im) noexcept {
             src->AdvanceVirtual(&item, 1u, &st);
             t.RealVoice.col.renderStatus[r] = st;
           }
+          BinauralHoldReleased(im, r);  // WP-06: its kernel state is reset at the next render
           vPlayhead[d] = t.RealVoice.col.playhead[r];
           vStatus[d] = t.RealVoice.col.renderStatus[r];
           vStatus[d].late = 0u;
@@ -688,6 +693,7 @@ void Render(Impl& im) noexcept {
 
   // b) Serial preparation of the items.
   VfxReleaseStale(im);  // D-133: slots of voices that left their real assignment go back
+  BinauralSelect(im, set);  // WP-06: mode weight, thinning and kernel cap of this block
   const float rate = static_cast<float>(im.cfg.sampleRate);
   for (std::uint32_t c = 0; c < set.chunkCount; ++c) set.chunks[c].segCount = 0;
   for (std::uint32_t i = 0; i < set.itemCount; ++i) {
@@ -775,6 +781,7 @@ void Render(Impl& im) noexcept {
     in.directLp = mix.obstruction > 0 ? dsp::kVoiceLowpassOffHz * std::pow(0.04f, mix.obstruction) : dsp::kVoiceLowpassOffHz;
     in.sendLp = mix.occlusion > 0 ? dsp::kVoiceLowpassOffHz * std::pow(0.05f, mix.occlusion) : dsp::kVoiceLowpassOffHz;
     in.directLp = std::min(in.directLp, in.sendLp);
+    BinauralPrepareItem(im, it, in, mix, vs);  // WP-06: binaural share out of in.pan (none: untouched)
     if (mix.count) {
       float seatAmounts[kMaxAuxSends][SND_MAX_LISTENERS]{};
       auto add = [&](SlotIndex target, unsigned seat, float amount) {

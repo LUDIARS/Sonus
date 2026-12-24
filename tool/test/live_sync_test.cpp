@@ -42,7 +42,7 @@ SND_TEST(LiveSync, MatchingBuildIsLiveWithNothingToSend) {
   SND_REQUIRE(r.Settled());
   SND_CHECK(r.sync->check().valid);
   SND_CHECK(r.sync->check().banksKnown);
-  SND_CHECK_EQ(r.sync->check().peerMinor, 1u);
+  SND_CHECK_EQ(r.sync->check().peerMinor, 2u);
   SND_REQUIRE_EQ(r.sync->check().banks.size(), 1u);
   SND_CHECK(r.sync->check().banks[0].verdict == BankVerdict::Same);
   SND_CHECK_EQ(r.sync->stats().sent, 0u);
@@ -324,7 +324,8 @@ SND_TEST(LiveSync, WhatTheRuntimeCannotTakeIsListedWithAReason) {
                                          static_cast<std::uint32_t>(bf::CurveTarget::Send), true);
   SND_CHECK(!send.supported && !send.blocking);
   SND_CHECK(LiveSupportOf(bf::chunk::CURV, bf::col::CURV_target, static_cast<std::uint32_t>(bf::CurveTarget::Volume), true).supported);
-  SND_CHECK(!LiveSupportOf(bf::chunk::SNPV, bf::col::SNPV_targetKind, 1, true).supported);
+  // Core applies snapshot effect-parameter and send-level values (core/src/sys_dsp.cpp): no SNPV limitation.
+  SND_CHECK(LiveSupportOf(bf::chunk::SNPV, bf::col::SNPV_targetKind, 1, true).supported);
   SND_CHECK(LiveSupportOf(bf::chunk::BUSS, bf::col::BUSS_volumeDb).supported);
   // Offline: no game; every 1.1 feature says why it is not available.
   ProjectDocument doc;

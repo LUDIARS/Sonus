@@ -82,6 +82,9 @@ snd_result CheckSetValue(const SetValue& m) noexcept;
 snd_result CheckAudition(const Audition& m) noexcept;
 snd_result CheckOverrideParam(const OverrideParam& m) noexcept;
 snd_result CheckOverrideState(const OverrideState& m) noexcept;
+// 1.2: enable 0/1, deviceKind / transport < 32, layout <= SND_SPEAKER_LAYOUT_OTHER, channels <= 8
+// (any profile id). The packed value of the LiveOverride it becomes passes the command rule.
+snd_result CheckOverrideOutput(const OverrideOutput& m) noexcept;
 // The 1.0 mask bits (a 1.0 game's rule); the overload takes the protocol minor whose bits
 // are accepted (the server passes its own kProtocolMinor).
 snd_result CheckSetProfilerMask(const SetProfilerMask& m) noexcept;

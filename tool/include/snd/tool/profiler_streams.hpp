@@ -96,6 +96,11 @@ struct LogFilter {
 // Text of a log kind: names.hpp's LogKindName ("cmd Play", "marker", ...) plus "playback ended"
 // (kLogPlaybackEnded, which the stage-2 names do not know). MemTagName: names.hpp.
 std::string LogEntryKindName(std::uint32_t kind);
+// One event-log entry in words: the kind, then its fields decoded where the kind defines them (an output
+// profile switch, livelink-protocol.md §9.6: id = state flags, handleSlot = profile id, detail =
+// PackOutputDevice of the device used -> "output profile  profile 0a1b2c3d  device headphones/usb/stereo/2ch
+// flags device preview"), else "id .. slot .. detail ..". Unknown kinds keep their number ("event 999").
+std::string LogEntryText(const livelink::LogEntry& e);
 
 // Received / missed per stream (missed = entries pushed out of the client before Poll read them).
 struct StreamCount {

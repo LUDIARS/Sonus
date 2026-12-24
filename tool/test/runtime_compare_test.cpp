@@ -2,6 +2,7 @@
 // EvaluateCurve on the built bank, parameter-curve composition and the 3D preview against
 // the output of a real core System playing the built bank (DC material: the output is the
 // gain times the pan matrix exactly).
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -14,6 +15,7 @@
 #include "snd/test/test.hpp"
 #include "snd/tool/curve_editor.hpp"
 #include "snd/tool/event_editor.hpp"
+#include "snd/tool/output_profile_editor.hpp"
 #include "snd/tool/spatial_preview.hpp"
 
 // core's curve evaluation (core/src/core_impl.hpp; external linkage in sonus_core).
@@ -109,11 +111,14 @@ SND_TEST(RuntimeCompare, CurveEvaluationIsTheCores) {
   }
   std::uint32_t compared = 0;
   for (const Pair& p : pairs) {
-    for (float x = -5.0f; x <= 60.0f; x += 0.37f) {
+    // The same float accumulation as before, as a while loop (no floating-point for-loop counter).
+    float x = -5.0f;
+    while (x <= 60.0f) {
       const float a = snd::core::EvaluateCurve(v.view, p.row, x);
       const float t = EvaluateCurve(p.points, x);
       SND_CHECK_MSG(std::memcmp(&a, &t, sizeof a) == 0, "row %u x %g: core %.9g tool %.9g", p.row, x, a, t);
       ++compared;
+      x += 0.37f;
     }
   }
   SND_CHECK(compared > 500u);
@@ -217,7 +222,8 @@ SND_TEST(RuntimeCompare, TempoMapIsTheMusicTimeLine) {
   }
   tl.StartAt(0, 0.0);
   std::uint32_t n = 0;
-  for (double tick = 0; tick < 40000; tick += 137.25) {
+  double tick = 0;  // the same accumulation as before, as a while loop (no floating-point for-loop counter)
+  while (tick < 40000) {
     double clock = 0;
     SND_REQUIRE(tl.ClockAtTick(tick, &clock));
     SND_CHECK_MSG(std::fabs(clock / 48000.0 - tool.SecondsAtTick(tick)) < 1e-9, "tick %g", tick);
@@ -233,6 +239,7 @@ SND_TEST(RuntimeCompare, TempoMapIsTheMusicTimeLine) {
     SND_CHECK_NEAR(tl.BarsAfter(tick, 3), tool.BarsAfter(tick, 3), 1e-9);
     for (std::uint32_t div : {4u, 8u, 12u, 16u}) SND_CHECK_NEAR(tl.NextGrid(tick, div), tool.NextGrid(tick, div), 1e-9);
     ++n;
+    tick += 137.25;
   }
   SND_CHECK(n > 200u);
 }
@@ -270,4 +277,95 @@ SND_TEST(RuntimeCompare, RuleMatchIsTheMusicLookup) {
       SND_CHECK_MSG(tool == runtime, "%s -> %s: tool %d runtime %d", from, to, tool, runtime);
     }
   }
+}
+
+// WP-11: what the editor says the runtime chooses (OutputProfileEditor::Resolve, the selection code of core on the
+// build's OPRF rows) is what a real core::System publishes after SetOutputDevice, for every device kind on a stereo
+// and a 5.1 layout, with two banks (the later registered bank wins among equals).
+SND_TEST(RuntimeCompare, OutputProfileResolveMatchesTheCoreSelection) {
+  std::map<std::string, std::string> f = BaseFiles();
+  f["banks/Extra.json"] = "{\"type\": \"bank\", \"guid\": \"" + G(80) + "\", \"name\": \"Extra\"}";
+  auto profile = [&](const char* name, std::uint32_t n, const char* bank, const std::string& rest) {
+    f[std::string("outputProfiles/") + name + ".json"] = "{\"type\": \"outputProfile\", \"guid\": \"" + G(n) + "\", \"name\": \"" +
+                                                       name + "\", \"bank\": \"" + bank + "\", " + rest + "}";
+  };
+  profile("Phones", 81, "Main",
+          "\"deviceKinds\": [\"headphones\", \"bluetoothHeadphones\"], \"snapshot\": \"Quiet\", \"spatial\": \"binaural\", "
+          "\"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 12.5, \"stage\": \"off\", \"transitionMs\": 20");
+  profile("Speakers5", 82, "Main",
+          "\"deviceKinds\": [\"speakers\", \"builtinSpeaker\"], \"speakerLayouts\": [\"surround5\"], \"stage\": \"television\", "
+          "\"stageAmount\": 0.5, \"transitionMs\": 20, \"latency\": \"devicePlusOffset\", \"latencyOffsetMs\": 1e-36");
+  profile("TieA", 83, "Main",
+          "\"deviceKinds\": [\"lineOut\", \"spdif\"], \"spatial\": \"pan\", \"transitionMs\": 20, \"latency\": \"offsetOnly\", "
+          "\"latencyOffsetMs\": -1e-40");
+  profile("TieB", 84, "Main", "\"deviceKinds\": [\"lineOut\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 20");
+  profile("HdmiHigh", 85, "Main", "\"deviceKinds\": [\"hdmi\"], \"priority\": 5, \"transitionMs\": 20");
+  profile("PhonesExtra", 86, "Extra", "\"deviceKinds\": [\"headphones\", \"headset\"], \"stage\": \"compactSpeaker\", \"transitionMs\": 20");
+  profile("SpdifExtra", 87, "Extra", "\"deviceKinds\": [\"spdif\"], \"priority\": 1, \"transitionMs\": 20");
+  ProjectDocument doc;
+  LoadBase(doc, f);
+  const DocBuild b = BuildDocument(doc);
+  SND_REQUIRE_MSG(b.ok, "%s", Dump(b.issues).c_str());
+  OutputProfileEditor ed(doc);
+  coretest::Harness h;
+  SND_REQUIRE(h.created == SND_OK);
+  // The banks in build order (the editor's bank serials follow it).
+  for (const BankImage& bank : b.banks) h.Load(bank.file, bank.bytes);
+  const snd::core::System::BinauralInfo bi = h.sys->GetBinauralInfo();
+  std::uint32_t bankWins = 0, compared = 0, transitions = 0, changes = 0;
+  {
+    snd_output_profile_state st0{};
+    SND_REQUIRE(h.sys->GetOutputProfileState(&st0) == SND_OK);
+    changes = st0.change_count;
+  }
+  for (std::uint32_t layout : {static_cast<std::uint32_t>(SND_SPEAKER_LAYOUT_STEREO), static_cast<std::uint32_t>(SND_SPEAKER_LAYOUT_SURROUND_5)}) {
+    for (std::uint32_t k = 0; k < 18u; ++k) {
+      const snd::core::profile::DeviceInput d{k, SND_DEVICE_TRANSPORT_UNKNOWN, layout, layout == SND_SPEAKER_LAYOUT_STEREO ? 2u : 6u};
+      SND_REQUIRE(h.sys->SetOutputDevice(d) == SND_OK);
+      snd_output_profile_state st{};
+      bool shown = false;
+      for (int i = 0; i < 2000 && !shown; ++i) {
+        h.Step();
+        SND_REQUIRE(h.sys->GetOutputProfileState(&st) == SND_OK);
+        shown = st.device_kind == k && st.device_layout == layout && (st.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING) == 0u;
+      }
+      SND_REQUIRE_MSG(shown, "kind %u layout %u: the state never showed the device", k, layout);
+      const snd::core::profile::Resolved r = ed.Resolve(b, d, bi.renderChannels, bi.path);
+      SND_CHECK_MSG(st.source == r.source && st.profile == r.profile, "kind %u layout %u: core %u/%08x, editor %u/%08x", k, layout,
+                    st.source, static_cast<unsigned>(st.profile), r.source, static_cast<unsigned>(r.profile));
+      SND_CHECK_EQ(st.snapshot, r.fields.snapshot);
+      SND_CHECK_EQ(st.spatial_requested, r.fields.spatial);
+      SND_CHECK_EQ(st.spatial_effective, r.spatialEffective);
+      SND_CHECK_EQ(st.stage, r.fields.stage);
+      SND_CHECK_EQ(st.latency_policy, r.fields.latency);
+      SND_CHECK_EQ(std::bit_cast<std::uint32_t>(st.stage_amount), std::bit_cast<std::uint32_t>(r.fields.stageAmount));
+      // The offset core publishes (output_profile.cpp EffectiveOffset, no player offset): 0 for policy DEVICE, else
+      // the profile's; a subnormal quotient (1e-36 ms, -1e-40 ms) is 0 in core's mode, and the editor's too.
+      const double player = 0.0;
+      const double offset =
+          r.fields.latency == SND_LATENCY_POLICY_DEVICE ? player : static_cast<double>(r.fields.latencyOffsetSeconds) + player;
+      SND_CHECK_MSG(std::bit_cast<std::uint64_t>(st.latency_offset_seconds) == std::bit_cast<std::uint64_t>(offset),
+                    "kind %u layout %u: core offset %.17g, editor %.17g", k, layout, st.latency_offset_seconds, offset);
+      // Flags decided by the selection (TRANSITIONING and SNAPSHOT_MISSING come from the switch and the banks).
+      const std::uint32_t mask = ~(SND_OUTPUT_PROFILE_FLAG_TRANSITIONING | SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING);
+      SND_CHECK_MSG((st.flags & mask) == (r.flags & mask), "kind %u layout %u: core flags %x, editor %x", k, layout, st.flags,
+                    r.flags);
+      // After a switch to a bank row, the transition is the row's authored 20 ms (inside core's clamp).
+      if (st.change_count != changes && r.source == SND_OUTPUT_PROFILE_SOURCE_BANK) {
+        SND_CHECK_EQ(std::bit_cast<std::uint32_t>(st.transition_seconds), std::bit_cast<std::uint32_t>(r.fields.transitionSeconds));
+        ++transitions;
+      }
+      changes = st.change_count;
+      bankWins += r.source == SND_OUTPUT_PROFILE_SOURCE_BANK ? 1u : 0u;
+      ++compared;
+    }
+  }
+  SND_CHECK_EQ(compared, 36u);
+  SND_CHECK(transitions >= 8u);
+  SND_CHECK(bankWins >= 14u);  // the rows above win for most kinds named in them
+  // The later registered bank wins among equals: headphones -> PhonesExtra if Extra registered after Main.
+  const snd::core::profile::Resolved hp =
+      ed.Resolve(b, snd::core::profile::DeviceInput{SND_DEVICE_KIND_HEADPHONES, 0, SND_SPEAKER_LAYOUT_STEREO, 2}, 2, SND_BINAURAL_PATH_VOICE);
+  const bool extraLater = b.banks.size() == 2u && b.banks[1].name == "Extra";
+  SND_CHECK_EQ(hp.profile, snd::HashId(extraLater ? "PhonesExtra" : "Phones"));
 }

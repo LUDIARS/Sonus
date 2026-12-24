@@ -572,6 +572,7 @@ void ApplyBankRegister(Impl& im, const cmd::BankRegister& reg) noexcept {
   ba.generation = reg.bank.generation;
   ba.state = BankAudioState::Registered;
   ba.order = ++im.ap.registrationOrder;
+  OutputProfileBankRegistered(im, &rec->registerSerial);  // WP-07: serial for the selection, reselect
   ba.discardSent = 0;
   for (std::uint32_t e = 0; e < r.eventCount; ++e) r.events[e] = EventState{};
   RebuildBusGraph(im);
@@ -593,6 +594,7 @@ void UnregisterBank(Impl& im, std::uint32_t bankSlot) noexcept {
   const bk::BankView& v = *r.view;
   PrepareBusRetirement(im, r);
   ba.state = BankAudioState::AwaitEpoch;  // excluded from the definition search below
+  OutputProfileBankUnregistered(im);  // WP-07: reselect
   ba.unregisterBlock = im.block;
   // Sources drop what they cached of this bank (PCM cache) once it is unused (stage 2).
   if (im.desc.bankUnregistered != nullptr) im.desc.bankUnregistered(im.desc.bankUser, static_cast<std::uint16_t>(bankSlot));
@@ -650,6 +652,7 @@ void UnregisterBank(Impl& im, std::uint32_t bankSlot) noexcept {
       im.snapMap.Erase(d.id);
       d = SnapDef{};
       im.snapFree.Push(slot);
+      OutputProfileSnapshotFreed(im, slot);  // WP-07: the profile's weight of the slot is reset
       continue;
     }
     if (d.defBank == bankSlot) {

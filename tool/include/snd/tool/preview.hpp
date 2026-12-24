@@ -27,12 +27,15 @@
 #ifndef SND_TOOL_PREVIEW_HPP
 #define SND_TOOL_PREVIEW_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "snd/core/output_profile.hpp"
 #include "snd/id.hpp"
 #include "snd/tool/music_editor.hpp"
+#include "snd/types.h"
 #include "snd/tool/spatial_preview.hpp"
 
 namespace snd::livelink {
@@ -106,6 +109,29 @@ class IPreviewEngine {
   // it (the source module's stream kind: about two IO rounds, rate / 10, plus the codec's pre-roll
   // for the codecs that have one). MusicSettingsOf gives MusicEditor the engine's own values.
   virtual double StreamPrimeMs() const = 0;
+
+  // --- device preview (WP-11; owner) -------------------------------------------------------
+  // The engine has no compose layer: it never detects a device kind, so its state shows the unknown
+  // device until the author picks one here. SetOutputDevice: the engine's core behaves as if `device`
+  // were connected (selection AUTO for it, state flag LIVE_OVERRIDE), with `profile` forced when not 0
+  // (an OPRF id), like a game's OverrideOutput (livelink-protocol.md §9). ReleaseOutputDevice removes it.
+  // OutputState: the core's snd_output_profile_state. Not pure: an engine without them says false.
+  // The bank ids the engine registered, first registered first (LoadBuild's order: dependencies first; language
+  // banks are not loaded). Live hot reloads through its live link are tracked by LiveSync::registrationOrder.
+  // Empty: unknown (the build order is assumed).
+  virtual std::vector<Id> BankOrder() const { return {}; }
+  // Whether this engine implements the three functions below (AuditionRouter::DevicePreviewAvailable).
+  virtual bool SupportsOutputDevice() const { return false; }
+  virtual bool SetOutputDevice(const core::profile::DeviceInput& device, Id profile) {
+    (void)device;
+    (void)profile;
+    return false;
+  }
+  virtual bool ReleaseOutputDevice() { return false; }
+  virtual bool OutputState(snd_output_profile_state* out) const {
+    (void)out;
+    return false;
+  }
 };
 
 // The settings MusicEditor computes with (MinimumLookahead, Preview) for this engine: its rate,
@@ -141,7 +167,7 @@ class AuditionRouter {
     game_ = game;
     preview_ = preview;
   }
-  void SetTarget(AuditionTarget t) { target_ = t; }
+  void SetTarget(AuditionTarget t);
   AuditionTarget target() const { return target_; }
   // The destination can take requests now (connected game / an engine).
   bool Ready(std::string* why = nullptr) const;
@@ -162,6 +188,68 @@ class AuditionRouter {
   // Stops every audition this router started on its destination.
   AuditionResult StopAll();
 
+  // Device preview ("pretend the device is X", WP-11): the game (live link 1.2 OverrideOutput; a 1.1 game
+  // cannot: ok = false, "device preview needs a live link 1.2 game", nothing sent) or the preview engine
+  // (IPreviewEngine::SetOutputDevice). `profile` != 0 forces that OPRF profile. After each command the game is
+  // asked for its state (QueryOutput); OutputState gives the latest answer. Release sends enable = 0 / clears
+  // the engine's override. SetTarget releases an active device preview on the old destination first; call
+  // ReleaseForDisconnect before closing the connection in order (the protocol keeps a device override after a
+  // disconnect unless the session asked for the revert).
+  AuditionResult SetOutputDevice(const core::profile::DeviceInput& device, Id profile);
+  AuditionResult ReleaseOutputDevice();
+  // Asks the destination for its output-profile state now (game: QueryOutput; the engine answers at once).
+  AuditionResult QueryOutputState();
+  // Whether the destination can take a device preview (false + why: no 1.2 game, an engine without it).
+  bool DevicePreviewAvailable(std::string* why = nullptr) const;
+  // UI thread, once per frame: asks a newly connected 1.2 game for its state (once per session) and, after a
+  // device-preview command (set or release) to the game, refreshes the copied state. The game answers QueryOutput
+  // at once on its live link thread with the state of the last block it rendered, so an answer can predate a
+  // command sent just before it, and the state alone cannot tell (a forced profile the game does not have can
+  // leave every field as it was). The refresh therefore first orders itself after the command: it sends a
+  // ReadCell of a cell no game has (OPRF id column, runtime id 0; answered when the audio thread handles it,
+  // after the command recorded before it) and, once that is answered, a second one (handled in a later block,
+  // so the block that applied the command has been rendered); a ReadCell answered with anything but SND_OK or
+  // SND_ERR_NOT_FOUND was not recorded and is sent again. Then it asks for the state and keeps asking (one query
+  // in flight, at most one per Tick) until an answer to a query sent after the second ReadCell's answer shows
+  // the command: a set with LIVE_OVERRIDE, the command's device kind, transport, layout and channels, and the
+  // forced profile (or MANUAL_NOT_FOUND when the game has no row with that id; with profile 0, any); a release
+  // without LIVE_OVERRIDE; in both cases without TRANSITIONING. refreshing() is true until then. Bounds: the refresh
+  // ends at the latest refreshTimeout() after the command (steady_clock; default kRefreshTimeoutMs, whatever the
+  // host's frame rate), and at once when the link is not online at a Tick (its ReadCells and queries are not
+  // answered; e.g. after ReleaseForDisconnect and the disconnect) or when a session that started after the command is
+  // seen (sessions() / opens() changed; the old session's ReadCells are not answered, §8.2); in that case the new
+  // session's first answer is asked for. A command that finds a session Tick has not seen yet drops the old
+  // session's barrier and remembered ReadCells (a new Client numbers its messages from 1 again). The answer of a
+  // ReadCell that a newer command replaced in the same session is still taken when it comes (at most
+  // kStaleBarriers are remembered; older ones are left to the client's limit). Otherwise, and as soon as a refresh
+  // ends, Tick asks every kPeriodMs while bound to an online 1.2 game (one query in flight), so the state follows
+  // live edits, hot reloads and the game's own changes. A query that cannot be sent (the client's send queue is full,
+  // QueryOutput returns 0) leaves no query in flight, so an older answer is never taken for it: Tick asks again (the
+  // periodic one at its next period, during a refresh at the next Tick). refreshing() is for callers that wait for
+  // the copied state (tests); the UI shows OutputState() as it is.
+  void Tick();
+  // The default time bound of a refresh: the longest transition core applies (10 s, output_profile.cpp
+  // TransitionFrames clamps a switch to [short fade, 10 s]) plus 10 s for the ordering ReadCells and the query
+  // round trips of a slow or busy game.
+  static constexpr std::uint32_t kRefreshTimeoutMs = 20000;
+  void SetRefreshTimeout(std::uint32_t ms) { refreshTimeout_ = std::chrono::milliseconds(ms); }
+  std::uint32_t refreshTimeout() const { return static_cast<std::uint32_t>(refreshTimeout_.count()); }
+  static constexpr std::size_t kStaleBarriers = 16;
+  // The latest output-profile state of the destination (game: the last OutputState received, false before
+  // the first; engine: its core now).
+  bool OutputState(snd_output_profile_state* out) const;
+  bool devicePreviewActive() const { return outputActive_; }
+  // Whether a Release makes sense now: this router's preview on the current destination, or the destination's
+  // state shows a device override that someone else set (another connection, before a restart). The UI enables
+  // its Release button with it.
+  bool ReleaseAvailable() const;
+  // A device-preview command is not yet shown in the game's answered state (Tick keeps asking).
+  bool refreshing() const { return refreshing_; }
+  static constexpr std::uint32_t kPeriodMs = 500;      // periodic state query while bound to an online 1.2 game
+  static constexpr std::uint32_t kReleaseWaitMs = 250;  // SetTarget: wait for the game to drop a released override
+  // Orderly disconnect: releases the game's device preview and waits up to `waitMs` for its Ack.
+  AuditionResult ReleaseForDisconnect(std::uint32_t waitMs = 250);
+
   std::uint64_t moving() const { return moving_; }  // the 3D audition being moved (Preview)
   const std::vector<std::uint64_t>& playing() const { return playing_; }  // Preview handles
 
@@ -173,6 +261,23 @@ class AuditionRouter {
   std::uint64_t moving_ = 0;
   std::vector<std::uint64_t> playing_;
   std::vector<std::pair<Id, std::uint64_t>> musicPlaybacks_;  // music event -> playback (Preview)
+  bool outputActive_ = false;             // a device preview is set on outputTarget_
+  AuditionTarget outputTarget_ = AuditionTarget::Preview;
+  std::uint32_t queriedSessions_ = 0;     // Connection::sessions() / opens() of the last state query
+  std::uint32_t queriedOpens_ = 0;
+  std::uint32_t lastQuery_ = 0;           // the last QueryOutput seq (game); 0 = none in flight (or not sent)
+  std::chrono::steady_clock::time_point lastPeriodic_{};  // the last periodic query
+  bool refreshing_ = false;               // the state does not yet show the last device command
+  std::chrono::steady_clock::time_point refreshEnd_{};  // its time bound
+  std::chrono::milliseconds refreshTimeout_{kRefreshTimeoutMs};
+  bool expectActive_ = false;             // ... with the override on (expectDevice_) or off
+  core::profile::DeviceInput expectDevice_{};  // the device of a set
+  Id expectProfile_ = 0;                  // a forced profile (0: any)
+  std::uint32_t barrier_ = 0;             // 1 / 2: waiting for the first / second ordering ReadCell
+  std::uint32_t barrierSeq_ = 0;          // its seq
+  std::vector<std::uint32_t> staleBarriers_;  // ReadCells of replaced barriers, taken when answered
+  void Refresh(bool active, const core::profile::DeviceInput& device, Id profile);
+  bool SendBarrier();
 };
 
 }  // namespace snd::tool

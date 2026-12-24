@@ -145,3 +145,33 @@ function(snd_music_defect name)
   set_tests_properties(Defect_music_${name}_test PROPERTIES TIMEOUT 600)
 endfunction()
 
+# Independent end-to-end test of bank output profiles (WP-09): project -> buildtool -> bank -> public API.
+snd_add_test(integration_indep_output_profile_pipeline_test
+  SOURCES indep_output_profile_pipeline_test.cpp
+  LINK sonus sonus_buildtool sonus_mocks)
+set_tests_properties(integration_indep_output_profile_pipeline_test PROPERTIES TIMEOUT 600)
+
+# 1.3 acceptance (WP-12): the central chain with a bank-authored profile through the C API (project built in
+# memory -> bank -> snd_create on the mock device -> report -> callback / query -> profile -> captured audio).
+# The link line of the api tests (it has the C API and the bank builder together).
+snd_add_test(integration_device_profile_acceptance_test
+  SOURCES device_profile_acceptance_test.cpp
+  LINK sonus sonus_core sonus_music sonus_source sonus_livelink sonus_platform sonus_io sonus_jobs
+       sonus_buildtool sonus_codec sonus_mocks)
+target_include_directories(integration_device_profile_acceptance_test PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
+                           ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/api/test)
+set_tests_properties(integration_device_profile_acceptance_test PROPERTIES TIMEOUT 600)
+
+# Independent acceptance tests of WP-12 (one binary per subject), the link line of the acceptance test.
+set(_snd_indep_acceptance_tests indep_device_profile_acceptance_chain_test indep_device_profile_acceptance_spatial_test
+    indep_device_profile_acceptance_latency_test indep_device_profile_acceptance_compat_test
+    indep_device_profile_acceptance_stress_test)
+foreach(_t ${_snd_indep_acceptance_tests})
+  snd_add_test(integration_${_t}
+    SOURCES ${_t}.cpp
+    LINK sonus sonus_core sonus_music sonus_source sonus_livelink sonus_platform sonus_io sonus_jobs
+         sonus_buildtool sonus_codec sonus_mocks)
+  target_include_directories(integration_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/api/compose
+                             ${PROJECT_SOURCE_DIR}/buildtool/test ${PROJECT_SOURCE_DIR}/api/test)
+  set_tests_properties(integration_${_t} PROPERTIES TIMEOUT 600)
+endforeach()

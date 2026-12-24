@@ -9,15 +9,48 @@
 - バンク形式: [`spec/interface/bank-format.md`](spec/interface/bank-format.md)
 - ライブリンク: [`spec/interface/livelink-protocol.md`](spec/interface/livelink-protocol.md)
 
-契約は版 1.2。設計書 15.1 の段階0〜6（契約の凍結、基盤、コア、カバレッジ、音楽と物理、ツール、拡張）を実装し、
+契約は版 1.3。設計書 15.1 の段階0〜6（契約の凍結、基盤、コア、カバレッジ、音楽と物理、ツール、拡張）を実装し、
 段階7 の並列セッション（A: physics、B: カバレッジ、C: ツール、D: Source・DSP の拡張）を `main` に統合した。
 出力バックエンドは ALSA、WASAPI、Core Audio、Web Audio（Emscripten）。各段階の決定は `CONTRACTS.md`、
 受け入れの記録は `spec/interface/acceptance/`、最新の検証結果は `spec/handoff/verify-2026-12-09-windows.md`。
+
+### 出力機器への自動調整（契約 1.3）
+
+- **出力機器の種類の検知**: 機器の種類（ヘッドホン、内蔵スピーカー、HDMI、Bluetooth など）、接続、スピーカー配置、名前、遅延を
+  `snd_get_output_device_info` で照会でき、変化は `snd_set_device_callback` で届く。OS が言わないものは「不明」のまま返す。
+- **出力プロファイルの自動の切り替え**: 機器に合わせて、バンクの `outputProfile` の行か組み込みの表（ヘッドホン類はバイノーラル、
+  内蔵スピーカーと、配置が不明・モノラル・ステレオの HDMI は出力段）に、音切れなく切り替える。自動を止める（`snd_set_output_profile_mode`）、
+  手で選ぶ（`snd_select_output_profile`）ができる。
+- **バイノーラル**: ヘッドホンでは、データ不要のモデルで 3D の音を両耳の時間差と音量差つきで鳴らす（近い 16 個まで、既定）。
+
+できないこと・確かめていないこと（くわしくは `spec/interface/acceptance/device-adaptive-audio.md`）:
+
+- Linux の既定の機器（PulseAudio / PipeWire 経由）とアナログ出力は「不明」になる（ヘッドホン端子の状態は読まない）。
+- Web（Emscripten）では、ブラウザが出力先の機器を教えないので、種類・接続・配置・名前はいつも「不明」になる。遅延
+  （`output_latency_seconds`）は描画の 1 量子（周期のフレーム数 / レート。128 / 48000 なら約 2.67 ms）で、ブラウザ自身の出力の遅延を
+  含まない。Web Audio のバックエンドが動いている間は、ゲームが機器を報告することもできないので、照会で返る遅延の値は差し替えられない。
+  補正は `snd_set_output_latency_offset` か、バンクの `outputProfile` の行の遅延の方針と補正値でする。手動の選択
+  `snd_select_output_profile` は使える。未確認（ビルドしていない）。
+- Android はバックエンドが無い。ホストが `AudioDeviceInfo` の値を `snd_report_output_device` で渡したときだけ分かる。
+- Bluetooth の形（ヘッドホンかスピーカーか）が分からず `BLUETOOTH` になるもの: iOS の A2DP と Bluetooth LE、Android の A2DP、
+  macOS の Bluetooth の機器すべて。macOS / iOS / Linux の USB の機器は、何がつながっていても `EXTERNAL_DAC`。
+  どちらも自動ではバイノーラルにならない（手動の選択かバンクの行で指定する）。
+- Linux（ALSA）ではスピーカーの配置を読まない（マスクはいつも 0、配置は不明）。そのため、照会の状態に `SURROUND_FALLBACK` /
+  `SURROUND_ACTIVE` は立たず、下の「サラウンドの機器で後方へ配置するには」の手順は作り直さない。Sonus の OS のバックエンドが
+  動いている間は、ゲームが配置を報告することもできない。
+- Linux（ALSA）のバックエンドは、描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま書き、チャンネルマップを
+  読みも設定もしない。ALSA の標準の順は FL FR RL RR FC LFE（7.1 は SL SR を足す）で、surround51 / surround71、HDA のアナログ出力と
+  HDA の HDMI（既定の対応）、PulseAudio / PipeWire の `default` はこの順を取る。そういう PCM では 6 / 8 チャンネルの描画の後ろの音が
+  センターと LFE に出る。HDMI でもドライバによって順が違う（カーネルのソース v6.6 では、ASoC の HDMI は CEA の順 FL FR LFE FC RL RR で、センターと LFE が入れ替わる。古い NVIDIA の HDA の HDMI は FL FR FC LFE RL RR）。どの PCM がどの順を取るかは実物のカードでは確かめていない。6 / 8 チャンネルで作った描画がそのまま正しいスピーカーに出るのは、WAVE の順を取る PCM（たとえば
+  USB Audio Class の機器。確かめていない）のときだけ。
+- Linux（実物のサウンドカード）・Windows・macOS・iOS・Android の実機では、まだ 1 台も確かめていない（下の「出力機器の種類の確認（実機）」
+  の表を埋める）。Windows のコードは MinGW でのコンパイルだけ、macOS / iOS のコードはこの環境ではビルドしていない。
 
 ## ビルドとテスト
 
 必要なもの: CMake 3.24 以上、Ninja、C++20 / C11 コンパイラ（gcc 13、clang 18 で確認）。サードパーティ依存は
 上流の libopus だけ（`third_party/opus/` の Git サブモジュール、ソースからビルドする。`SND_CODEC_OPUS=OFF` で外せる。下の「サードパーティのライセンス」）。
+クローンのあとにサブモジュールを初期化する: `git submodule update --init third_party/opus`（`third_party/opus.md`）。
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -31,6 +64,11 @@ cmake -S . -B build-asan -G Ninja -DSND_SANITIZE=address,undefined
 cmake -S . -B build-tsan -G Ninja -DSND_SANITIZE=thread
 ```
 
+clang（Linux）でサニタイザを使うには、コンパイラと同じ版のランタイムのパッケージが要る（Ubuntu の clang 18 なら
+`libclang-rt-18-dev`）。スレッド検査は共有ライブラリのランタイムでリンクする（`cmake/SonusOptions.cmake` が
+`-shared-libsan` と rpath を付ける。テストの枠組みが `operator new` / `operator delete` を差し替えるため、静的な
+ランタイムでは二重定義になる）。gcc では何も要らない。
+
 | オプション | 既定 | 内容 |
 | --- | --- | --- |
 | `SND_BUILD_TESTS` | ON | テスト、モック、テスト枠組みをビルドする |
@@ -40,7 +78,7 @@ cmake -S . -B build-tsan -G Ninja -DSND_SANITIZE=thread
 | `SND_RT_CHECKS` | テスト時 ON | RT 安全性の検出フック。OFF なら完全に消える |
 | `SND_LIVELINK` | ON | ライブリンクを含める（リリースでは OFF） |
 | `SND_BUILD_TOOL` | OFF | オーサリングツール `sonus-tool`（段階2: ミキサーとプロファイラ）。LUDIARS Tela が要る（下記） |
-| `SND_CODEC_OPUS` | ON | Opus コーデック（同梱の libopus 1.5.2 をビルドする）。OFF なら Opus のデコーダ・エンコーダは無い（CONTRACTS.md D-56） |
+| `SND_CODEC_OPUS` | ON | Opus コーデック（サブモジュール `third_party/opus` の libopus 1.5.2 をソースからビルドする）。OFF なら Opus のデコーダ・エンコーダは無い（CONTRACTS.md D-56） |
 | `SND_OUTPUT_ALSA` | AUTO | Linux の ALSA 出力。AUTO = 見つかれば使う、ON = 必須、OFF = 外す（無音タイマーだけになる） |
 
 オーサリングツール（`tool/README.md`）は UI に LUDIARS Tela を使う。Tela は同梱も自動取得もしないので、先にビルドして
@@ -106,6 +144,9 @@ set SND_DEVICE_TEST_EXCLUSIVE=1 && build\platform	est\platform_device_play_test.
 - POSIX 専用のヘッダを使うテスト（`unistd.h`、`pthread.h` など）は Windows では CTest で Skipped になる（configure 時に一覧を出す）。
 - `api_host_fs_test` はシンボリックリンクを作る。Windows の「開発者モード」が無効で管理者でもない場合は作れずに失敗する
   （`FAILED: d.linksOk`）。開発者モードを有効にするか、管理者のシェルで実行する。
+- 上の MSVC / clang-cl の確認は、契約 1.3（出力機器への自動調整）を取り込む前の `main` のもの。1.3 を含む木は、Windows 向けには
+  MinGW-w64 の gcc でのクロスコンパイルだけを確かめた（`-DSND_WERROR=OFF`。ライブラリとコマンドラインの道具はリンクできる。
+  テストの実行ファイルは `_set_abort_behavior` が無くてリンクできず、動かしていない）。`cl` / `clang-cl` ではまだビルドしていない。
 
 **macOS（Core Audio）**: Xcode のコマンドラインツールの clang で。フレームワーク `AudioToolbox`、`CoreAudio`、`CoreFoundation`
 をリンクする。ワークグループは macOS 11 以降。
@@ -131,6 +172,187 @@ SIMCTL_CHILD_SND_DEVICE_TEST=1 xcrun simctl spawn booted \
 
 実機で動かすときは `-G Xcode` で生成し、Xcode で署名して実行する（環境変数はスキームの Arguments で渡す）。
 
+### 出力機器の種類の確認（実機）
+
+Sonus が機器をどう報告するかは、この環境（Linux のコンテナ、サウンドカード無し）では確かめていない。実機で確かめるときの手順:
+
+1. 音が出ることを先に確かめる: `SND_DEVICE_TEST=1` で `platform_device_play_test`（上の OS ごとの手順）。
+2. 次の小さなプログラムで、Sonus が報告する種類・接続・配置・名前・遅延を表示する。起動したまま、ヘッドホンを抜き差しする・
+   既定の出力機器を切り替える・Bluetooth の機器をつなぐ。そのたびに `CHANGED:` の行が 1 つ出るはず。
+
+```cpp
+// Prints what Sonus reports for the output device, then every change for N seconds.
+// Usage: sonus_device_info [seconds] [device_index]   (device_index 0 = the default device)
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+#include "snd/sonus.h"
+
+static void Print(const char* what, const snd_output_device_info* i) {
+  std::printf("%s: kind %u transport %u layout %u mask 0x%x speakers %u channels %u render %u rate %u "
+              "flags 0x%x latency %.4f s source %u changes %u name \"%s\"\n",
+              what, i->kind, i->transport, i->speaker_layout, i->speaker_mask, i->speaker_count, i->channels,
+              i->render_channels, i->sample_rate, i->flags, i->output_latency_seconds, i->source, i->change_count,
+              i->name);
+  std::fflush(stdout);
+}
+static void SND_CALL OnDevice(void*, const snd_output_device_info* info) { Print("CHANGED", info); }
+
+int main(int argc, char** argv) {
+  const int seconds = argc > 1 ? std::atoi(argv[1]) : 30;
+  snd_config cfg;
+  snd_config_init(&cfg);
+  if (argc > 2) cfg.output.device_index = static_cast<uint32_t>(std::atoi(argv[2]));
+  snd_system* sys = nullptr;
+  const snd_result r = snd_create(&cfg, nullptr, nullptr, &sys);
+  if (r != SND_OK) {
+    std::printf("snd_create failed: %d\n", static_cast<int>(r));
+    return 1;
+  }
+  snd_output_device_info info{};
+  info.struct_size = static_cast<uint32_t>(sizeof info);
+  snd_update(sys);
+  snd_get_output_device_info(sys, &info);
+  Print("at start", &info);
+  snd_set_device_callback(sys, &OnDevice, nullptr);
+  for (int i = 0; i < seconds * 100; ++i) {  // plug / unplug, switch the default device during this time
+    snd_update(sys);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  snd_destroy(sys);
+  return 0;
+}
+```
+
+ビルドは、Sonus を `add_subdirectory` で取り込む小さな CMake のプロジェクトにして、`Sonus::sonus` をリンクするのがよい
+（OS のライブラリ（ALSA、Windows の `ole32`・`avrt`・`ws2_32` ほか、macOS のフレームワーク）は CMake が付ける）。
+`sonus_device_info.cpp` と同じフォルダに次の `CMakeLists.txt` を置く:
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(sonus_device_info LANGUAGES C CXX)
+set(SND_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${SONUS_DIR} sonus)
+add_executable(sonus_device_info sonus_device_info.cpp)
+target_link_libraries(sonus_device_info PRIVATE Sonus::sonus)
+```
+
+```sh
+cmake -S . -B build -G Ninja -DSONUS_DIR=<Sonus のチェックアウト>
+cmake --build build
+./build/sonus_device_info 30   # 30 秒のあいだ変化を表示する。2 つめの引数で列挙の k 番目の機器（0 = 既定）
+```
+
+この手順は、Linux（gcc 13、ビルドして null の PCM で実行）と、MinGW-w64 のクロスコンパイル（`-DCMAKE_SYSTEM_NAME=Windows`、
+`-DSND_WERROR=OFF -DSND_CODEC_OPUS=OFF`、上の `[mingw]` と同じ指定。構成とリンクまで、実行はしていない）で確かめた。macOS では
+未確認。iOS では、再生のテストと同じく、署名したアプリのターゲットとして Xcode でビルドする必要がある（未確認）。
+サウンドカードの無い Linux では、ALSA の既定を null の PCM にすると動きだけは確かめられる（`pcm.!default { type null }` を書いた
+ファイルを `ALSA_CONFIG_PATH` で渡す。種類は 0 = 不明、出どころは 1 = OS のバックエンド）。
+
+Linux では、ヘッドホン端子の抜き差し、既定の機器の切り替え、Bluetooth の接続では行が出ない（既定の機器では何も出ない）。
+Sonus が直接開いた機器を失ったとき（flags 0x1）と、開き直したとき（flags 0x0）に行が出る。
+
+表示の数字の意味（`snd/types.h`）:
+
+| 項目 | 値 |
+| --- | --- |
+| kind | 0 不明、1 内蔵スピーカー、2 受話口、3 外付けスピーカー、4 ヘッドホン、5 ヘッドセット、6 ライン出力、7 HDMI、8 S/PDIF、9 Bluetooth（形は不明）、10 Bluetooth ヘッドホン、11 Bluetooth ヘッドセット（ハンズフリー）、12 Bluetooth スピーカー、13 外部インターフェース（USB など。形は不明）、14 ネットワーク、15 車載、16 補聴器、17 仮想 |
+| transport | 0 不明、1 内蔵、2 アナログ、3 USB、4 Bluetooth、5 Bluetooth LE、6 HDMI、7 DisplayPort、8 S/PDIF、9 Thunderbolt、10 FireWire、11 PCI、12 ネットワーク、13 仮想 |
+| layout | 0 不明、1 モノラル、2 ステレオ、3 4ch、4 5.1（5.0）、5 7.1、6 そのほか |
+| flags | 0x1 失った、0x2 名前を切った、0x4 名前を置き換えた、0x8 天井のスピーカーあり、0x10 出力が複数、0x20 遅延はホストの報告 |
+| source | 0 だれも言っていない、1 Sonus の OS バックエンド、2 ホストの報告 |
+
+書き留めるもの: 機械と OS の版、機器の製品名、表示された行（`at start` と `CHANGED`）、抜き差しで `CHANGED` が出たか、
+期待と違った点。遅延の値が実際の音の遅れと合うか（Bluetooth を含む）は、この表示だけでは分からない（別に測る）。
+
+結果を書く表（どの欄も、人が実機で確かめるまで「未確認」）:
+
+| OS | 機器 | 期待する種類 / 接続 / 配置 | 結果 |
+| --- | --- | --- | --- |
+| Windows | ノートパソコンの内蔵スピーカー | 1 / 1 / 2 | 未確認 |
+| Windows | 3.5 mm のヘッドホン | 4 / 2（端子と言われなければ 0）/ 2 | 未確認 |
+| Windows | USB ヘッドセット | 5 か 13 / 3 / 2 | 未確認 |
+| Windows | HDMI のテレビ | 7 / 6（HDMI と言われなければ 0）/ 2 か 4 | 未確認 |
+| Windows | DisplayPort のモニタ | 7 / 7（言われなければ 0）/ 2 | 未確認 |
+| Windows | S/PDIF | 8 / 8 / 2 | 未確認 |
+| Windows | Bluetooth A2DP ヘッドホン | 10 か 9 / 4 / 2 | 未確認 |
+| Windows | Bluetooth ハンズフリー | 11 / 4 / — | 未確認 |
+| Windows | Bluetooth スピーカー | 12 か 9 / 4 / 2 | 未確認 |
+| Windows | 5.1 に設定した端点 | — / — / 4 | 未確認 |
+| Windows | 再生中に「スピーカーの構成」を変える | `CHANGED` が 1 つ、配置が変わる | 未確認 |
+| Windows | 1 つの端点に端子が複数ある機器（前面と背面のヘッドホン端子など） | 端子 0 の種類と接続（端子の数、どれが端子 0 か書き留める） | 未確認 |
+| Windows | 再生中に端子の用途を変える（ドライバの設定でライン出力 ↔ ヘッドホン） | `CHANGED` で新しい種類、または LOST のあと開き直し（どちらが来たか書き留める） | 未確認 |
+| macOS | Intel の内蔵スピーカー / ヘッドホン端子（挿すと切り替わるか） | 1 / 1 → 4 / 1 | 未確認 |
+| macOS | Apple シリコンの内蔵スピーカー / ヘッドホン | 1 / 1、4 / 1 | 未確認 |
+| macOS | AirPods | 9 / 4 / 2（形は不明） | 未確認 |
+| macOS | HDMI のディスプレイ | 7 / 6 / 2 | 未確認 |
+| macOS | USB DAC | 13 / 3 / 2 | 未確認 |
+| macOS | AirPlay | 14 / 12 / — | 未確認 |
+| macOS | Audio MIDI 設定でスピーカー構成を変える | `CHANGED`、配置が変わる | 未確認 |
+| iOS | 内蔵スピーカー / 受話口 | 1 / 1、2 / 1 | 未確認 |
+| iOS | 有線ヘッドホン | 4 / 0 | 未確認 |
+| iOS | Bluetooth A2DP / LE | 9 / 4 か 5 | 未確認 |
+| iOS | Bluetooth HFP | 11 / 4 | 未確認 |
+| iOS | AirPlay / CarPlay | 14 / 12、15 / 0 | 未確認 |
+| iOS | USB オーディオ / HDMI アダプタ | 13 / 3、7 / 6 | 未確認 |
+| Linux | HDA のアナログ出力（`hw:`） | 0（不明） | 未確認 |
+| Linux | `hdmi:` と HDA の HDMI の `hw:` | 7（PCM の id が "HDMI n" のとき） | 未確認 |
+| Linux | USB DAC の `hw:` | 13 / 3 | 未確認 |
+| Linux | PulseAudio / PipeWire の既定 | 0（不明） | 未確認 |
+
+期待する値は、実装した対応表（`platform/src/common/device_kind.cpp`、`platform/test/device_kind_test.cpp`）から書いた。
+資料で確かめられなかった OS の定数はソースに `UNVERIFIED(` の印がある。Android はバックエンドが無いので、ホストが
+`AudioDeviceInfo.getType()` と `CHANNEL_OUT_*` の値を `snd_report_output_device` の `raw_type` / `raw_channel_mask`
+（`raw_source = SND_DEVICE_RAW_ANDROID`）で渡す。全部の確認項目（OS ごとの細かい場面、聞こえ方）は
+`spec/interface/acceptance/device-adaptive-audio.md` の「実機で確かめること」にある。
+
+### サラウンドの機器で後方へ配置するには
+
+描画のチャンネル数（`snd_config.output_channels`）は `snd_create` で決まり、あとから変わらない。**既定（2 チャンネル）では、
+5.1 / 7.1 の機器でも音を後方へ配置しない**（照会の状態に `SND_OUTPUT_PROFILE_FLAG_SURROUND_FALLBACK` が立つ）。
+機器の配置は `snd_create` のあとでしか分からないので、作った直後に照会し、サラウンドなら作り直す。バンクを読む前に行う:
+
+```cpp
+snd_config cfg;
+snd_config_init(&cfg);
+snd_system* sys = nullptr;
+snd_create(&cfg, nullptr, nullptr, &sys);
+// 自分の出力機器を渡すゲーム（cfg.output.device）は、ここで snd_report_output_device で配置（speaker_mask）を報告する。
+// 報告しなければ配置は不明のまま（この手順は作り直さない）。
+snd_update(sys);  // 最初の更新で機器の情報がそろう
+snd_output_device_info info{};
+info.struct_size = sizeof info;
+snd_get_output_device_info(sys, &info);
+uint32_t wanted = 0;
+if (info.speaker_layout == SND_SPEAKER_LAYOUT_SURROUND_7) wanted = 8;
+else if (info.speaker_layout == SND_SPEAKER_LAYOUT_SURROUND_5) wanted = 6;
+else if (info.speaker_layout == SND_SPEAKER_LAYOUT_QUAD) wanted = 4;
+if (wanted != 0 && info.render_channels == 2) {
+  snd_destroy(sys);
+  cfg.output_channels = wanted;
+  snd_create(&cfg, nullptr, nullptr, &sys);  // これで SND_OUTPUT_PROFILE_FLAG_SURROUND_ACTIVE になる
+}
+// ここからバンクを読む
+```
+
+- ゲームの途中でサラウンドの機器に替わったとき（`snd_set_device_callback` の通知）も、後方へ配置するには同じ作り直しが要る。
+  自動では作り直さない。
+- プロジェクトのバスのチャンネル数をステレオに決め打ちしない（`channels` を書かない = 親と同じ。マスターは描画に従う）。
+- 描画が機器より広いとき（6 チャンネルの描画を 2 チャンネルの機器へ）は、`output_downmix` が 1（既定）なら ITU の係数で畳む。
+- **Linux（ALSA）ではこの手順は作り直さない。** Sonus の ALSA のバックエンドはスピーカーの配置を読まない（マスクはいつも 0、
+  配置は不明）。そのため `SURROUND_FALLBACK` も `SURROUND_ACTIVE` も立たず、Sonus の OS のバックエンドが動いている間はゲームが
+  配置を報告することもできない（`SND_ERR_UNSUPPORTED`）。後方への配置は描画のチャンネル数だけで決まる（モックの機器で確かめた。
+  実機では動かしていない）。ただし ALSA のバックエンドは描画の WAVE の順（L R C LFE BL BR、8 チャンネルは SL SR を足す）をそのまま
+  書き、チャンネルマップを読みも設定もしない。ALSA の標準の順（FL FR RL RR FC LFE、7.1 は SL SR を足す。surround51 / surround71、
+  HDA のアナログ出力と HDA の HDMI（既定の対応）、PulseAudio / PipeWire の `default`）の PCM では、6 / 8 チャンネルで作っても後ろの音は
+  センターと LFE に出る。HDMI でもドライバによって順が違う（カーネルのソース v6.6 では、ASoC の HDMI は CEA の順 FL FR LFE FC RL RR で、センターと LFE が入れ替わる。古い NVIDIA の HDA の HDMI は FL FR FC LFE RL RR）。どの PCM がどの順を取るかは実物のカードでは確かめていない。`output_channels` を 6 / 8 にして作るのは、WAVE の順を取る PCM（たとえば USB Audio Class の機器。確かめて
+  いない）のときだけ意味がある。ALSA のチャンネルマップを読むかどうか（O16）と、チャンネルの順をどうするか（O17）は、オーナーが
+  決める（既定はどちらも何もしない）。
+- この手順は `integration_device_profile_acceptance_test`（`Acceptance.SurroundNeedsAWideRender`）と `api_output_profile_test`
+  （`SurroundRecipe`）がモックの機器で確かめている。実際の 5.1 / 7.1 の機器では未確認。
+
 ## ディレクトリ構成
 
 ```
@@ -147,7 +369,7 @@ tests/
   selftest/          枠組みとモックのテスト
   integration/       モジュールをまたぐテスト
 cmake/               共通のビルド設定（警告、サニタイザ、モジュール・テストの関数）
-third_party/         同梱のサードパーティ（libopus だけ。SONUS_README.md に版と除いたファイル）
+third_party/         サードパーティ（libopus だけ。Git サブモジュール、版と取得元は third_party/opus.md）
 spec/                設計書と契約の仕様書
 ```
 

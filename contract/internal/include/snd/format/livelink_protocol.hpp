@@ -18,7 +18,8 @@ namespace snd::livelink {
 
 inline constexpr std::uint32_t kMagic = Fourcc('S', 'N', 'L', 'L');
 inline constexpr std::uint16_t kProtocolMajor = 1;  // mismatch -> connection rejected
-inline constexpr std::uint16_t kProtocolMinor = 1;  // additive changes only (1.1: see the 1.1 section below)
+inline constexpr std::uint16_t kProtocolMinor = 2;  // additive changes only (1.1 / 1.2: see their sections below)
+                                                    // 1.2: OverrideOutput, QueryOutput, OutputState (D-235)
 inline constexpr std::uint32_t kMaxPayloadBytes = 16u << 20;
 inline constexpr std::uint16_t kDefaultPort = 27460;
 
@@ -59,6 +60,9 @@ enum class MessageType : std::uint16_t {
   ReadCell = 0x001A,
   QueryBanks = 0x001B,
   ReloadBank = 0x001C,
+  // tool -> game, protocol 1.2 (send only when HelloReply.protocolMinor >= 2)
+  OverrideOutput = 0x001D,
+  QueryOutput = 0x001E,
   // game -> tool
   VoiceList = 0x0100,
   BlockTiming = 0x0101,
@@ -74,6 +78,8 @@ enum class MessageType : std::uint16_t {
   StreamList = 0x010A,
   BlockDetail = 0x010B,
   ReloadStatus = 0x010C,
+  // game -> tool, protocol 1.2 (the answer to QueryOutput)
+  OutputState = 0x010D,
 };
 
 // --- Handshake (11.2 接続時の照合) --------------------------------------------
@@ -461,6 +467,45 @@ static_assert(sizeof(RecordOverride) == 24);
 // internal; never a bank chunk).
 inline constexpr std::uint32_t kStructEditTag = Fourcc('L', 'S', 'E', 'D');
 
+// --- Protocol 1.2 (additive; spec/interface/livelink-protocol.md §9, D-235 / D-239) -------
+// Tool -> game. OverrideOutput: the running game behaves as if this device were connected
+// (cmd::LiveOverride, LiveOverrideKind::OutputDevice, value = cmd::PackOutputDevice(...),
+// id = profile). While enabled the selection is AUTO for that device, whatever the game's own
+// mode (state flag SND_OUTPUT_PROFILE_FLAG_LIVE_OVERRIDE); enable = 0 removes it whatever
+// profile id the enabling message carried (one device override at a time, the last wins).
+struct OverrideOutput {      // 24 bytes; a shorter payload is refused (INVALID_ARGUMENT)
+  std::uint32_t enable;      // 0 / 1
+  std::uint32_t deviceKind;  // snd_device_kind (< 32)
+  std::uint32_t transport;   // snd_device_transport (< 32)
+  std::uint32_t layout;      // snd_speaker_layout (<= SND_SPEAKER_LAYOUT_OTHER = 6)
+  std::uint32_t channels;    // device stream channels, 0..8 (0 = as the render layout)
+  std::uint32_t profile;     // OPRF id to force, 0 = select by the device
+};
+static_assert(sizeof(OverrideOutput) == 24);
+// QueryOutput: no payload; answered with OutputState (frame seq = the QueryOutput's seq),
+// then Ack when asked. Game -> tool OutputState: the 96 bytes of snd_output_profile_state
+// (System::GetOutputProfileState at the time of the query; struct_size = 96).
+static_assert(sizeof(snd_output_profile_state) == 96);
+
+// Replay record of 1.2 (a constant like the 1.1 kinds). Written once by every 1.2 runtime,
+// right after Begin and before any Cell / Override / Arena: what the output-profile selection
+// depends on but the command stream does not carry (FINAL F5, seam S13). A 1.1 reader stops
+// at it (unknown kind).
+inline constexpr std::uint32_t kRecordOutput = 9;
+struct RecordOutput {               // 40 bytes
+  std::uint32_t kind;               // kRecordOutput
+  std::uint32_t configMode;         // create-time snd_config.output_profile_mode (<= SND_OUTPUT_PROFILE_OFF)
+  std::uint32_t maxBinauralVoices;  // create-time snd_config.max_binaural_voices (<= 65535)
+  std::uint32_t binauralQuality;    // create-time snd_config.binaural_quality (<= SND_BINAURAL_QUALITY_PINNA)
+  float transitionMs;               // create-time snd_config.output_profile_transition_ms (finite, 0..10000)
+  std::uint32_t modeWord;           // inputs at the start: cmd::OutputModeReserved(mode, manual kind, flags)
+                                    // flags 0, Select, or Select | Neutral (kind = manualProfile = 0)
+  std::uint32_t manualProfile;      // manual profile id (needs Select), 0 = none
+  std::uint32_t device;             // cmd::PackOutputDevice(kind, transport, layout, channels) of the device input
+  double playerOffsetSeconds;       // finite, [-1, 1]
+};
+static_assert(sizeof(RecordOutput) == 40 && offsetof(RecordOutput, playerOffsetSeconds) == 32);
+
 // Fixed payload size per type (0 = variable: list or trailing data).
 constexpr std::uint32_t FixedPayloadBytes(MessageType t) noexcept {
   switch (t) {
@@ -497,6 +542,9 @@ constexpr std::uint32_t FixedPayloadBytes(MessageType t) noexcept {
     case MessageType::StreamList: return sizeof(ListHeader);
     case MessageType::BlockDetail: return sizeof(BlockDetail);
     case MessageType::ReloadStatus: return sizeof(ReloadStatus);
+    case MessageType::OverrideOutput: return sizeof(OverrideOutput);
+    case MessageType::QueryOutput: return 0;
+    case MessageType::OutputState: return sizeof(snd_output_profile_state);
   }
   return 0;
 }
@@ -516,6 +564,7 @@ constexpr bool IsKnown(std::uint16_t type) noexcept {
     case MessageType::RevertValue: case MessageType::ReadCell: case MessageType::QueryBanks:
     case MessageType::ReloadBank: case MessageType::CellValue: case MessageType::BankList:
     case MessageType::StreamList: case MessageType::BlockDetail: case MessageType::ReloadStatus:
+    case MessageType::OverrideOutput: case MessageType::QueryOutput: case MessageType::OutputState:
       return true;
   }
   return false;
@@ -529,6 +578,8 @@ constexpr std::uint16_t MinorOf(MessageType t) noexcept {
     case MessageType::ReloadBank: case MessageType::CellValue: case MessageType::BankList:
     case MessageType::StreamList: case MessageType::BlockDetail: case MessageType::ReloadStatus:
       return 1;
+    case MessageType::OverrideOutput: case MessageType::QueryOutput: case MessageType::OutputState:
+      return 2;
     default:
       return 0;
   }

@@ -23,3 +23,24 @@ foreach(_t indep_s7_live_test indep_s7_record_test indep_s7_fuzz_test indep_s7_i
   target_include_directories(livelink_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/core/test ${PROJECT_SOURCE_DIR}/tests/integration)
   set_tests_properties(livelink_${_t} PROPERTIES TIMEOUT 600)
 endforeach()
+# Protocol 1.2 (WP-10: device emulation, output-state query, live OPRF cells, the record Output
+# and the replay start state).
+foreach(_t livelink_v12_output_test livelink_v12_record_test)
+  snd_add_test(${_t} SOURCES ${_t}.cpp LINK ${_ll_v11_link})
+  target_include_directories(${_t} PRIVATE ${PROJECT_SOURCE_DIR}/core/test ${PROJECT_SOURCE_DIR}/tests/integration)
+  set_tests_properties(${_t} PROPERTIES TIMEOUT 600)
+endforeach()
+# Independent tests of protocol 1.2 (WP-10, written by a separate tester from livelink-protocol.md §9).
+foreach(_t indep_v12_protocol_test indep_v12_override_test indep_v12_cells_test indep_v12_record_test indep_v12_fuzz_test
+           indep_v12_start_test indep_v12_reply_test indep_v12_columns_test indep_final_fixes_test)
+  snd_add_test(livelink_${_t} SOURCES ${_t}.cpp LINK ${_ll_v11_link})
+  target_include_directories(livelink_${_t} PRIVATE ${PROJECT_SOURCE_DIR}/core/test ${PROJECT_SOURCE_DIR}/tests/integration)
+  set_tests_properties(livelink_${_t} PROPERTIES TIMEOUT 600)
+endforeach()
+# Follow-up after the review of WP-10 (independent tester): values decided by their bits; it also creates Systems
+# through the C API (snd_create), so it links the full library.
+snd_add_test(livelink_indep_v12_bits_test SOURCES indep_v12_bits_test.cpp
+             LINK sonus sonus_music sonus_source ${_ll_v11_link})
+target_include_directories(livelink_indep_v12_bits_test PRIVATE ${PROJECT_SOURCE_DIR}/core/test
+                           ${PROJECT_SOURCE_DIR}/tests/integration)
+set_tests_properties(livelink_indep_v12_bits_test PROPERTIES TIMEOUT 600)

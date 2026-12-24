@@ -139,6 +139,16 @@ Bank RichBank() {
     std::memcpy(p.data() + pair + (0 * n + 1) * 4, &pairEvent, 4);
     b.Blob(ch::PHYS, p, bf::kChunkApplication);
   }
+  // OPRF (2.2, D-233): two output profiles, every column present with non-default values in row 0
+  // (bank-format.md §6: bit k = snd_device_kind / _transport / snd_speaker_layout value k).
+  b.Table(ch::OPRF, 2,
+          {U32(c::OPRF_id, {HashId("Headphones"), HashId("Speakers")}),
+           U32(c::OPRF_kindMask, {(1u << 4) | (1u << 10), 1u << 3}), U32(c::OPRF_transportMask, {1u << 4, 0}),
+           U32(c::OPRF_layoutMask, {1u << 2, 0}), U32(c::OPRF_snapshot, {HashId("Quiet"), 0}),
+           U32(c::OPRF_spatialMode, {2, 0}), U32(c::OPRF_latencyPolicy, {2, 0}),
+           F32(c::OPRF_latencyOffsetMs, {40.0f, 0.0f}), U32(c::OPRF_stagePreset, {1, 0}),
+           F32(c::OPRF_stageAmount, {0.5f, 1.0f}), F32(c::OPRF_transitionMs, {300.0f, -1.0f}),
+           U32(c::OPRF_priority, {7, 0}), U32(c::OPRF_flags, {0, 0})});
   // Unknown application chunk (newer minor / game data): ignored by validation, readable.
   b.Blob(snd::Fourcc('X', 'T', 'R', 'A'), Bytes("hello"), bf::kChunkApplication);
   return b;

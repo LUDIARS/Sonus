@@ -181,6 +181,15 @@ bool LayoutForChannels(std::uint32_t channels, SpeakerLayout* out) noexcept {
   }
 }
 
+bool SpeakerAzimuth(SpeakerLayout layout, std::uint32_t channel, float* radians) noexcept {
+  const std::uint32_t i = static_cast<std::uint32_t>(layout);
+  if (radians == nullptr || i >= sizeof(kLayouts) / sizeof(kLayouts[0])) return false;
+  const LayoutDesc& d = kLayouts[i];
+  if (channel >= d.channels || d.azimuthDeg[channel] == kLfe) return false;
+  *radians = d.azimuthDeg[channel] * kDeg;
+  return true;
+}
+
 int LayoutLfeChannel(SpeakerLayout layout) noexcept {
   return (layout == SpeakerLayout::Surround51 || layout == SpeakerLayout::Surround71) ? 3 : -1;
 }

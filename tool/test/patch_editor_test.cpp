@@ -3,6 +3,7 @@
 // provisional XPCH chunk of the built bank.
 #include <cmath>
 #include <memory>
+#include <string_view>
 
 #include "doc_fixture.hpp"
 #include "snd/buildtool/patch.hpp"
@@ -179,4 +180,56 @@ SND_TEST(PatchEditor, BuildsIntoTheProvisionalChunk) {
   SND_REQUIRE(again.Load(dir.path().string()));
   SND_CHECK(JsonEqual(again.Find(g)->doc, doc.Find(g)->doc));
   SND_CHECK_EQ(again.Find(g)->file, std::string("patches/Patch/Laser.json"));
+}
+
+// Round 2, item 42 (D-177b with a literal the build refuses): a curve point whose text underflows a double
+// (1e-400; the build reads numbers with json::Value::AsDouble, which refuses it) is not "the same" as the 0 that
+// strtod reads, so setting the curve with that point at 0 rewrites it: one undo step, the point written as 0.
+// (Before item 42 the setter returned true and wrote nothing: the curve still held 1e-400.)
+SND_TEST(PatchEditor, ACurvePointTheBuildRefusesIsRewrittenWhenTheSameCurveIsSet) {
+  ProjectDocument doc;
+  LoadBase(doc);
+  PatchEditor* pp = nullptr;
+  std::unique_ptr<PatchEditor> holder;
+  const std::string g = MakePatch(doc, &pp, holder);
+  PatchEditor& p = *pp;
+  // The first point starts at 0.5, so writing 1e-400 over it is a change for any reading of the literal.
+  SND_REQUIRE(p.SetCurve("speed", G(6), {{0, 0.5}, {10, 1}}));
+  // The y of the first point of the "speed" node's curve (const or not; json::Value::Find is const only).
+  auto member = [](auto& v, std::string_view key) -> decltype(&v) {
+    for (auto& m : v.members) {
+      if (m.first == key) return &m.second;
+    }
+    return nullptr;
+  };
+  auto point = [&](auto& d) -> decltype(&d) {
+    auto* nodes = member(d, "nodes");
+    if (nodes == nullptr) return nullptr;
+    for (auto& n : nodes->items) {
+      const auto* id = member(n, "id");
+      auto* params = member(n, "params");
+      if (id == nullptr || id->text != "speed" || params == nullptr) continue;
+      auto* pts = member(*params, "points");
+      if (pts == nullptr || pts->items.empty() || pts->items[0].items.size() < 2u) return nullptr;
+      return &pts->items[0].items[1];
+    }
+    return nullptr;
+  };
+  SND_REQUIRE(doc.Modify(g, [&](json::Value& d) {
+    json::Value* y = point(d);
+    if (y == nullptr) return false;
+    *y = json::MakeNumber("1e-400");
+    return true;
+  }));
+  const json::Value* before = point(doc.Find(g)->doc);
+  SND_REQUIRE(before != nullptr && before->text == "1e-400");
+  double d = 0.0;
+  SND_CHECK(!before->AsDouble(&d));  // the build refuses this literal
+  const std::size_t steps = doc.UndoCount();
+  SND_REQUIRE(p.SetCurve("speed", G(6), {{0, 0}, {10, 1}}));
+  SND_CHECK_MSG(doc.UndoCount() == steps + 1u, "%zu steps", doc.UndoCount() - steps);
+  const json::Value* after = point(doc.Find(g)->doc);
+  SND_REQUIRE(after != nullptr);
+  SND_CHECK_EQ(after->text, std::string("0"));
+  SND_CHECK(after->AsDouble(&d) && d == 0.0);
 }

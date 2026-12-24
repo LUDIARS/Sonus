@@ -6,7 +6,9 @@
 
 #include "backends.hpp"
 #include "common/device_callback.hpp"
+#include "common/device_kind.hpp"
 #include "common/stream_policy.hpp"
+#include "linux/alsa_endpoint_info.hpp"
 #include "snd/base/atomic.hpp"
 #include "snd/platform/clock.hpp"
 #include "snd/platform/cpu.hpp"
@@ -72,6 +74,11 @@ bool AlsaOutputDevice::OpenAndConfigure() noexcept {
   channels_.store(s.channels, std::memory_order_relaxed);
   period_.store(s.periodFrames, std::memory_order_relaxed);
   buffer_.store(s.bufferFrames, std::memory_order_relaxed);
+  // The stream exists: publish what ALSA says about it (D-226) before Open returns / before the
+  // re-open posts CHANGED. Never on the failure exits above, so a LOST keeps the last open's info.
+  AlsaEndpointRaw raw;
+  ReadAlsaEndpointRaw(pcm_, resolvedName_.Get(), !config_.Empty(), &raw);
+  PublishDeviceInfo(MapAlsaEndpoint(raw));
   return true;
 }
 

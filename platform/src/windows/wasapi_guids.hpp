@@ -2,10 +2,18 @@
 // here with their documented values instead of __uuidof / the uuid
 // libraries, so MSVC, clang-cl and MinGW build the same way (no initguid.h
 // ordering, no ksuser.lib / uuid.lib). Values: mmdeviceapi.h, audioclient.h,
-// ksmedia.h, functiondiscoverykeys_devpkey.h (Windows SDK 10.0).
+// ksmedia.h, functiondiscoverykeys_devpkey.h (Windows SDK 10.0). The keys and IIDs
+// of the endpoint info (WP-03) were checked against the mingw-w64 headers of the
+// build container (line numbers at each); the property-key values themselves
+// live in wasapi_endpoint_logic.hpp (plain integers, tested on Linux).
 #ifndef SND_PLATFORM_SRC_WINDOWS_WASAPI_GUIDS_HPP
 #define SND_PLATFORM_SRC_WINDOWS_WASAPI_GUIDS_HPP
 
+// Windows only (whole file): the header is never compiled elsewhere, and a header check on
+// another OS sees an empty file.
+#if defined(_WIN32)
+
+#include "windows/wasapi_endpoint_logic.hpp"
 #include "windows/windows_headers.hpp"
 
 namespace snd::platform::detail::wasapi {
@@ -34,6 +42,38 @@ inline const GUID kSubtypePcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 
 inline const PROPERTYKEY kPkeyDeviceFriendlyName = {
     {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
 
+// ---- Endpoint info (WP-03) ----
+
+constexpr GUID ToGuid(const PlainGuid& g) noexcept {
+  return GUID{static_cast<decltype(GUID{}.Data1)>(g.data1),
+              g.data2,
+              g.data3,
+              {g.data4[0], g.data4[1], g.data4[2], g.data4[3], g.data4[4], g.data4[5], g.data4[6], g.data4[7]}};
+}
+inline PlainGuid FromGuid(const GUID& g) noexcept {
+  PlainGuid p{static_cast<std::uint32_t>(g.Data1), g.Data2, g.Data3, {}};
+  for (std::size_t i = 0; i < 8u; ++i) p.data4[i] = g.Data4[i];
+  return p;
+}
+
+// PKEY_AudioEndpoint_FormFactor / _PhysicalSpeakers / _JackSubType (mmdeviceapi.h:124, :127, :134).
+inline const PROPERTYKEY kPkeyAudioEndpointFormFactor = {ToGuid(kFmtidAudioEndpoint), kPidEndpointFormFactor};
+inline const PROPERTYKEY kPkeyAudioEndpointPhysicalSpeakers = {ToGuid(kFmtidAudioEndpoint),
+                                                               kPidEndpointPhysicalSpeakers};
+inline const PROPERTYKEY kPkeyAudioEndpointJackSubType = {ToGuid(kFmtidAudioEndpoint), kPidEndpointJackSubType};
+// PKEY_Device_EnumeratorName (devpkey.h:42, as DEVPKEY_Device_EnumeratorName).
+inline const PROPERTYKEY kPkeyDeviceEnumeratorName = {ToGuid(kFmtidDevice), kPidDeviceEnumeratorName};
+// IDeviceTopology 2A07407E-6497-4A18-9787-32F79BD0D98F (devicetopology.h:2972)
+inline const IID kIidIDeviceTopology = {0x2A07407E, 0x6497, 0x4A18, {0x97, 0x87, 0x32, 0xF7, 0x9B, 0xD0, 0xD9, 0x8F}};
+// IConnector 9C2C4058-23F5-41DE-877A-DF3AF236A09E (devicetopology.h:2589)
+inline const IID kIidIConnector = {0x9C2C4058, 0x23F5, 0x41DE, {0x87, 0x7A, 0xDF, 0x3A, 0xF2, 0x36, 0xA0, 0x9E}};
+// IPart AE2DE0E4-5BCA-4F2D-AA46-5D13F8FDB3A9 (devicetopology.h:2372)
+inline const IID kIidIPart = {0xAE2DE0E4, 0x5BCA, 0x4F2D, {0xAA, 0x46, 0x5D, 0x13, 0xF8, 0xFD, 0xB3, 0xA9}};
+// IKsJackDescription 4509F757-2D46-4637-8E62-CE7DB944F57B (devicetopology.h:2025)
+inline const IID kIidIKsJackDescription = {0x4509F757, 0x2D46, 0x4637, {0x8E, 0x62, 0xCE, 0x7D, 0xB9, 0x44, 0xF5, 0x7B}};
+
 }  // namespace snd::platform::detail::wasapi
+
+#endif  // defined(_WIN32)
 
 #endif  // SND_PLATFORM_SRC_WINDOWS_WASAPI_GUIDS_HPP
