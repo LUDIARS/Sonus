@@ -121,8 +121,8 @@ CRI ADXの名称は筆者の知識による対応付けで、製品資料との�
 
 - サスペンド時はデバイスを止め、共通クロックも止める。レジューム時は先行レンダーを満たしてから再開する。
 - 出力デバイスの変更（ヘッドホン抜き差し等）は`IOutputDevice`の通知（CHANGED）で受ける。描画のチャンネル数（`snd_config.output_channels`）は`snd_create`で決まり、あとから変わらない。core の描画が機器より広い（core が4チャンネル以上で機器より多い）ときは、出力の橋渡しが`output_downmix`が1なら ITU の係数で畳み、0（1.3より前のヘッダで作ったゲームも0）なら余るチャンネルを捨てる（D-95、D-232）。
-- **機器の種類と配置の検知**（契約1.3、D-221〜D-226）: 機器の種類（ヘッドホン、内蔵スピーカー、HDMI、Bluetooth など18値）、接続（USB、Bluetooth、HDMI など14値）、スピーカー配置（WAVE のチャンネルマスクと、その分類）、名前、遅延を`snd_output_device_info`として持つ。内蔵のバックエンド（ALSA、WASAPI、Core Audio、AVAudioSession）は platform の内部の口（`PlatformOutputDevice::PublishDeviceInfo`）で運ぶ。ゲームの出力機器・SILENT・MANUAL・Android ではホストが`snd_report_output_device`で知らせる。OS が言わないものは推測せず「不明」のままにする。
-- **通知の届け方**: ゲームは`snd_get_output_device_info`で照会し（任意スレッド）、`snd_set_device_callback`で変化を受ける。通知は所有スレッドの`snd_update`の中で呼ばれ、2回の更新のあいだの変化はまとめて最新の状態で1回になる（D-224）。
+- **機器の種類と配置の検知**（契約1.3、D-225、D-226、D-241〜D-244）: 機器の種類（ヘッドホン、内蔵スピーカー、HDMI、Bluetooth など18値）、接続（USB、Bluetooth、HDMI など14値）、スピーカー配置（WAVE のチャンネルマスクと、その分類）、名前、遅延を`snd_output_device_info`として持つ。内蔵のバックエンド（ALSA、WASAPI、Core Audio、AVAudioSession）は platform の内部の口（`PlatformOutputDevice::PublishDeviceInfo`）で運ぶ。Web Audio はブラウザが機器を教えないので、公開せず全部「不明」のままにする。ゲームの出力機器・SILENT・MANUAL・Android ではホストが`snd_report_output_device`で知らせる。OS が言わないものは推測せず「不明」のままにする。
+- **通知の届け方**: ゲームは`snd_get_output_device_info`で照会し（任意スレッド）、`snd_set_device_callback`で変化を受ける。通知は所有スレッドの`snd_update`の中で呼ばれ、2回の更新のあいだの変化はまとめて最新の状態で1回になる（D-244）。
 - **遅延の読み直し**: CHANGED のあと、機器の遅延（`OutputLatencySeconds`、またはホストが報告した値）を読み直し、`snd_timing.audible_delay_seconds`と`output_latency_s`に反映する（読み直した値が使えない（負・NaN・無限・60秒以上）ときは直前の値のまま）。WASAPI ではプロパティの読み直しを、ストリームが動いている間は描画スレッドでバッファを満たした直後に、動いていない間は機器のスレッドで行い、どちらも250 msに1回までに抑える（D-226）。
 - フォーカス喪失時の扱い（無音、継続、カテゴリ単位）は設定で選ぶ。
 
@@ -535,6 +535,18 @@ void PlayFootstep(PhysicsAudio*, EmitterHandle foot, uint16_t footMaterial,
 擦れ・転がりは物体ペアのキーで追跡し、最初の報告で開始、以後は速度Parameterを更新、一定時間報告が無ければフェードアウトして止める。追跡表とクールダウン表は固定容量で、溢れたら最も古いものから追い出す。
 
 位置だけ指定するワンショット（`PlayAt(event, position)`）も用意し、破片などEmitterを作るほどでない音に使う。
+
+### 9.6 物理モデルの衝突音（基礎波形と差分パラメータ）
+
+録音した素材を鳴らす代わりに、物体の振動（モード）から衝突音を計算する。Sonusは音を「計算できる波形データ」として持つことで、音を状況に合わせて変え、データを軽くする。
+
+- **基礎波形**: 物体（板、棒など）を1点で単位の力積で叩いたときの応答。モードは叩き方によらないので、打点ごとに1本だけ前もって作る（`snd_impact_bank_build`、読み込み時、リアルタイムでない）。打点が変わると各モードの鳴り方が変わるので、打点は差分ではなく「どの基礎波形か」で表す。
+- **差分パラメータ**: 衝突1回は、開始時刻、力積J、接触時間τ、基礎波形の番号だけ（符号化して8バイト、`snd_impact_hit_encode`）。Jとτは衝突の物理（Hertzの接触: 質量、半径、材料、速度、反発係数）から決まる（`snd_impact_hertz`）。
+- **鳴らし方**: 基礎波形に、接触時間の半正弦の力をサンプルごとに積分した短い核（τ×サンプルレートのタップ）を畳み込み、Jを掛ける。モードの線形モデルでは、これは同じ衝突を各モードの共振器で直接計算したものと一致する（基礎波形の末尾を切った分だけ違う）。
+- **再生**: オフライン（`snd_impact_render`）と、リアルタイムの再生器（`snd_impact_player`: 固定数の同時発音、ロックのない待ち行列、確保なし、`snd_play_synth` のコールバック）。
+- **組み込みのモデル**: 両端自由の棒、単純支持の長方形板（放射減衰つき）。モードとゲインを呼び出し側が与えれば、ほかの物体にも使える。
+
+正確な規則は `physics/include/snd/physics/impact.h` の冒頭のコメントが正。physics の接触（9.2）から自動で鳴らすつなぎ込みと、基礎波形のバンクへの格納はまだ無い（契約の変更が要る）。
 
 ## 10. データ形式とビルド
 

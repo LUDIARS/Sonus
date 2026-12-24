@@ -11,16 +11,22 @@
 #include <unordered_map>
 #include <vector>
 
+// sonus: posix-includes-guarded
+#if defined(SND_TEST_POSIX_CASES) || defined(SND_TEST_LOCALE_CASES)
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "mini_project.hpp"
+#if defined(SND_TEST_POSIX_CASES) || defined(SND_TEST_LOCALE_CASES)
 #include "spawn_process.hpp"
+#endif
 #include "snd/buildtool/json.hpp"
 #include "snd/id.hpp"
 #include "snd/test/test.hpp"
 
+#if defined(SND_TEST_POSIX_CASES)
 #ifndef SND_TEST_CXX
 #error "SND_TEST_CXX (C++ compiler) must be defined"
 #endif
@@ -29,6 +35,7 @@
 #endif
 #ifndef SND_BUILD_EXE
 #error "SND_BUILD_EXE must be defined"
+#endif
 #endif
 
 #define REQUIRE_MSG(cond, ...)       \
@@ -46,6 +53,7 @@ using snd::HashId;
 
 namespace {
 
+#if defined(SND_TEST_POSIX_CASES)
 // Compiles `header` alone (with the public include dir) and returns the
 // compiler's exit status; `log` gets its output.
 int CompileHeader(const fs::path& header, std::string* log) {
@@ -72,6 +80,8 @@ int RunCli(const std::string& args, std::string* log) {
   fs::remove(logFile, ec);
   return rc;
 }
+#endif
+#if !defined(SND_TEST_LOCALE_CASES)
 
 std::vector<std::string> ListFiles(const fs::path& dir) {
   std::vector<std::string> out;
@@ -84,6 +94,8 @@ std::vector<std::string> ListFiles(const fs::path& dir) {
   return out;
 }
 
+#endif
+#if !defined(SND_TEST_POSIX_CASES) && !defined(SND_TEST_LOCALE_CASES)
 // Two different ASCII strings with the same FNV-1a 32 hash (birthday search).
 std::pair<std::string, std::string> FindCollision(const std::string& prefix) {
   std::unordered_map<std::uint32_t, std::uint32_t> seen;
@@ -93,9 +105,11 @@ std::pair<std::string, std::string> FindCollision(const std::string& prefix) {
     if (!fresh) return {prefix + std::to_string(it->second), s};
   }
 }
+#endif
 
 }  // namespace
 
+#if defined(SND_TEST_POSIX_CASES)
 // ---------------------------------------------------------------------------
 // Generated header
 // ---------------------------------------------------------------------------
@@ -168,6 +182,8 @@ SND_TEST(BuildEdge, Defect_NameWithEmbeddedNulBreaksTheHeader) {
   SND_CHECK_MSG(!ok || rc == 0, "a name the build accepted produced a header that does not compile");
 }
 
+#endif
+#if !defined(SND_TEST_POSIX_CASES) && !defined(SND_TEST_LOCALE_CASES)
 // ---------------------------------------------------------------------------
 // IDs (10.1)
 // ---------------------------------------------------------------------------
@@ -488,6 +504,8 @@ SND_TEST(BuildEdge, SameBytesRegardlessOfCreationOrderAndPath) {
   }
 }
 
+#endif
+#if defined(SND_TEST_LOCALE_CASES)
 // Defect (follows from JsonEdge.Defect_AsDoubleDependsOnTheLocale): under a
 // comma-decimal LC_NUMERIC the same project no longer builds (or builds
 // differently): every fractional number is rejected as "must be a number".
@@ -510,8 +528,7 @@ SND_TEST(BuildEdge, Defect_BuildDependsOnTheLocale) {
     }
   }
   if (!haveLocale) {
-    snd::test::Note("de_DE locale not available; skipped");
-    return;
+    REQUIRE_MSG(false, "de_DE locale not available; provision it for the POSIX locale lane");
   }
   std::error_code ec;
   fs::remove_all(p.out(), ec);
@@ -522,6 +539,8 @@ SND_TEST(BuildEdge, Defect_BuildDependsOnTheLocale) {
   SND_CHECK_MSG(ok && got == ref, "under de_DE: build %s\n%s", ok ? "differs" : "failed", mini::Dump(d2).c_str());
 }
 
+#endif
+#if !defined(SND_TEST_POSIX_CASES) && !defined(SND_TEST_LOCALE_CASES)
 // ---------------------------------------------------------------------------
 // Differential build cache
 // ---------------------------------------------------------------------------
@@ -625,6 +644,8 @@ SND_TEST(BuildEdge, ErrorsWriteNothingAndKeepOldOutputs) {
   SND_CHECK(mini::ReadBytes(p.out() / "Main.sndb") == bank);
 }
 
+#endif
+#if defined(SND_TEST_POSIX_CASES)
 // Defect: an output path that exists as a directory (here <out>/ids.json)
 // makes sonus-build abort: Commit() reads the old file with an ifstream +
 // istreambuf_iterator, which throws std::ios_base::failure ("Is a
@@ -711,6 +732,8 @@ SND_TEST(BuildEdge, CliExitCodesAndMessages) {
   SND_CHECK(log.find("nothing written") != std::string::npos);
 }
 
+#endif
+#if !defined(SND_TEST_POSIX_CASES) && !defined(SND_TEST_LOCALE_CASES)
 // Documented members must not be reported as unknown (the nested check added
 // after Defect_TyposInNestedObjectsAreSilentlyIgnored): "notes" may hold any
 // content at any level, platform tags are valid convert / platforms keys,
@@ -736,6 +759,8 @@ SND_TEST(BuildEdge, DocumentedNestedMembersDoNotWarn) {
   SND_CHECK_MSG(d.warnings() == 0, "%s", mini::Dump(d).c_str());
 }
 
+#endif
+#if defined(SND_TEST_POSIX_CASES)
 // Defect (after the keyword fix): generated identifiers can still be macros
 // that the header itself pulls in through snd/id.hpp -> <cstdint> / snd/id.h
 // (SIZE_MAX, UINT32_MAX, INT32_C, SND_API, SND_CALL, ...): sonus_ids.h then
@@ -824,3 +849,4 @@ SND_TEST(BuildEdge, TwoPhaseCommitFailuresLeaveOutputsUnchanged) {
   SND_CHECK_EQ(r.filesWritten, 0u);
   SND_CHECK(noTemps(o.outDir));
 }
+#endif

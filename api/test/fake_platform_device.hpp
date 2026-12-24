@@ -32,13 +32,14 @@ struct FakeDeviceSetup {
   snd::platform::DeviceInfo atOpen{};
   double latencySeconds = 0.010;
   std::uint32_t periodFrames = 256;
+  snd::platform::OutputBackend backend = snd::platform::OutputBackend::Alsa;
   std::atomic<FakePlatformDevice*> created{nullptr};
   std::atomic<std::uint32_t> made{0};
 };
 
 class FakePlatformDevice final : public snd::platform::PlatformOutputDevice {
  public:
-  explicit FakePlatformDevice(FakeDeviceSetup* setup) noexcept : setup_(setup) {
+  explicit FakePlatformDevice(FakeDeviceSetup* setup) noexcept : setup_(setup), backend_(setup->backend) {
     latency_.store(setup->latencySeconds);
     period_ = setup->periodFrames;
   }
@@ -55,7 +56,7 @@ class FakePlatformDevice final : public snd::platform::PlatformOutputDevice {
     return d;
   }
 
-  snd::platform::OutputBackend Backend() const noexcept override { return snd::platform::OutputBackend::Alsa; }
+  snd::platform::OutputBackend Backend() const noexcept override { return backend_; }
 
   bool Open(const snd::DeviceDesc& desc, snd::DeviceCallback cb, void* user) override {
     if (open_ || cb == nullptr) return false;
@@ -112,6 +113,7 @@ class FakePlatformDevice final : public snd::platform::PlatformOutputDevice {
 
  private:
   FakeDeviceSetup* setup_;
+  snd::platform::OutputBackend backend_;
   std::atomic<std::uint32_t> rate_{48000};
   std::atomic<std::uint32_t> channels_{2};
   std::atomic<double> latency_{0.010};

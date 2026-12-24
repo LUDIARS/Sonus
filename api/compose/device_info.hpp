@@ -1,4 +1,4 @@
-// Output device facts of one snd_system (1.3, CONTRACTS.md D-223..D-226): the host report slot,
+// Output device facts of one snd_system (1.3, CONTRACTS.md D-225, D-226, D-243, D-244): the host report slot,
 // the owner-thread refresh, the device-changed delivery and the pure merge into the public
 // snd_output_device_info. Private to the `sonus` library.
 //

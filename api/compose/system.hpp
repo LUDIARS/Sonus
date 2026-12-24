@@ -167,7 +167,7 @@ struct snd_system {
   std::uint32_t bridgeIn = 0;
   std::uint32_t bridgeOut = 0;
 
-  // --- output device facts (1.3, D-223..D-226; device_info.hpp; owner thread unless noted) ---
+  // --- output device facts (1.3, D-225, D-226, D-243, D-244; device_info.hpp; owner thread unless noted) ---
   snd::compose::HostDeviceReportSlot hostReport;  // any thread writes, the owner reads (bounded)
   // Owner thread: the newest host report seen (from the slot, or made on the owner thread while
   // the slot was taken); ticket 0 = none.

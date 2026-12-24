@@ -20,7 +20,7 @@
 // ---- Shared scaffolding of the WP-12 independent acceptance tests (the same text in each of the five files:
 // a shared header would be analysed by Praesidium under another unit's include paths) ----
 // Written from the WP-12 brief's table (wp/WP-12-docs-acceptance.md section 1), the public headers
-// (snd/sonus.h, snd/types.h), CONTRACTS.md D-220..D-239 and spec/interface/project-format.md
+// (snd/sonus.h, snd/types.h), CONTRACTS.md D-225..D-244 and spec/interface/project-format.md
 // ("outputProfile"), not from the implementation or the implementer's acceptance test.
 //
 // The project is built in memory by the buildtool (no file on disk, no external data). It has two banks so

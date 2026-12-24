@@ -1,6 +1,6 @@
 // Common base of the platform output devices (design.md 2.2, 2.6, CONTRACTS.md D-25, D-61..D-66).
 //
-// Every backend in this module (silent timer, manual, ALSA, WASAPI, Core Audio)
+// Every backend in this module (silent timer, manual, ALSA, WASAPI, Core Audio, Web Audio)
 // implements snd::IOutputDevice through PlatformOutputDevice, which adds what
 // the contract interface does not carry: the backend id, statistics, the
 // output-position clock, the OS workgroup (workgroup.hpp) and one shared
@@ -47,6 +47,7 @@ enum class OutputBackend : std::uint32_t {
   Wasapi = 3,       // Windows
   CoreAudio = 4,    // macOS (AUHAL / DefaultOutput) and iOS (RemoteIO + AVAudioSession)
   Manual = 5,       // ManualOutputDevice: no OS audio, advanced by its owner (D-102)
+  WebAudio = 6,     // Emscripten: an AudioWorkletNode on the page's AudioContext (D-220)
 };
 
 // iOS AVAudioSession category (ignored elsewhere).
@@ -133,7 +134,7 @@ class PlatformOutputDevice : public IOutputDevice {
   // What the backend found out about its device (device_info.hpp, D-226). Any thread (takes a
   // short internal lock: not for RT threads). Copies the latest published info into *out (all zero
   // before the first publish) and returns its generation: 0 = never published, + 1 per change.
-  // Backends without OS facts (silent timer, manual) never publish.
+  // Backends without OS facts (silent timer, manual, Web Audio) never publish.
   std::uint32_t CurrentDeviceInfo(DeviceInfo* out) const noexcept;
 
  protected:

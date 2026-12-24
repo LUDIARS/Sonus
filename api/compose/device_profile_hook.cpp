@@ -1,4 +1,4 @@
-// Seam S4: compose -> core profile input (1.3, D-224, D-227). The device compose detected is
+// Seam S4: compose -> core profile input (1.3, D-244, D-227). The device compose detected is
 // recorded into core's command stream (cmd::ApplySnapshot variant 2, seam S5); core selects the
 // output profile from it on the audio thread, so a replay sees the same input.
 //

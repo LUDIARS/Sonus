@@ -1,4 +1,4 @@
-// Pure device tables and the name sanitiser (CONTRACTS.md D-221, D-222, D-225, D-226; WP-02).
+// Pure device tables and the name sanitiser (CONTRACTS.md D-241, D-242, D-225, D-226; WP-02).
 // The expected values are typed from the WP-02 brief (design 2-4), not computed with the code under
 // test. Rule checked everywhere: a value outside a table is UNKNOWN; EXTERNAL_DAC comes only from a
 // row that names a USB / Thunderbolt / FireWire / PCI connection.

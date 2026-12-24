@@ -616,7 +616,7 @@ void RetryDeviceInput(snd_system& sys) noexcept {
   if (sys.deviceInputPending) sys.deviceInputPending = sys.core->SetOutputDevice(sys.deviceInput) != SND_OK;
 }
 
-// The order is part of the contract (D-224): resume -> device facts (latency, profile input)
+// The order is part of the contract (D-244): resume -> device facts (latency, profile input)
 // -> on_error notices -> the game's device callback.
 void ServiceDevice(snd_system& sys) noexcept {
   if (sys.resumeRequested.exchange(0u, std::memory_order_acq_rel) != 0u) ResumeDevice(sys);

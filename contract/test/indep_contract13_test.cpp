@@ -1,5 +1,5 @@
 // Independent tests of contract 1.3 (WP-01; spec/handoff/device-adaptive-audio/FINAL.md §1.1-§1.6,
-// CONTRACTS.md D-220..D-239). Written from FINAL.md and the WP-01 brief before reading the
+// CONTRACTS.md D-225..D-244). Written from FINAL.md and the WP-01 brief before reading the
 // implementation's own tests; every expected value below is typed in from FINAL, never copied
 // from the header.
 //
@@ -107,7 +107,7 @@ SND_STATIC_ASSERT(offsetof(snd_binaural_info, voices_binaural) == 28u, "binaural
 SND_STATIC_ASSERT(offsetof(snd_binaural_info, voices_full) == 32u, "binaural");
 SND_STATIC_ASSERT(offsetof(snd_binaural_info, quality) == 36u, "binaural");
 
-/* P2: every typedef is 32 bits (D-221: fixed-width fields, no implicit padding). */
+/* P2: every typedef is 32 bits (D-241: fixed-width fields, no implicit padding). */
 SND_STATIC_ASSERT(sizeof(snd_device_kind) == 4u && sizeof(snd_device_transport) == 4u &&
                       sizeof(snd_speaker_layout) == 4u && sizeof(snd_device_info_source) == 4u &&
                       sizeof(snd_device_raw_source) == 4u && sizeof(snd_output_profile_mode) == 4u &&
@@ -192,9 +192,9 @@ SND_STATIC_ASSERT(SND_OUTPUT_PROFILE_FLAG_SNAPSHOT_MISSING == 0x1u && SND_OUTPUT
 SND_STATIC_ASSERT(SND_BINAURAL_QUALITY_BASIC == 0u && SND_BINAURAL_QUALITY_PINNA == 1u, "binaural qualities");
 SND_STATIC_ASSERT(SND_BINAURAL_PATH_NONE == 0u && SND_BINAURAL_PATH_VOICE == 1u && SND_BINAURAL_PATH_VIRTUALISER == 2u,
                   "binaural paths");
-/* D-221: kinds, transports and layouts stay below 32 (they are used as mask bits). */
+/* D-241: kinds, transports and layouts stay below 32 (they are used as mask bits). */
 SND_STATIC_ASSERT(SND_DEVICE_KIND_VIRTUAL < 32u && SND_DEVICE_TRANSPORT_VIRTUAL < 32u && SND_SPEAKER_LAYOUT_OTHER < 32u,
-                  "D-221");
+                  "D-241");
 SND_STATIC_ASSERT(SND_CONTRACT_VERSION_MAJOR == 1 && SND_CONTRACT_VERSION_MINOR == 3, "contract 1.3");
 
 /* P5: frozen structs, sizes and offsets as at 979a121 (F1, FINAL §1.6). */
@@ -782,7 +782,7 @@ SND_TEST(IndepContract13, PackingHelpersBitFields) {
     SND_CHECK_EQ((pk >> 16) & 0xFFu, c & 0xFFu);
     SND_CHECK_EQ(pk >> 24, d & 0xFFu);
   }
-  // Every legal device value fits its byte losslessly (D-221: < 32; channels up to SND_MAX_CHANNELS).
+  // Every legal device value fits its byte losslessly (D-241: < 32; channels up to SND_MAX_CHANNELS).
   for (std::uint32_t k = 0; k <= SND_DEVICE_KIND_VIRTUAL; ++k) {
     for (std::uint32_t t = 0; t <= SND_DEVICE_TRANSPORT_VIRTUAL; ++t) {
       for (std::uint32_t l = 0; l <= SND_SPEAKER_LAYOUT_OTHER; ++l) {

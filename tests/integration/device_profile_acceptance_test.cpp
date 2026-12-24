@@ -5,7 +5,7 @@
 //
 // Expectations come from the public header (snd/sonus.h, snd/types.h: the state, the flags, the
 // callback rules), spatial / latency / stage rules of spec/interface/project-format.md ("outputProfile"),
-// CONTRACTS.md D-224..D-232 and the snapshot blend of design.md (a snapshot's weight scales its dB
+// CONTRACTS.md D-225..D-232, D-244 and the snapshot blend of design.md (a snapshot's weight scales its dB
 // offset, so a switch moves the level along a straight line in dB). Nothing is copied from the output of
 // the implementation; the measured ramp and step values are printed for the acceptance report.
 //

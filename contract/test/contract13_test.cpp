@@ -1,4 +1,4 @@
-// Contract 1.3 (CONTRACTS.md D-220 .. D-239): output device facts, output profiles,
+// Contract 1.3 (CONTRACTS.md D-225 .. D-244): output device facts, output profiles,
 // binaural rendering. The additions are present, the C and C++ views agree, the
 // frozen structs are unchanged and the internal command variants round-trip.
 #include <bit>
@@ -27,7 +27,7 @@ SND_TEST(Contract13, VersionIsOnePointThree) {
   SND_CHECK_EQ(snd::kContractVersion, (1u << 16) | 3u);
 }
 
-// D-221: every C++ enumerator carries its C value; the "unknown / inherit / auto" values are 0.
+// D-241: every C++ enumerator carries its C value; the "unknown / inherit / auto" values are 0.
 SND_TEST(Contract13, EnumMirrorsCarryTheCValues) {
   using namespace snd;
   static_assert(U(DeviceKind::Unknown) == SND_DEVICE_KIND_UNKNOWN && SND_DEVICE_KIND_UNKNOWN == 0u);
@@ -120,7 +120,7 @@ SND_TEST(Contract13, EnumMirrorsCarryTheCValues) {
   SND_CHECK(true);
 }
 
-// D-222: speaker bits = WAVEFORMATEXTENSIBLE; the two masks are the unions they claim.
+// D-242: speaker bits = WAVEFORMATEXTENSIBLE; the two masks are the unions they claim.
 SND_TEST(Contract13, SpeakerBitsAndMasks) {
   static_assert(SND_SPEAKER_FRONT_LEFT == 0x1u && SND_SPEAKER_FRONT_RIGHT == 0x2u && SND_SPEAKER_FRONT_CENTER == 0x4u);
   static_assert(SND_SPEAKER_LOW_FREQUENCY == 0x8u && SND_SPEAKER_BACK_LEFT == 0x10u && SND_SPEAKER_BACK_RIGHT == 0x20u);
@@ -145,7 +145,7 @@ SND_TEST(Contract13, SpeakerBitsAndMasks) {
   SND_CHECK(true);
 }
 
-// D-223, D-236: the new PODs, their C++ aliases, sizes and offsets.
+// D-243, D-236: the new PODs, their C++ aliases, sizes and offsets.
 SND_TEST(Contract13, NewStructLayouts) {
   static_assert(std::is_same_v<snd::OutputDeviceInfo, snd_output_device_info>);
   static_assert(std::is_same_v<snd::OutputDeviceReport, snd_output_device_report>);
@@ -246,7 +246,7 @@ SND_TEST(Contract13, ReportInit) {
   snd_output_device_report_init(nullptr);  // no-op
 }
 
-// D-220: the config's 1.3 fields, C defaults and C++ conversion.
+// D-240: the config's 1.3 fields, C defaults and C++ conversion.
 SND_TEST(Contract13, ConfigFields) {
   snd_config c;
   snd_config_init(&c);

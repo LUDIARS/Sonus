@@ -37,7 +37,7 @@
 namespace snd::core::profile {
 
 inline constexpr std::uint32_t kMaxRowsPerBank = 64;
-// Kinds, transports and layouts are < 32 (D-221): bit numbers of the masks.
+// Kinds, transports and layouts are < 32 (D-241): bit numbers of the masks.
 inline constexpr std::uint32_t kMaskBits = 32;
 
 // snd_device_kind / snd_device_transport / snd_speaker_layout / device stream channels.

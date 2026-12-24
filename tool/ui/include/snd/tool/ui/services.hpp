@@ -11,6 +11,7 @@
 
 #include "snd/tool/doc_build.hpp"
 #include "snd/tool/recording_report.hpp"
+#include "snd/tool/suggest/renderer.hpp"
 
 namespace snd::tool::ui {
 
@@ -37,6 +38,22 @@ class ReplayService {
 
 // The implementation over Sonus::tool_preview (library sonus_tool_ui_replay).
 std::unique_ptr<ReplayService> MakeReplayService();
+
+// What the suggester screen needs from a runtime: rendering patches the way the game plays them
+// (WAV analysis, snd/tool/suggest/renderer.hpp) and listening to one suggestion.
+class SuggestService {
+ public:
+  virtual ~SuggestService() = default;
+  virtual suggest::IPatchRenderer& renderer() = 0;
+  // Renders the patch (an endless one for `loopSeconds`) and plays it on the output device
+  // (silent: a timer, no sound).
+  virtual bool Listen(const suggest::PatchSpec& patch, double loopSeconds, bool silent, std::string* error) = 0;
+  virtual void StopListening() = 0;
+  virtual bool Listening() const = 0;
+};
+
+// The implementation over Sonus::tool_preview (PatchRenderer, OutputPlayer; sonus_tool_ui_replay).
+std::unique_ptr<SuggestService> MakeSuggestService();
 
 }  // namespace snd::tool::ui
 

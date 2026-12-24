@@ -5,7 +5,7 @@
 //   - contract_version: the major must equal SND_CONTRACT_VERSION_MAJOR, else
 //     SND_ERR_VERSION_MISMATCH. A newer minor is accepted (its fields are a
 //     longer tail that this runtime ignores).
-//   - struct_size (D-91, D-220): the 1.0 layout (ends before max_voice_channels),
+//   - struct_size (D-91, D-240): the 1.0 layout (ends before max_voice_channels),
 //     the 1.1 layout (before max_buses), the first 1.2 layout (before
 //     file_system_root, D-102 / D-103), the 1.2-host layout (before
 //     max_voice_effects; its sizeof), the layout before 1.3 (1.2-host + stage-3

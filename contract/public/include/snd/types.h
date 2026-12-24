@@ -396,10 +396,10 @@ typedef struct snd_callbacks {
 } snd_callbacks;
 
 /* ------------------------------------------------------------------------- */
-/* Output device facts (1.3, D-221..D-226)                                    */
+/* Output device facts (1.3, D-225, D-226, D-241..D-244)                      */
 /* ------------------------------------------------------------------------- */
 /* What kind of device Sonus plays on. 0 = unknown: never guessed. Kinds, transports and
- * layouts stay < 32 (D-221). */
+ * layouts stay < 32 (D-241). */
 typedef uint32_t snd_device_kind;
 #define SND_DEVICE_KIND_UNKNOWN              0u
 #define SND_DEVICE_KIND_BUILTIN_SPEAKER      1u

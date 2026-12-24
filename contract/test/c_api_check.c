@@ -5,7 +5,7 @@
 #include "snd/physics.h"
 #include "snd/sonus.h"
 
-/* 1.3 (D-223, D-236): the new structs have the same layout in C. */
+/* 1.3 (D-243, D-236): the new structs have the same layout in C. */
 _Static_assert(sizeof(snd_output_device_info) == 184, "snd_output_device_info");
 _Static_assert(offsetof(snd_output_device_info, output_latency_seconds) == 40, "info latency");
 _Static_assert(offsetof(snd_output_device_info, change_count) == 48, "info change_count");

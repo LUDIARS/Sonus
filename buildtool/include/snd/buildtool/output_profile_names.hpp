@@ -106,7 +106,7 @@ static_assert(sizeof(kLatencyPolicies) / sizeof(kLatencyPolicies[0]) == SND_LATE
 static_assert(sizeof(kOutputStages) / sizeof(kOutputStages[0]) == SND_OUTPUT_STAGE_TELEVISION + 1u);
 static_assert(DenseInValueOrder(kDeviceKinds) && DenseInValueOrder(kTransports) && DenseInValueOrder(kSpeakerLayouts) &&
               DenseInValueOrder(kSpatialModes) && DenseInValueOrder(kLatencyPolicies) && DenseInValueOrder(kOutputStages));
-// Mask columns hold one bit per value (OPRF.kindMask / transportMask / layoutMask, D-221: values < 32).
+// Mask columns hold one bit per value (OPRF.kindMask / transportMask / layoutMask, D-241: values < 32).
 static_assert(SND_DEVICE_KIND_VIRTUAL < 32u && SND_DEVICE_TRANSPORT_VIRTUAL < 32u && SND_SPEAKER_LAYOUT_OTHER < 32u);
 
 // Value of `name` in table `t` (exact, case-sensitive match); false if the name is not in the table.

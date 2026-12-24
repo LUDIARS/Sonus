@@ -158,6 +158,8 @@ SpatialResult SpatialPreview::Compute(std::uint32_t outCh, std::uint32_t srcCh, 
       const float maxD = MaxDistance();
       r.beyondMaxDistance = maxD > 0.0f && dist > maxD;
       r.distanceGain = r.beyondMaxDistance ? 0.0f : 1.0f / (dist > 1.0f ? dist : 1.0f);
+      // The engine's fade over [0.8, 1] x maxDistance (sys_dsp.cpp kMaxDistanceFadeStart).
+      if (maxD > 0.0f && dist > 0.8f * maxD) r.distanceGain *= std::clamp((maxD - dist) / (0.2f * maxD), 0.0f, 1.0f);
       linear *= r.distanceGain;
     }
     const std::vector<CurvePoint> lp = DistanceCurve(CurveTarget::Lowpass);

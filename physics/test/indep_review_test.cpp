@@ -83,8 +83,9 @@ SND_TEST(IndepReview, Defect_TimedOutEntryIsEvictedInsteadOfTimedOut) {
   SND_CHECK_EQ(st.tracking_started, 2u);
 }
 
-// Defect (9.2 / decision D): the volume is weight / (w1 + w2). Two finite, valid weights
-// whose sum overflows float give 0 instead of 0.5 (sw.weight / sum with sum = inf).
+// Defect (9.2 / decision D): the weight is w / (w1 + w2). Two finite, valid weights whose
+// sum overflows float gave 0 instead of 0.5 (sw.weight / sum with sum = inf). Volume:
+// the built-in curve sqrt(0.5).
 SND_TEST(IndepReview, Defect_FootstepHugeWeightsOverflow) {
   Fx f;
   SND_REQUIRE(f.Ok());
@@ -92,7 +93,7 @@ SND_TEST(IndepReview, Defect_FootstepHugeWeightsOverflow) {
   SND_CHECK_EQ(snd_phys_play_footstep(f.phys, snd_emitter_handle{0}, 0, w, 2, SND_MOTION_RUN), SND_OK);
   SND_REQUIRE_EQ(f.rec.Count(SND_PHYSICS_RECORD_PLAY), 2u);
   for (const Rec& r : f.rec.Of(SND_PHYSICS_RECORD_PLAY)) {
-    SND_CHECK_NEAR(r.r.volume, 0.5f, 1e-6);
+    SND_CHECK_NEAR(r.r.volume, std::sqrt(0.5f), 1e-6);
     SND_CHECK_NEAR(r.Param(P(SND_PHYSICS_PARAM_SURFACE_WEIGHT_NAME)), 0.5f, 1e-6);
   }
 }

@@ -1,5 +1,7 @@
 # FINAL design: device-adaptive audio for Sonus (task spec 3.1-3.4)
 
+**Decision numbers renumbered (2026-12-24).** When main (dd91f2f) was merged into the work branch, this task's decisions D-220..D-224 in `spec/interface/CONTRACTS.md` collided with main's D-220 (Web Audio output) and D-221..D-224 (impact sounds), so they became D-240..D-244 (D-220 -> D-240 contract version 1.3, D-221 -> D-241 device kinds, D-222 -> D-242 speaker layout, D-223 -> D-243 device info, D-224 -> D-244 device callback; D-225..D-239 unchanged). The renumbering was done outside `spec/handoff/device-adaptive-audio/` (code, tests, design documents, the contract document). The documents in this directory are records of when they were written: every D-220..D-224 written before the merge (head 22890e4, 2026-12-24 06:21 UTC) keeps the old number. Read them with the mapping above.
+
 Repo `/home/user/ludiars/sonus`, base 979a121 (= origin/main). Every implementer reads this file plus one `wp/WP-nn-*.md` brief.
 Paths are repo-relative. `path:line` was read at 979a121; **re-check line numbers before editing**. "unverified" = not checked here.
 Rules of the house: README.md, `spec/architecture/design.md` (Japanese), `spec/interface/CONTRACTS.md` (frozen contract, decisions D-xx).

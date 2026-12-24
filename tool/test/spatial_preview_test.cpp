@@ -24,8 +24,12 @@ SND_TEST(SpatialPreview, InverseDistanceMaxDistanceAndCone) {
   SND_CHECK(!r.volumeCurve);
   p.MoveEmitter(0, 0.5f);  // inside 1 m: gain 1
   SND_CHECK_NEAR(p.Compute().linearGain, 1.0, 1e-6);
-  p.MoveEmitter(30, 40);  // 50 m = maxDistance: not beyond
-  SND_CHECK_NEAR(p.Compute().linearGain, 0.02, 1e-6);
+  p.MoveEmitter(24, 32);  // 40 m = 0.8 x maxDistance: the fade starts, still 1/40
+  SND_CHECK_NEAR(p.Compute().linearGain, 0.025, 1e-6);
+  p.MoveEmitter(30, 40);  // 50 m = maxDistance: not beyond, faded out to 0
+  r = p.Compute();
+  SND_CHECK(!r.beyondMaxDistance);
+  SND_CHECK_NEAR(r.linearGain, 0.0, 1e-6);
   p.MoveEmitter(30, 41);
   r = p.Compute();
   SND_CHECK(r.beyondMaxDistance && r.linearGain == 0.0f);

@@ -22,3 +22,6 @@ compile_commands.json
 # Anatomia: analysis caches (only the layer declaration is tracked)
 /.anatomia/*
 !/.anatomia/layers.json
+
+# Anatomia / Revisor run logs (written into the checkout under review)
+/logs/

@@ -8,8 +8,11 @@ if(MSVC)
   # cl and clang-cl. /utf-8: sources are UTF-8. /permissive-: standard conformance.
   # /Zc:__cplusplus /Zc:preprocessor: standard __cplusplus value and preprocessor.
   # /wd4324: padding from alignas is intended (cache-line separation).
-  set(SND_C_WARNINGS   /W4 /utf-8 /wd4324)
-  set(SND_CXX_WARNINGS /W4 /utf-8 /wd4324 /permissive- /Zc:__cplusplus)
+  # /wd4127: "conditional expression is constant". The tests check layout and contract
+  # constants at run time on purpose (SND_CHECK(offsetof(...) < n), C's `if` in the C API
+  # check); cl of VS 2022 (14.4x) reports those under /W4 and /WX fails the build.
+  set(SND_C_WARNINGS   /W4 /utf-8 /wd4324 /wd4127)
+  set(SND_CXX_WARNINGS /W4 /utf-8 /wd4324 /wd4127 /permissive- /Zc:__cplusplus)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # cl only: clang-cl already has a conforming preprocessor and rejects the flag.
     list(APPEND SND_CXX_WARNINGS /Zc:preprocessor)

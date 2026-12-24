@@ -9,9 +9,10 @@
 - バンク形式: [`spec/interface/bank-format.md`](spec/interface/bank-format.md)
 - ライブリンク: [`spec/interface/livelink-protocol.md`](spec/interface/livelink-protocol.md)
 
-現在は **段階0「契約の凍結」** が終わった状態。公開 API・内部 IF・テーブルスキーマ・コマンド・バンクとライブリンクの
-形式は宣言まで、モック（無音デバイス、メモリ FS、決定論ジョブ）とテスト枠組みは実装まで済んでいる。
-各モジュールの本体は段階1以降に並列で実装する（設計書 15.1）。
+契約は版 1.3。設計書 15.1 の段階0〜6（契約の凍結、基盤、コア、カバレッジ、音楽と物理、ツール、拡張）を実装し、
+段階7 の並列セッション（A: physics、B: カバレッジ、C: ツール、D: Source・DSP の拡張）を `main` に統合した。
+出力バックエンドは ALSA、WASAPI、Core Audio、Web Audio（Emscripten）。各段階の決定は `CONTRACTS.md`、
+受け入れの記録は `spec/interface/acceptance/`、最新の検証結果は `spec/handoff/verify-2026-12-09-windows.md`。
 
 ### 出力機器への自動調整（契約 1.3）
 
@@ -25,6 +26,8 @@
 できないこと・確かめていないこと（くわしくは `spec/interface/acceptance/device-adaptive-audio.md`）:
 
 - Linux の既定の機器（PulseAudio / PipeWire 経由）とアナログ出力は「不明」になる（ヘッドホン端子の状態は読まない）。
+- Web（Emscripten）では、ブラウザが出力先の機器を教えないので、種類・接続・配置・名前はいつも「不明」になる。Web Audio の
+  バックエンドが動いている間は、ゲームが機器を報告することもできない（手動の選択 `snd_select_output_profile` は使える）。
 - Android はバックエンドが無い。ホストが `AudioDeviceInfo` の値を `snd_report_output_device` で渡したときだけ分かる。
 - Bluetooth の形（ヘッドホンかスピーカーか）が分からず `BLUETOOTH` になるもの: iOS の A2DP と Bluetooth LE、Android の A2DP、
   macOS の Bluetooth の機器すべて。macOS / iOS / Linux の USB の機器は、何がつながっていても `EXTERNAL_DAC`。
@@ -110,6 +113,8 @@ SND_RT_ABORT=1 ./build/core/test/core_test                 # 最初の RT 違反
 | `SND_DEVICE_TEST_INDEX=<k>` | 列挙の k 番目（`device_index` = k）と、その id（`deviceName`）でも鳴らす |
 | `SND_DEVICE_TEST_EXCLUSIVE=1` | Windows: WASAPI の排他モードでも鳴らす |
 
+**Web（Emscripten）**: AudioWorklet で鳴らす（`CONTRACTS.md` D-220）。全オブジェクトを `-pthread` で作り、ページを COOP `same-origin` + COEP `require-corp` で配る。ブラウザは利用者の操作まで音を止めるので、ゲームは入力処理の中から `snd::platform::ResumeWebAudio()`（`snd/platform/web_audio.hpp`）を呼ぶ。
+
 **Linux（ALSA）**: `libasound2-dev`（Debian / Ubuntu）か `alsa-lib-devel`（Fedora）を入れると ALSA が有効になる。
 ALSA のテスト `platform_alsa_test` はサウンドカード無しで動く（テスト内で定義した `null` / `file` PCM を使う）。
 
@@ -118,19 +123,27 @@ cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --
 SND_DEVICE_TEST=1 ./build/platform/test/platform_device_play_test        # "default" PCM で鳴らす
 ```
 
-**Windows（WASAPI）**: clang（LLVM の `clang++`、GNU 形式のドライバ）か MinGW-w64 の gcc でビルドする。警告の設定
-（`cmake/SonusOptions.cmake`）は MSVC の `cl` / `clang-cl` にも対応している（`/W4`、`SND_WERROR` で `/WX`）が、
-`cl` / `clang-cl` での実際のビルドはまだ確かめていない（このリポジトリで確かめたのは MinGW-w64 でのコンパイルだけ）。リンクするシステムライブラリは
-`ole32` と `avrt`。テスト枠組みの `rt_hooks_new.cpp` が `std::aligned_alloc` を使うため、Windows では今のところ
-全テストはビルドできない。出力の確認はテストを 1 つだけビルドする:
+**Windows（WASAPI）**: MSVC（`cl`）と clang-cl でビルド・テストできる（`cmake/SonusOptions.cmake` が MSVC 形式の
+警告を設定する）。リンクするシステムライブラリは `ole32` と `avrt`。開発者コマンドプロンプト（`vcvars64.bat`）で、
+clang-cl を使うときは LLVM の `bin` を `PATH` に入れてから:
 
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
-cmake --build build --target platform_device_play_test
-set SND_DEVICE_TEST=1 && build\platform\test\platform_device_play_test.exe
-set SND_DEVICE_TEST_CHANGE=20 && build\platform\test\platform_device_play_test.exe --filter Change
-set SND_DEVICE_TEST_EXCLUSIVE=1 && build\platform\test\platform_device_play_test.exe --filter Exclusive
+```bat
+git submodule update --init third_party/opus
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake --build build && ctest --test-dir build --output-on-failure
+set SND_DEVICE_TEST=1 && build\platform	est\platform_device_play_test.exe
+set SND_DEVICE_TEST_CHANGE=20 && build\platform	est\platform_device_play_test.exe --filter Change
+set SND_DEVICE_TEST_EXCLUSIVE=1 && build\platform	est\platform_device_play_test.exe --filter Exclusive
 ```
+
+- 確認済み: MSVC 14.52（Visual Studio 2026）、clang-cl 22・23。MSVC 14.29（Visual Studio 2019）はライブラリは通るが、
+  テストのうち 10 ファイルが古い `cl` の警告（C4127 ほか）と `/WX` で止まる。テストまで回すなら 14.52 以上か clang-cl を使う。
+- POSIX 専用のヘッダを使うテスト（`unistd.h`、`pthread.h` など）は Windows では CTest で Skipped になる（configure 時に一覧を出す）。
+- `api_host_fs_test` はシンボリックリンクを作る。Windows の「開発者モード」が無効で管理者でもない場合は作れずに失敗する
+  （`FAILED: d.linksOk`）。開発者モードを有効にするか、管理者のシェルで実行する。
+- 上の MSVC / clang-cl の確認は、契約 1.3（出力機器への自動調整）を取り込む前の `main` のもの。1.3 を含む木は、Windows 向けには
+  MinGW-w64 の gcc でのクロスコンパイルだけを確かめた（`-DSND_WERROR=OFF`。ライブラリとコマンドラインの道具はリンクできる。
+  テストの実行ファイルは `_set_abort_behavior` が無くてリンクできず、動かしていない）。`cl` / `clang-cl` ではまだビルドしていない。
 
 **macOS（Core Audio）**: Xcode のコマンドラインツールの clang で。フレームワーク `AudioToolbox`、`CoreAudio`、`CoreFoundation`
 をリンクする。ワークグループは macOS 11 以降。
