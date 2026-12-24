@@ -243,3 +243,33 @@ After merging the other sessions' commits (94302fe) I rebuilt both and ran the t
 `jobs` or `indep_final`: gcc Debug `100% tests passed, 0 tests failed out of 70`; tool-core `99% tests passed, 1 tests
 failed out of 156`: `physics_indep_final` at `indep_final_test.cpp:474`, the known failure of `STATUS.md` section 5; alone
 5 of 5 pass. The commits merged after that change only comments and documents; they were built, not tested again.
+
+## 8. First pass with main merged in (22890e4, 2026-12-24)
+
+Not the run on the final head; that one follows.
+
+| Configuration | Build | Last line of ctest (`-j4`) |
+| --- | --- | --- |
+| clang 18, address + undefined | 0 warnings | `100% tests passed, 0 tests failed out of 368` |
+| clang 18, thread | 0 warnings | `99% tests passed, 1 tests failed out of 368` |
+
+- **The thread-sanitizer link**: everything links. main's change to `rt_hooks_new.cpp` is in the Windows branch only, its
+  change to `SonusOptions.cmake` in the MSVC warning options only. All 365 links have `-shared-libsan` and the rpath.
+- **main's own tests**: `physics_impact_test`, `platform_web_audio_backend_test`, `buildtool_build_locale_posix_test`,
+  `buildtool_json_locale_posix_test`, `buildtool_build_edge_posix_test` and `api_host_fs_symlink_test` pass in both.
+- **The failure**: `api_indep_host_fs_test`, `IndepHostFs.LinkSwapNeverReadsOutside`, `indep_host_fs_test.cpp:319`,
+  `inside > 0` ("inside 0, refused 3000, outside 0"). No sanitizer report. The file is unchanged since 979a121. `STATUS.md`
+  section 5 lists this binary for another check (`:354`), not for this one.
+  - Cause: a second thread swaps a link between a file inside and one outside the root, while the main thread opens it
+    3000 times, a fixed number. If the swapping thread is not scheduled during these opens and the link points outside,
+    every open is refused, correctly, and `inside` stays 0. The security check of the test (`secret == 0`) held in every
+    run.
+  - Measured, this test alone; "load" is 16 at a time on 4 cores:
+
+    | Build | Quiet | Load | One core |
+    | --- | --- | --- | --- |
+    | clang thread | 0 of 40 fail | 9 of 200 | 5 of 100 |
+    | gcc Debug | 0 of 40 | 0 of 200 (`inside` down to 1) | 0 of 100 (down to 1) |
+
+    All 14 failures are "inside 0, refused 3000, outside 0", none with a race report. The whole binary alone: 20 of 20.
+  - Not changed.
