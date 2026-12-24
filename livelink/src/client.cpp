@@ -837,6 +837,11 @@ std::uint32_t Client::CopyStreams(StreamInfo* out, std::uint32_t capacity, std::
   return n;
 }
 
+void Client::SetNextSeqForTesting(std::uint32_t next) noexcept {
+  base::LockGuard g(impl_->mutex);
+  impl_->seqOut = next;
+}
+
 ClientSequences Client::Sequences() const noexcept {
   base::LockGuard g(impl_->mutex);
   return impl_->seqs;

@@ -2,7 +2,7 @@
 
 - 依頼: 2026-12-01「利用者の音響設備を自動検知してゲーム内の設定を自動調整したい」（機器適応オーディオ）
 - 対象: ブランチ `claude/review-and-implement-ane3jd`（GitHub の PR #17）、基準 979a121（この作業を始めた時点の main）
-- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。最後の確かめは 011c3aa（統括と独立テストのコミットを取り込んだあとの先頭。そのあとのコミットは文書だけ）。3 節の各行にもコミットを書く
+- 報告したコミット: 12 の報告の時点ではコードは 2cf6b7c。最後の差分全体への反証のあとの直しのコードは e609b2f（ブランチでは 7ad4242 の中）。追加の項目 20 は 19cd499（ブランチでは 11fe712 の中）。2 回目の直し（項目 21〜35）はコードとテストが 693469d（4cef9e6 の中）、文書とコメントが 8924e04、テストだけの dff1aa8、コメントだけの 01baf38。追加の項目 36〜41 はテストの分け方が c5f3596、コメントと文書が 1b99051。最後の確かめは 8ce9dc1（gcc Debug・ツール込み・Praesidium）と 011c3aa（ほかの構成。違いはコメントとツールのテストの分け方だけ）。そのあとのコミットは文書だけ。3 節の各行にもコミットを書く
 - 日付: 2026-12-05（最後の直しの分は 2026-12-23）
 - 確かめた環境: Linux（x86-64、4 コア、コンテナの中で root）、gcc 13.3、clang 18、MinGW-w64 の gcc 13（Windows 向けのコンパイルだけ）。
   サウンドカードは無い。Windows・macOS・iOS・Android の機械は無い。32 ビットのビルドと実行はしていない（未確認）。
@@ -86,7 +86,7 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | 4 | 機器ごとのプロファイル（スナップショットを含む） | 組み込みはスナップショットを持たない。バンクの行はスナップショットを指せる | スナップショットはプロジェクトのバスを指すバンクの行（D-227） | — |
 | 5 | サラウンドの機器では後方へ配置する | 条件つき。4 / 6 / 8 チャンネルで作ったときだけ。照会して作り直す手順（README） | 描画のチャンネル数は `snd_create` で決まる（D-232、O14） | 作る前の照会か自動の作り直しを足す |
 | 6 | バイノーラル | `IDspEffect` ではなく core の描画段 | エフェクトの IF は方向を受け取れない（D-237） | — |
-| 7 | HRTF | データを使わない。データ不要のモデル | HRTF のデータは持ち込まない（D-236、O10）。耳介の反射の係数の出どころは O18（未確認。オーナーが 2026-12-23 に値を残すと決めた） | Structor を通して HRTF のデータを持ち込む |
+| 7 | HRTF | データを使わない。データ不要のモデル | HRTF のデータは持ち込まない（D-236、O10）。耳介の反射の係数の出どころは O18、頭の影の式の 3 つの数（1.05 / 0.95 / 1.2）は O22（どちらも原著は未確認、Structor の審査の記録は無い。オーナーが値を残すと決めた。2026-12-23 と 2026-12-24）。この作業の記録にほかの外の出どころの名は無い（別に確かめてはいない） | Structor を通して HRTF のデータを持ち込む |
 | 8 | 外部の値は Lorica で検査する（依頼の 5 節） | Lorica を足していない。境界の小さな純関数で検査 | 依存表は凍結、サードパーティは libopus だけ（D-56、O12） | 依存表と D-56 を変えて Lorica を足す |
 | 9 | （コマンド） | コマンド種別を足さず予約欄の variant | 1.2 の core が知らない variant を捨てる（D-229） | — |
 | 10 | 機器の種類を見分ける | 形を推測しない。Bluetooth（A2DP / LE）と USB は `BLUETOOTH` / `EXTERNAL_DAC`、自動ではバイノーラルにしない | 推測で決めない（依頼の 5 節、D-221、O5） | 組み込みの表の 1 行（`BLUETOOTH` → バイノーラル）を変える |
@@ -115,10 +115,10 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 | --- | --- | --- | --- | --- |
 | 03 のテスト | 03 は「新しいテストは無い」 | OS の型が要らない判断を Linux でコンパイルできるヘッダの純関数にし、`platform_os_glue_logic_test` を足した | この環境で確かめられる範囲を広げる | — |
 | Apple の「失った」状態（03） | — | 失っている間は CHANGED も公開もしない。開き直し / 初期化し直しに成功したときだけ、公開 → CHANGED → 再開。iOS で媒体のサービスを失っている間の理由 7 は何も出さない。iOS は媒体のサービスを失うたびに LOST（979a121 と同じ。macOS は繰り返さない） | S2、D-62 の決まりを厳しいほうで | — |
-| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する。(a) macOS: 機器を失っている間、形式の枝は CHANGED を出さない。(b) iOS: 媒体のサービスを失っている間、経路の変化では何も出さず、何も公開しない（979a121 では理由 1・2・4・8 とチャンネルの切り替えで CHANGED、理由 7 で LOST）。(c) macOS（既定に従うとき）と iOS: 初期化し直し（Reconfigure）に失敗したあと、同じチャンネル数の変化でもユニットを初期化し直す（成功: CHANGED と再開。失敗: もう一度 LOST。979a121 では CHANGED を出し、ユニットは止まったまま）。(d) iOS: 割り込みが ShouldResume で終わったときと、割り込みのあとの `Start()` で、機器を失っている間はユニットを起こさない（RESUMED は出す。機器が戻ったときに起こす）。失っていないときは、ユニットを起こし、起こせたときだけ SUSPENDED を終えて RESUMED を出す（起こせなければ何も出さず、`Start()` は false）。ただし割り込みの終わりで、アプリが再生を求めていないとき（`Start()` の前、または `Stop()` のあと）は、ユニットを起こさずに RESUMED を出す（979a121 と同じ）。（979a121 では失っていてもユニットを起こし、割り込みの終わりでは起こせなくても RESUMED を出した。最後の差分全体への反証の platform-4） | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した。(d) はコードの「失った機器は戻ったときに始める」に合わせた | 戻す |
+| 979a121 から変えた動き（03） | — | iOS で理由 7 とチャンネル数の変化が重なると CHANGED でなく LOST。macOS で選んだ機器のとき、既定の変化とまとめて届いた形式の変化を捨てない（R-5）。macOS は機器を読む前に通知を登録する。(a) macOS: 機器を失っている間、形式の枝は CHANGED を出さない。(b) iOS: 媒体のサービスを失っている間、経路の変化では何も出さず、何も公開しない（979a121 では理由 1・2・4・8 とチャンネルの切り替えで CHANGED、理由 7 で LOST）。(c) macOS（既定に従うとき）と iOS: 初期化し直し（Reconfigure）に失敗したあと、同じチャンネル数の変化でもユニットを初期化し直す（成功: CHANGED と再開。失敗: もう一度 LOST。979a121 では CHANGED を出し、ユニットは止まったまま）。(d) iOS: 割り込みが ShouldResume で終わったときと、割り込みのあとの `Start()` で、機器を失っている間はユニットを起こさない（RESUMED は出す。機器が戻ったときに起こす）。ただし Sonus が管理するセッションでは、どちらの呼び出し元も先にセッションを `Reactivate()` し、それが失敗すると何も出さずに戻る（SUSPENDED のまま。`Start()` は false）。RESUMED を出すのは、セッションを起こし直せたときだけ。失っていないときは、ユニットを起こし、起こせたときだけ SUSPENDED を終えて RESUMED を出す（起こせなければ何も出さず、`Start()` は false）。ただし割り込みの終わりで、アプリが再生を求めていないとき（`Start()` の前、または `Stop()` のあと）は、ユニットを起こさずに RESUMED を出す（979a121 と同じ）。（979a121 では失っていてもユニットを起こし、割り込みの終わりでは起こせなくても RESUMED を出した。最後の差分全体への反証の platform-4） | 決まりの食い違いを厳しいほうに。R-5 は判断を表にするときに直した。(d) はコードの「失った機器は戻ったときに始める」に合わせた | 戻す |
 | `UNVERIFIED(` の印（03、最後の直し） | — | 最後の差分全体への反証のあとの直しで 7 つ足した（33 から 40）: `coreaudio_output_device.cpp:293`（読んでいる間の変化が先に足したリスナーに届く）と `:522`（作り直しの道の同じ事実）、`:492`（既定の切り替えで AUHAL の CurrentDevice がもう新しい機器を指す。O20）、`:322`・`:436`（iOS の割り込みの終わりと `Start()` の呼ぶ所）、`wasapi_endpoint_info.cpp:140`（接続先の部品の端子 0 が端点を表す）、`wasapi_notification_client.cpp:64`（「スピーカーの構成」・端子の用途の変更・名前の変更が 4 つの鍵のどれかで、開いた端点の `IMMDevice::GetId` と同じ id で届く）。5 節の表の行に場所を書いた | — | — |
 | apple-2 の直し（03）のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | macOS で機器を読む前に通知を登録する直し（apple-2）には、直しが無いと落ちるテストが無い。この決まりの例外。Apple のグルーはこの環境ではコンパイルできず、統括がブランチの外の偽の HAL で動かしただけなので、未確認のまま | Apple の SDK が無い | 実機（5.2 の `coreaudio_output_device.cpp:293` の行）で確かめる |
-| 最後の差分全体への反証のあとの直し（2026-12-05） | — | パッケージが完了したあとにコードを変えた: core-3（`core/src/output_profile.cpp` の `SameFields`: ±0 の符号だけの書き込みは切り替えにしない。07 のあと）、livelink-1（同じファイルの `RampSnapshot`: 切り替えのたびに、落ち着いていないプロファイルのスナップショットのランプを全部この切り替えの時間で引き直す。07・10 のあと）、api-2（`api/compose/device_info.cpp` の遅延の比べを「ビット列が同じか、両方 0」にする。DAZ に左右されない。05・10 のあと）、livelink-3（`livelink/src/client.cpp` の `AgeOf`: 次に出す seq も出していない seq として一番古い。10 のあと）、tooling-1（ビルドの範囲の検査を `snd/buildtool/float_conversion.hpp` に出し、ツールの `BuildFloat` が同じ範囲で断る。09・11 のあと）、tooling-2（19d の `Refresh` の行のテストを足した。コードは変えない）、platform-4（上の (d)。03 のあと）。どれにも、直しが無いと落ちるテストがある（`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md`） | 反証の指摘 | — |
+| 最後の差分全体への反証のあとの直し（2026-12-05） | — | パッケージが完了したあとにコードを変えた: core-3（`core/src/output_profile.cpp` の `SameFields`: ±0 の符号だけの書き込みは切り替えにしない。07 のあと）、livelink-1（同じファイルの `RampSnapshot`: 切り替えのたびに、落ち着いていないプロファイルのスナップショットのランプを全部この切り替えの時間で引き直す。07・10 のあと）、api-2（`api/compose/device_info.cpp` の遅延の比べを「ビット列が同じか、両方 0」にする。DAZ に左右されない。05・10 のあと）、livelink-3（`livelink/src/client.cpp` の `AgeOf`: 次に出す seq も出していない seq として一番古い。10 のあと）、tooling-1（ビルドの範囲の検査を `snd/buildtool/float_conversion.hpp` に出し、ツールの `BuildFloat` が同じ範囲で断る。09・11 のあと）、tooling-2（19d の `Refresh` の行のテストを足した。コードは変えない）、platform-4（上の (d)。03 のあと）。どれにも、直しが無いと落ちるテストがある（platform-4 では判断の関数まで。2 つの呼び出し元はこの環境のどの構成もコンパイルせず、読んだだけ（未確認）。`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md`） | 反証の指摘 | — |
 | 最後の直しのあとの追加の直し（2026-12-23） | — | 項目 20（07 のあと）: `core/src/output_profile.cpp` の `EffectiveOffset`。プレイヤーの補正が ±0 か非正規数のときは浮動小数の計算をせずビット列で決め、プロファイルの補正（float）はビット列から倍精度にする。直しが無いと clang 18 の Release で `indep_core_output_profile_test`・`core_output_profile_test`・`api_indep_output_profile_test`・`livelink_v12_record_test` が落ち、新しいテスト `CoreOutputProfile.LatencyOffsetSumDoesNotDependOnDaz` は clang 18 の Release で 46 件、gcc Debug でも 32 件落ちる（ゼロか非正規数の float のプロファイルと非正規数のプレイヤーの和を、どのコンパイラでも 0 にしていた）。2 回目の反証の直し: 項目 21（07 と最後の直しのあと）、同じファイルの分類の最後の枝で選択を持ってから `Refresh` する（符号だけの書き込みのあと、公開する `stage_amount` がセルのビット列に従う。テスト `CoreOutputProfile.SignOnlyStageAmountWriteIsPublished` と `LivelinkV12Record.SignOnlyCellWriteBeforeAMidRunRecordingReplaysTheSameState`。直しが無いと後者は 49 ブロックのうち 49 で状態が違う。gcc Debug）。項目 22（10 のあと）: `livelink/src/client.cpp` の `OutputState` と `WaitOutputState`。状態が届いた時点でその seq を出していたかを覚え、出していなかった状態は照会の答えにしない（テスト `LivelinkV12Compat.StateOfASeqNotIssuedAtArrivalNeverAnswersAQuery`、直しが無いと 3 つの場合とも落ちる。gcc Debug）。項目 23（11 のあと、979a121 からの関数）: `tool/src/document.cpp` の `JsonSameMeaning` を倍精度のビット列で比べる（DAZ の下で非正規数を 0 と読まない。`MembersTheBuildRefusesAreRewrittenNotTakenAsTheSame` の DAZ の段と `NumbersOfTheSameMeaningAreDecidedOnTheBits`、ツール込みの gcc Debug）。項目 24（11 のあと）: `tool/ui/src/output_profiles_view.cpp:38` の名前空間の別名（下の行の例外） | 反証の指摘 | — |
 | 項目 24 のテスト | 決まり: 直しには、直しが無いと落ちるテストを付ける | Tela の画面の単位（`tool/ui`）は、この環境でも CI でもどの構成もコンパイルしないので、直しが無いと落ちるテストを木に置けない。この決まりの例外（apple-2 と同じ扱い）。証拠は作業用のディレクトリでの構文だけの検査（Tela のヘッダの代わりに中身の空のヘッダを自分で置いた。Tela からは何も写していない。木には入れていない）: 直しの前は gcc 13 と clang 18 の両方で `output_profiles_view.cpp:189`・`:190`（`kMaxLatencyOffsetMs`）と `:223`（`kMaxTransitionMs`）が `snd::bank_format::check` に無いと出て、直しのあとは出ない。`tool/ui/src` のほかのファイルで Tela の名前から来ない診断は無かった（残ったものは、どれも Tela の型を使う行）。Tela のタブは「書いたがビルドしていない」まま（未確認） | Tela のヘッダがこの環境に無い | Tela のヘッダを持ち込む（Structor）か、Tela の単位を検査できる機械で確かめる |
 | 選択の入力（07） | — | 手動の選択で種類もプロファイルも 0 のときは「何もしないプロファイル」も持つ。記録のフラグに Neutral（8）を足した | 「今のものを保つ」を記録で表すため | — |
@@ -152,22 +152,24 @@ OS のコードそのもの（WASAPI・Core Audio・AVAudioSession の呼び出�
 すべて Linux、4 並列（`ctest -j4 --output-on-failure`）。**この報告を書いたセッションが自分で回した。** CI（`.github/workflows/ci.yml` の 5 つのジョブ:
 gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する。CI はツール込みの構成を作らないので、ツールのテストは CI では動かない（この表の「ツール込み」の行だけ）。
 
-**最後の先頭での結果**（2 回目の直しのあと。コマンドは下の表と同じ。結果の行はそのまま）:
+**最後の先頭での結果**（2 回目の直しと、追加の項目 36〜41 のあと。コマンドは下の表と同じ。結果の行はそのまま）:
 
 | 構成 | コミット | 結果の行（そのまま） | 数 |
 | --- | --- | --- | --- |
-| gcc 13 Debug | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 登録 363（うち無効 1）。ctest の母数 362 = 実行 361 + スキップ 1 |
-| clang 18 Debug | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 同上 |
+| gcc 13 Debug | 8ce9dc1 | `100% tests passed, 0 tests failed out of 362` | 登録 363（うち無効 1）。ctest の母数 362 = 実行 361 + スキップ 1 |
+| ツール込み（gcc） | 8ce9dc1 | `99% tests passed, 1 tests failed out of 448`。落ちたのは `dsp_indep_s7d_test`（`dsp/test/indep_convolution_test.cpp:1253` の `middle.slot == a.slot + 1u && end.slot == middle.slot + 1u`）。`STATUS.md` 5 節の「負荷で落ちることがあるテスト」の一覧にある。畳み込みはこの作業で変えていない。単独で 20 回、ctest で 1 回、どれも通った | 登録 452（うち無効 4）。ctest の母数 448 = 実行 447 + スキップ 1 |
+| ツール込み（clang 18） | 8ce9dc1 | `100% tests passed, 0 tests failed out of 448` | 同上 |
+| clang 18 Debug | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 登録 363（うち無効 1） |
 | clang 18 Release（`-O3`） | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 同上 |
 | gcc Release（`-O3`） | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 同上 |
 | アドレス + 未定義動作 | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 同上 |
 | スレッド検査 | 011c3aa | `100% tests passed, 0 tests failed out of 362` | 同上 |
-| ツール込み（gcc） | 011c3aa | `99% tests passed, 1 tests failed out of 445`。落ちたのは `physics_indep_recheck`（`IndepRecheck.NoEmitterLeakOverALongRun`、`physics/test/indep_recheck_test.cpp:274` の `f.loaded`）。`STATUS.md` 5 節の「負荷で落ちることがあるテスト」の一覧にある。physics はこの作業で変えていない。単独で 20 回、CI の条件で 20 回、ctest で 1 回、どれも通った | 登録 449（うち無効 4）。ctest の母数 445 = 実行 444 + スキップ 1 |
-| ツール込み（clang 18） | 011c3aa | `100% tests passed, 0 tests failed out of 445` | 同上 |
 | MinGW-w64（コンパイルだけ） | 011c3aa | 終了コード 0（前の版からの差分の組み立て。警告は出なかった。979a121 からある 2 件の `-Wnon-virtual-dtor` は組み立て直さなかったファイルのもの） | — |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
-どの構成も 1 回ずつ回した。回し直したのは上の 1 本だけ。その前に 01baf38（統括と独立テストの b47f28d などを取り込む前。gcc / clang の 6 構成は faa477e）で回したときは、8 構成すべてが 100 %（362 と 445）だった。
+011c3aa から 8ce9dc1 で変わったのは、ツールのテストの分け方（項目 36。ツール込みの構成だけが作る）と、コメントと文書（項目 37〜41、`sonus.h`・`types.h`・`binaural.hpp`・`coreaudio_output_device.hpp` のコメントを含む）と、統括の文書だけ。指示書が求めた gcc Debug とツール込みは 8ce9dc1 で回し直した。ほかの 5 構成と MinGW は 011c3aa の結果（コードの違いはコメントだけ）。
+011c3aa では、ツール込みの gcc で `physics_indep_recheck`（`physics/test/indep_recheck_test.cpp:274` の `f.loaded`。同じ一覧にある。単独 20 回・CI の条件 20 回で通った）が 1 回落ち、ほかは 100 %。
+その前に 01baf38（gcc / clang の 6 構成は faa477e）で回したときは、8 構成すべてが 100 %（362 と 445）だった。どの構成も 1 回ずつ回した。
 2 回目の直しで変えたバイナリの繰り返しは、`spec/handoff/device-adaptive-audio/reports/FINAL-fixer.md` の 2 回目の節に書く。
 
 以下は前の時点の記録（その時点のコミットで回したもの。最後の先頭の結果は上の表）。
@@ -183,7 +185,7 @@ gcc-debug、clang-debug、asan-ubsan、tsan、no-opus）は統括が起動する
 | gcc Release（`-O3`） | `-B build-rel -DCMAKE_BUILD_TYPE=Release` | `100% tests passed, 0 tests failed out of 358`（e609b2f） | 同上 |
 | ツール込み | `-B build-tool -DSND_BUILD_TOOL_CORE=ON` | `100% tests passed, 0 tests failed out of 440`（e609b2f） | 登録 444（うち無効 4）。ctest の母数 440 = 実行 439 + スキップ 1 |
 | MinGW-w64（Windows 向け、コンパイルだけ） | `FINAL.md` 4 節の `[mingw]`、`--target sonus_platform sonus` | 終了コード 0（7ad4242）。警告は 979a121 からある `wasapi_notification_client.hpp:26` の `-Wnon-virtual-dtor` の 2 件だけ。動かしてはいない | テストは作らない（`SND_BUILD_TESTS=OFF`） |
-| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない（未実行）。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20（下の表）。最後の先頭では `100% tests passed, 0 tests failed out of 362`（011c3aa、上の表） | 同上 |
+| clang 18 Release（`-O3`） | `-B build-crel -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18` | e609b2f では回していない（未実行）。統括が 2cf6b7c（同じ形の `EffectiveOffset`）で回すと 6 本が落ちた（`STATUS.md` 5 節「clang 18 の Release で落ちるテスト」）。直しは追加の項目 20（下の表）。最後の先頭の表では `100% tests passed, 0 tests failed out of 362`（011c3aa） | 同上 |
 | MSVC / clang-cl | — | 未実行（この環境に無い） | — |
 
 追加の項目 20（clang 18 の Release で、公開する遅延の補正が FTZ / DAZ に左右されていた。`core/src/output_profile.cpp` の `EffectiveOffset`、19cd499。
@@ -238,11 +240,11 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 
 ほかの確かめ（指示書 5 節、先頭で）:
 
-- `git diff --stat 979a121`: 334 ファイル（最後の先頭 011c3aa で数え直した。2cf6b7c では 315）（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
+- `git diff --stat 979a121`: 339 ファイル（最後の先頭 8ce9dc1 で数え直した。2cf6b7c では 315）（`.anatomia`、`.github`、`README.md`、`api`、`bank`、`buildtool`、`contract`、`core`、`dsp`、`livelink`、`platform`、
   `praesidium.json`、`spec`、`tests`、`tool`）。計画の外のディレクトリは無い。
 - 凍結ヘッダで 979a121 から消えた・変わった行は 10 行（`git diff 979a121 -- contract/public contract/internal | grep -E '^-[^-]'`）。`STATUS.md` 5 節の 10 行と同じ。12 は凍結ヘッダを変えていない。
-- `praesidium.json`: 単位 206（011c3aa。2cf6b7c では 197）、重複なし、無いファイルを指す単位なし。
-- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 190 本、最後の先頭 011c3aa で数え直した。2cf6b7c では 177 本、12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
+- `praesidium.json`: 単位 209（8ce9dc1。2cf6b7c では 197）、重複なし、無いファイルを指す単位なし。
+- 新しいパスはどれも `spec/domains/*.domain.json` のどれかに当たる（979a121 から足したファイル 195 本、最後の先頭 8ce9dc1 で数え直した。2cf6b7c では 177 本、12 の反証の時点 69964bd では 170 本）。`.anatomia/layers.json` に
   `buildtool/test/data/sample/outputProfiles/*` がある。
 - `grep -rn "NOT_IMPLEMENTED" api/compose/c_api_*.cpp` は空。
 - `CONTRACTS.md`: 冒頭の版は 1.3 / 2.2 / 1.2、`## 契約 1.3（出力機器の検知と自動調整）での決定` はファイルの終わりの 2 段目の節、7 節に段階 7 から移した行と 1.3 の
@@ -256,18 +258,19 @@ Apple のグルー（`platform/src/apple/coreaudio_output_device.cpp`）: Apple 
 Revisor 89ebdab の Praesidium を `--base 979a121` で、コミットのきれいな写し（`git worktree add --detach`）に対して回した（指示書の `--base origin/main` は使わない。
 main が 979a121 の先へ進んだため）。
 
-**最後の先頭の本当の実行**（011c3aa のきれいな写し。そのあとのコミットは文書だけ）。結果の行（そのまま）:
+**最後の先頭の本当の実行**（8ce9dc1 のきれいな写し。そのあとのコミットは文書だけ）。結果の行（そのまま）:
 
 ```
-{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":2488}
+{"tool":"Praesidium","version":1,"status":"error","findings":[],"checks":[],"reason":"inspection incomplete: check repository files, limits and praesidium.json","durationMs":3048}
 ```
 
-原因は下と同じ（Tela のヘッダがこの環境に無い）。**Praesidium は passed ではない（未確認のまま）。**
+原因は下と同じ（Tela のヘッダがこの環境に無い）。**Praesidium は passed ではない（未確認のまま）。** 解析の前で止まるので、この行には `terminated` も `native.configuration-required` も無い。
 
-**最後の先頭の、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じ: 011c3aa のコードに、Tela の画面のファイルを 7ea2f76 に戻し、
-`praesidium.json` から 7ea2f76 に無かった Tela の単位 6 本を外した写しを、写しの中でコミットした 36cdf1f、push していない）:
-`status` passed、指摘 0、検査 218 本が通った、`nativeUnits` 218、`nativeScope` changed、`durationMs` 962473。`coverage.nativeNotAnalyzed` は下と同じ 7 本
-（Windows と Apple の単位）。ほかのテストを回していないときに回した。01baf38 の同じ作り方の写し（8e358b2）では passed、214 本だった。
+**最後の先頭の、Tela の単位を除いた参考の実行**（passed には数えない。作り方は下と同じ: 8ce9dc1 のコードに、Tela の画面のファイルを 7ea2f76 に戻し、
+`praesidium.json` から 7ea2f76 に無かった Tela の単位 6 本を外した写しを、写しの中でコミットした c782d37、push していない）:
+`status` passed、指摘 0、検査 221 本がすべて passed（`terminated` も `native.configuration-required` も無い。分けた 4 つのツールのテストの単位も passed）、`nativeUnits` 221、`nativeScope` changed、
+`durationMs` 1024996。`coverage.nativeNotAnalyzed` は下と同じ 7 本（Windows と Apple の単位）。ほかのテストを回していないときに回した。
+前の時点の同じ作り方の写し: 011c3aa（36cdf1f）は passed・218 本、01baf38（8e358b2）は passed・214 本。011c3aa の本当の実行は `error`（durationMs 2488）。
 
 以下は前の時点の記録。
 
@@ -384,7 +387,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | 媒体のサービスを失う → リセットの前に経路が変わる → リセット | 失っている間は何も出ない。リセットのあと公開、CHANGED | 未確認 |
 | 経路の変化でチャンネルの切り替えに失敗（LOST）→ 同じチャンネル数の経路の変化 | 初期化し直し、公開、CHANGED、再生。そのあとの経路の変化もまた公開される | 未確認 |
 | 出力が複数 | MULTIPLE_OUTPUTS（5 つ以上なら UNKNOWN） | 未確認 |
-| 割り込み（電話など）が ShouldResume で終わる、媒体のサービスを失っている間に終わる、割り込みのあとにアプリが `Start()` を呼ぶ（`UNVERIFIED(not built: no Apple SDK here)`、`coreaudio_output_device.cpp:322`・`:436`。判断は `IosResumePlan`、`platform_os_glue_logic_test` の `IosResumeAfterInterruption`） | 失っていなければユニットを起こし、起きたら RESUMED（起きなければ何も出さず SUSPENDED のまま）。アプリが再生を求めていないときの割り込みの終わりは、起こさずに RESUMED。失っている間はユニットを起こさずに RESUMED、機器が戻ったときに起こす | 未確認 |
+| 割り込み（電話など）が ShouldResume で終わる、媒体のサービスを失っている間に終わる、割り込みのあとにアプリが `Start()` を呼ぶ（`UNVERIFIED(not built: no Apple SDK here)`、`coreaudio_output_device.cpp:322`・`:436`。判断は `IosResumePlan`、`platform_os_glue_logic_test` の `IosResumeAfterInterruption`） | Sonus が管理するセッションでは、まずセッションを起こし直す（失敗したら何も出さず SUSPENDED のまま、`Start()` は false）。そのあと、失っていなければユニットを起こし、起きたら RESUMED（起きなければ何も出さず SUSPENDED のまま）。アプリが再生を求めていないときの割り込みの終わりは、起こさずに RESUMED。失っている間はユニットを起こさずに RESUMED、機器が戻ったときに起こす | 未確認 |
 | `AVAudioSessionPort*` の名前と使える版（`UNVERIFIED(AVAudioSessionPort* names and availability)`・`UNVERIFIED(not built: no Apple SDK here): FillRoute`、`ios_audio_session.mm:48`・`:77`。`UNVERIFIED(AVAudioSessionPort set)`、`device_kind.cpp:397`） | SDK と一致 | 未確認 |
 | `channelLabel` の型（`UNVERIFIED(AVAudioSessionChannelDescription.channelLabel is a Core Audio AudioChannelLabel)`、`ios_audio_session.mm:91`） | Core Audio の AudioChannelLabel | 未確認 |
 | `.mm` が `-fobjc-arc -Wall -Wextra -Werror` でコンパイルできる、`@available` の経路 | 通る | 未確認 |
@@ -456,7 +459,7 @@ README の「出力機器の種類の確認（実機）」の表。
 - 遅れたチャンクの保留が解けるときの小さな段差は main のパンでも起きるが、バイノーラルでは 1.4 倍ほど大きい（06 の反証の結果。D-237）。
 - 仮想スピーカーの経路では `snd_binaural_info` の `voice_limit`・`voices_binaural`・`voices_full` は 0（ボイス単位のバイノーラルは動かない。D-237）。
 
-### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15、12 で足した O16、最後の反証で足した O17〜O20。どれも既定のまま）
+### 6.2 オーナーに決めてほしいこと（`FINAL.md` 6 節の O1〜O15、12 で足した O16、最後の反証で足した O17〜O20、独立テストの最終報告から足した O22。どれも既定のまま。O21 は統括の扱い）
 
 | # | 決めること | 既定（今のコード） |
 | --- | --- | --- |
@@ -480,6 +483,7 @@ README の「出力機器の種類の確認（実機）」の表。
 | O18 | バイノーラルの耳介の反射の係数（`dsp/include/snd/dsp/binaural.hpp` の rho・A・B・D と時間の基準 44.1 kHz）が Brown & Duda（1998）の耳介のモデルの値と同じらしいこと（二次資料で 5 行のうち 2 行を照合、原著は未確認） | 値は変えない。出どころ（原著との照合）は **未確認**。オーナーが 2026-12-23 に、出どころを書いたうえでこの値を残すと決めた（Structor の審査の記録は無い） |
 | O19 | iOS / macOS で CHANGED のあとにユニットを起こし直す 3 か所（`ReinitAndAnnounce`、iOS の媒体のリセットのあとの作り直し、macOS の作り直し）が `StartUnit` の失敗を捨てる（音が出ないまま LOST も出ない。979a121 から） | 変えない |
 | O20 | macOS で既定の出力が変わったとき、新しい機器を DefaultOutput の AUHAL の `CurrentDevice` から読む（OS の順序に頼る。確かめていない） | コードは変えず、`UNVERIFIED(` の印（`coreaudio_output_device.cpp:492`）と 5.2 の行を足した |
+| O22 | バイノーラルの頭の影の式の 3 つの数（`dsp/include/snd/dsp/binaural.hpp` の `kShadowAlphaBase` / `kShadowAlphaDepth` / `kShadowAlphaFreq` = 1.05 / 0.95 / 1.2）が Brown & Duda（1998）の構造モデルの式の数であること（二次資料が伝えるもの。原著は未確認） | 値は変えない。オーナーが 2026-12-24 に O18 と同じ扱い（出どころを書いて残す）と決めた（Structor の審査の記録は無い） |
 
 ほかに 2.2 の表（版、Bluetooth、`TYPE_BLE_HEADSET`、Lorica、仮想スピーカーの音量、出力段の超過、A-1、`change_count`、履歴、CI の直し、
 このディレクトリ、提出の形）、main（608b615）を取り込むか（2.3）と、Praesidium と Tela の扱い（4 節）。

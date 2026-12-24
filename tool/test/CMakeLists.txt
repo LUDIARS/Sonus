@@ -26,7 +26,8 @@ endforeach()
 # The preview engine and the replay host are in Sonus::tool_preview (tool/preview).
 set(_tool_live_link sonus_tool_preview ${_tool_core_test_link})
 foreach(_t live_preview_test live_sync_test live_revert_test profiler_streams_test replay_test
-        live_concurrency_test live_v10_test output_profile_editor_test output_profile_router_test
+        live_concurrency_test live_v10_test output_profile_editor_test output_profile_resolve_test
+        output_profile_live_test output_profile_live_columns_test output_profile_router_test
         output_profile_values_test)
   _snd_tool_test(${_t} "${_tool_live_link}")
 endforeach()
@@ -35,6 +36,9 @@ target_include_directories(tool_live_v10_test PRIVATE ${PROJECT_SOURCE_DIR}/live
 # The output-profile tests share their rig (tool/test_fixtures); the router test talks to a hand-driven 1.1 game
 # (livelink/test) for the device preview.
 target_include_directories(tool_output_profile_editor_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_resolve_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_live_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
+target_include_directories(tool_output_profile_live_columns_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
 target_include_directories(tool_output_profile_values_test PRIVATE ${PROJECT_SOURCE_DIR}/tool/test_fixtures)
 target_include_directories(tool_output_profile_router_test PRIVATE ${PROJECT_SOURCE_DIR}/livelink/test
                            ${PROJECT_SOURCE_DIR}/tool/test_fixtures)

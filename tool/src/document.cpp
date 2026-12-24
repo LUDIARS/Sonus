@@ -413,14 +413,18 @@ Value Number(double v) {
   return json::MakeNumber(FormatNumber(v));
 }
 
-// Like JsonEqual, but numbers compare by value (and the sign of zero): "2", "2.0" and "2e0" are the same.
+// Like JsonEqual, but numbers compare by the double the build reads (json::Value::AsDouble: from_chars, finite),
+// on its bits: "2", "2.0" and "2e0" are the same, -0 and 0 are not, two different subnormals are not, whatever the
+// thread's FTZ / DAZ state. A literal the build refuses (one that underflows or overflows a double, such as 1e-400 or
+// 1e400) is the same only as the identical text, so a setter given the value it seems to hold rewrites it.
 bool JsonSameMeaning(const Value& a, const Value& b) {
   if (a.type != b.type) return false;
   switch (a.type) {
     case json::Type::Number: {
       if (a.text == b.text) return true;
-      const double x = std::strtod(a.text.c_str(), nullptr), y = std::strtod(b.text.c_str(), nullptr);
-      return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);  // by the bits: a thread with DAZ on must not read a subnormal as 0
+      double x = 0.0, y = 0.0;
+      if (!a.AsDouble(&x) || !b.AsDouble(&y)) return false;  // a literal the build refuses
+      return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);
     }
     case json::Type::Array:
       if (a.items.size() != b.items.size()) return false;

@@ -14,9 +14,14 @@
 // pinna-model values as a secondary source reproduces them: two of the five
 // rows were compared there, the original paper was not checked, and no Structor
 // review record exists for them. The owner decided on 2026-12-23 to keep these
-// values, with the source stated (owner decision O18; no other outside source
-// was consulted). The other constants are Sonus-defined (the head-shadow
-// numbers 1.05 / 0.95 / 1.2 belong to the form credited above). All of them are tuning values (FINAL O10): change them only
+// values, with the source stated (owner decision O18). The three numbers of the
+// head-shadow form (kShadowAlphaBase / kShadowAlphaDepth / kShadowAlphaFreq =
+// 1.05 / 0.95 / 1.2) are those of the published form credited above, as
+// secondary sources describe it (the paper itself was not checked; no Structor
+// review record); the owner decided on 2026-12-24 to treat them like O18: kept,
+// with the origin stated (owner question O22). The task's records name no other
+// outside source (not checked independently). The other constants are
+// Sonus-defined. All of them are tuning values (FINAL O10): change them only
 // together with the analytic tests in dsp/test/binaural_test.cpp.
 //
 // Deliberately NOT modelled: individual HRTFs, concha / ear-canal resonance,

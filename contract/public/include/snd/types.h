@@ -598,7 +598,8 @@ typedef struct snd_output_profile_state { /* 96 bytes; u32/float at 0..68, doubl
                                          resolved fields, effective spatial mode); a change of mode, source or
                                          device fields alone is not counted */
   double device_latency_seconds;      /* sampled when the query runs (the device value is not part of the status write) */
-  double latency_offset_seconds;      /* profile offset + player offset; same status write as latency_policy */
+  double latency_offset_seconds;      /* DEVICE: the player offset (its bits); other policies: profile offset +
+                                         player offset (D-231); same status write as latency_policy */
   double timing_latency_seconds;      /* (policy != OFFSET_ONLY ? device_latency_seconds : 0) + latency_offset_seconds */
 } snd_output_profile_state;
 
