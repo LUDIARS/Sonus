@@ -299,3 +299,17 @@ Failures / runs of the changed test: alone 0 / 200, next to `core_binaural_load_
 87bca6f with this change: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. Praesidium, reference only, never counted as passed: this one file against 87bca6f: passed, findings 0, 1 unit. The binary now takes about 12 s instead of 1 to 3 s, and more on one core.
 
 The whole mutation table on the last head is still to be measured.
+
+## Independent tester: T8, two tool tests that were stubs on Windows (2026-12-24, account B)
+
+Commit ec48c60. Both files used `<unistd.h>` only for the process id in a temporary directory name, so `cmake/SonusModule.cmake` replaced them by skip stubs on Windows. They now use `tooltest::ProcessId()` of `tool/test/test_process_id.hpp`. No check, expected value or wait bound changed.
+
+| file | before (lines of 809e6bd) | after |
+| --- | --- | --- |
+| `tool/test/indep_output_profile_editor_test.cpp` | `:34` `#include <unistd.h>`; `:178` `::getpid()` | `:42` `#include "test_process_id.hpp"`; `:177` `tooltest::ProcessId()` |
+| `tool/test/indep_output_profile_replay_test.cpp` | `:28` `#include <unistd.h>`; `:569` `::getpid()` | `:39` `#include "test_process_id.hpp"`; `:568` `tooltest::ProcessId()` |
+
+- Tool-core, gcc Debug, clang 18 Debug and clang 18 Release: 23 of 23 and 10 of 10, no compiler warning. Whole tool-core suite in gcc Debug: `100% tests passed, 0 tests failed out of 456`.
+- MinGW-w64 (cross, `SND_WERROR=OFF`, `SND_CODEC_OPUS=OFF`): both are no longer in the list of skipped tests, and both objects compile. There are warnings for `%zu` in the messages of the checks (MinGW's own printf formats). **Not linked and not run**: the link ends in `tests/framework/src/test_main.cpp:30`, `undefined reference to __imp__set_abort_behavior`, with the Debian MinGW runtime; that file is not part of this change.
+- cl / clang-cl and a run on Windows: not checked (未確認).
+- Praesidium, reference only, never counted as passed: the two files against 809e6bd: passed, findings 0, 2 units.
