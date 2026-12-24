@@ -9,7 +9,7 @@ The final results are for **6f9adc3** (b47f28d merged with ed65878, which only c
 
 ## Summary
 
-- (At 41765be and b47f28d; to be measured again, see the last section.) Every fix (core-3, api-2, livelink-1, livelink-3, tooling-1, tooling-2, platform-4, items 20–23) holds against tests written from the documents. Undoing any of them fails at least one of my tests.
+- (Measured again at e3b27f3, see the last section.) Every fix (core-3, api-2, livelink-1, livelink-3, tooling-1, tooling-2, platform-4, items 20–23, 42 and 43) holds against tests written from the documents. Undoing any of them fails at least one of my tests. Of the 50 mutations my tests catch 49; the other one (number 7) changes nothing that can be heard or read.
 - At 6f9adc3 all eight configurations are at 100 %. The real Praesidium run is `error` (the Tela units), the reference run is passed.
 - I found two light defects, F1 and F2. The adversarial review found the same two on its own. Both are fixed (items 23 and 22), and their tests are in.
 - Document points still open: D2 (whether the head-shadow constants belong to the owner's question O18), D3–D5, and the rest of D1 and D6.
@@ -121,7 +121,7 @@ The last two sizes are not in the documents. The sizes that differ are the ones 
 
 ## Mutations
 
-In a separate worktree, reverted after each; none committed. "Fixer" = the implementer's tests, "mine" = `indep_final_fixes_test` of the module. Configuration: gcc Debug with tool-core, where nothing else is said. Numbers 1–26 are on 41765be; 6, 7, 12 and 20 were run again on b47f28d, and the table shows that result; 27–31 are on b47f28d.
+In a separate worktree, reverted after each; none committed. "Fixer" = the implementer's tests, "mine" = `indep_final_fixes_test` of the module. Configuration: gcc Debug with tool-core, where nothing else is said. Numbers 1–26 are on 41765be; 6, 7, 12 and 20 were run again on b47f28d, and the table shows that result; 27–31 are on b47f28d. This is the state of round 2; the table at the last code head, e3b27f3, is in the last section and replaces it.
 
 | # | mutation | fixer | mine |
 | --- | --- | --- | --- |
@@ -245,7 +245,7 @@ The last three test files have not changed since 41765be. In the CI-condition ru
 
 ## Independent tester: after the third narrow review, T1–T6 (2026-12-24, account B)
 
-Asked for by the last section of `prompts/b-tester-FINAL-fixes.md`. Tests only, in my own files; nothing was removed or loosened. T7, the wrap tests and the new measurement of the whole mutation table are not done yet: they wait for the fixer's items 42 and 43.
+Asked for by the last section of `prompts/b-tester-FINAL-fixes.md`. Tests only, in my own files; nothing was removed or loosened. T7, the wrap tests and the new measurement of the whole mutation table came later and have their own sections below.
 
 | # | new check (expected value from) | mutation, and the line it fails on (gcc Debug, tool-core) |
 | --- | --- | --- |
@@ -262,7 +262,7 @@ Repetitions, failures / runs (alone; 8 at once; CI condition): the core and live
 
 ## Independent tester: T7 and the wrap of the 32-bit seq (2026-12-24, account B)
 
-Written from `output_profile_editor.hpp`, `document.hpp`, decision editor-6, §9.3 and `client.hpp`, before I opened the fixer's new tests for items 42 and 43. Tests fa4d01f; nothing was removed or loosened. The whole mutation table is still to be measured on the last head.
+Written from `output_profile_editor.hpp`, `document.hpp`, decision editor-6, §9.3 and `client.hpp`, before I opened the fixer's new tests for items 42 and 43. Tests fa4d01f; nothing was removed or loosened. The whole mutation table on the last head is in the last section.
 
 | test | what it proves | shown to fail (one change at a time, gcc Debug, tool-core) |
 | --- | --- | --- |
@@ -298,7 +298,7 @@ Failures / runs of the changed test: alone 0 / 200, next to `core_binaural_load_
 
 87bca6f with this change: gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. Praesidium, reference only, never counted as passed: this one file against 87bca6f: passed, findings 0, 1 unit. The binary now takes about 12 s instead of 1 to 3 s, and more on one core.
 
-The whole mutation table on the last head is still to be measured.
+The whole mutation table on the last head is in the last section.
 
 ## Independent tester: T8, two tool tests that were stubs on Windows (2026-12-24, account B)
 
@@ -391,4 +391,78 @@ The unmutated test, 2a231f4:
 - Failures / runs, gcc Debug and clang 18 Release each: alone 0 / 50, 8 at once 0 / 80, CI condition 0 / 30 (four at a time, each on its own core). Thread sanitizer and address + undefined (gcc): 3 runs each, no report. No compiler warning.
 - gcc Debug `100% tests passed, 0 tests failed out of 368`; tool-core (gcc) `100% tests passed, 0 tests failed out of 456`. Praesidium, reference only, never counted as passed: this one file: passed, findings 0, 1 unit.
 
-Not measured: whether the new test catches M13 and M14 when everything runs on one core (the CI condition). There the unmutated test was only shown to pass.
+On one core (the CI condition; four runs at a time, each on its own core), new version only: M13 and M14 caught in 20 / 20 each, in clang 18 Release (mixed reads of the fast writer 129 / 162 / 216 and 31 / 41 / 68) and in gcc Debug (519 / 554.5 / 591 and 228 / 268 / 305). A run takes 55 to 60 s there. The old version and 9a92273 were not measured on one core.
+
+## Independent tester: the whole mutation table at e3b27f3 (2026-12-24, account B)
+
+e3b27f3 is the last head with a code change. 50 mutations of the product code, one at a time, in a separate worktree, reverted after each; none committed. "gcc Debug" is the tool-core build; "clang Release" is clang 18. Where a configuration is not listed, the mutation was not run there. For each mutation the test binaries of the module it touches were run once, not the whole suite.
+
+Numbers 1–31 are those of the section "Mutations". "Mine" = my `indep_final_fixes_test` of the module, `indep_core_binaural_info_test` (48, 49) and `indep_v12_record_test` (25, 26, with the test I fixed). The other independent tests that also ran are not in the table. The line is the first one that fails in that binary.
+
+| # | mutation | configuration | implementer's tests | mine, first failing line |
+| --- | --- | --- | --- | --- |
+| 1 | core-3 revert: bits only | gcc Debug | core, live link | core `:350`, live link `:387` |
+| 2 | core-3: compare with == | gcc Debug | **not caught** | core `:398`, live link `:395` |
+| 3 | core-3: transitionSeconds on bits only | gcc Debug | live link | core `:350`, live link `:387` |
+| 4 | livelink-1 revert: old RampSnapshot | gcc Debug | core, record | core `:300`, live link `:265` |
+| 5 | livelink-1: early return for the same slot | gcc Debug | core, record | core `:300`, live link `:265` |
+| 6 | livelink-1: skip when the value is at the target | gcc Debug | **not caught** | core `:716` |
+| 7 | livelink-1: never skip a settled slot | gcc Debug | **not caught** | **not caught** (a) |
+| 8 | livelink-1: ramps start from the old target | gcc Debug | core | core `:657` |
+| 9 | item 20 revert: two returns | gcc Debug | core | core `:836`, live link `:333` |
+| 9 | item 20 revert: two returns | clang Release | core, record | core `:818`, live link `:330` |
+| 9 | item 20 revert: two returns | gcc Release | core | core `:836`, live link `:333` |
+| 10 | item 20: plain float to double | gcc Debug | core | core `:836` |
+| 10 | item 20: plain float to double | clang Release | core | core `:838` |
+| 11 | item 20: plain float to double, tiny player | gcc Debug | core | core `:836` |
+| 11 | item 20: plain float to double, tiny player | clang Release | core | core `:838` |
+| 12 | item 20: a zero sum takes the player's sign | gcc Debug | core | core `:836`, live link `:333` |
+| 12 | item 20: a zero sum takes the player's sign | clang Release | core | core `:838`, live link `:335` |
+| 13 | api-2 revert: == and != | gcc Debug | api | api `:95` |
+| 14 | api-2: bits only | gcc Debug | api | api `:138` |
+| 15 | api-2: only the SetOutputLatency decision | gcc Debug | api | api `:103` |
+| 16 | livelink-3 revert: seqOut - seq | gcc Debug | live link | live link `:642` |
+| 17 | livelink-3: one too many | gcc Debug | live link | live link `:524` |
+| 18 | tooling-1 revert: no range | gcc Debug | values | tool `:140` |
+| 19 (upper) | tooling-1: upper bound one ulp too high | gcc Debug | values | tool `:140` |
+| 19 (lower) | tooling-1: lower bound one ulp too low | gcc Debug | values | tool `:140` |
+| 20 | tooling-1: range compared in the thread's mode | gcc Debug | values | tool `:140` |
+| 21 | tooling-2 revert: the line before 19d | gcc Debug | router | tool `:435` |
+| 22 | platform-4 revert: start whatever is lost, always commit | gcc Debug | platform | platform `:49` |
+| 23 | platform-4: RESUMED after a failed start | gcc Debug | platform | platform `:49` |
+| 24 | platform-4: the end ignores wantRunning | gcc Debug | platform | platform `:48` |
+| 25 | ApplyRecordedOutputConfig writes one more field | gcc Debug | record | live link v12 record `:333` |
+| 25 | ApplyRecordedOutputConfig writes one more field | clang Release | record | live link v12 record `:333` |
+| 26 | ApplyRecordedOutputConfig (no record) writes one more field | gcc Debug | **not caught** | live link v12 record `:333` |
+| 26 | ApplyRecordedOutputConfig (no record) writes one more field | clang Release | **not caught** | live link v12 record `:333` |
+| 27 | item 21 revert: the selection is not stored | gcc Debug | core, record | core `:481`, live link `:426` |
+| 28 | item 22: an unissued state may answer a wait | gcc Debug | live link | live link `:555` |
+| 29 | item 22: an unissued state is replaced by age only | gcc Debug | live link | live link `:558` |
+| 30 | item 22: every seq counts as issued | gcc Debug | live link | live link `:555` |
+| 31 | item 23 revert: numbers compared by value | gcc Debug | values | tool `:144` |
+| 32 | T1: Get without the range | gcc Debug | **not caught** | tool `:140` |
+| 33 | T2: a fade restarts halfway to its old target | gcc Debug | core | core `:673` |
+| 34 | T2: only a third slot restarts halfway | gcc Debug | **not caught** | core `:673` |
+| 35 | T3: the sign of every value is ignored | gcc Debug | **not caught** | core `:448` |
+| 36 | T4: the last slot is left out | gcc Debug | **not caught** | core `:303` |
+| 37 | T5: a second unissued state replaces the first | gcc Debug | live link | live link `:584` |
+| 38 | T5: seq 0 counts as issued | gcc Debug | live link | live link `:584` |
+| 39 | T6: the sum leaves the profile out | gcc Debug | core | core `:836`, live link `:333` |
+| 40 | item 42 revert: strtod | gcc Debug | values, patch editor | tool `:144` |
+| 41 | item 43 revert: without wrapped | gcc Debug | live link | live link `:612` |
+| 42 | T9 e: < between the ages | gcc Debug | live link | live link `:669` |
+| 43 | T9 f: seq 0 is a query | gcc Debug | live link | live link `:694` |
+| 44 | T9/T12 b: seq 0 issued after the wrap | gcc Debug | live link | live link `:719` |
+| 45 | T11: freed last slot kept | gcc Debug | **not caught** | core `:604` |
+| 46 | T12 a: wrapped one frame late | gcc Debug | **not caught** | live link `:739` |
+| 47 | T12 c: wrapped one seq early | gcc Debug | **not caught** | live link `:757` |
+| 48 | M13: the retry removed | gcc Debug | core binaural | binaural info `:291` |
+| 48 | M13: the retry removed | clang Release | core binaural | binaural info `:275` |
+| 49 | M14: voices_full outside the retry | gcc Debug | core binaural | binaural info `:275` |
+| 49 | M14: voices_full outside the retry | clang Release | core binaural | binaural info `:275` |
+
+(a) Equivalent as I read it: a ramp from a value to the same value gives that value, so no sample can differ. No test can catch it.
+
+- **Every fix undone alone** is caught by at least one of my tests and one of the implementer's: core-3 (1), livelink-1 (4), item 20 (9), api-2 (13), livelink-3 (16), tooling-1 (18), tooling-2 (21), platform-4 (22), item 21 (27), item 22 (30, the whole rule off; 28 and 29 take parts of it out), item 23 (31), item 42 (40), item 43 (41).
+- **What only my tests catch**: the rows with "not caught" in the implementer's column, except 7.
+- 48 and 49 were run once each here; their rates over 20 runs are in the section on T10.
