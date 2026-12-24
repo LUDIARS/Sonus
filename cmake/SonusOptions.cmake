@@ -46,6 +46,26 @@ elseif(SND_SANITIZE)
   # only uses operator new hooks and explicit SND_RT_NOTE_* hooks.
   add_compile_definitions(SND_SANITIZER_ACTIVE=1)
   add_link_options(${SND_SANITIZE_FLAGS})
+  if(SND_SANITIZE MATCHES "thread" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+     AND NOT APPLE AND NOT ANDROID)
+    # Clang links the sanitizer runtime statically by default (not for Apple platforms and
+    # Android, and gcc does not either), and its static thread sanitizer runtime
+    # defines operator new / operator delete. The test framework replaces them too
+    # (tests/framework/src/rt_hooks_new.cpp, the RT allocation checks): duplicate symbols.
+    # With the shared runtime the executable's definitions win. The runtime is not in the
+    # loader's search path, so its directory, as the compiler reports it, becomes an rpath.
+    execute_process(
+      COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir
+      OUTPUT_VARIABLE SND_CLANG_RUNTIME_DIR
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE SND_CLANG_RUNTIME_RESULT)
+    if(NOT SND_CLANG_RUNTIME_RESULT EQUAL 0 OR NOT IS_DIRECTORY "${SND_CLANG_RUNTIME_DIR}")
+      message(FATAL_ERROR "SND_SANITIZE='${SND_SANITIZE}': no clang runtime directory "
+                          "('${SND_CLANG_RUNTIME_DIR}'); install the compiler's runtime package "
+                          "(Debian / Ubuntu: libclang-rt-<version>-dev)")
+    endif()
+    add_link_options(-shared-libsan "LINKER:-rpath,${SND_CLANG_RUNTIME_DIR}")
+  endif()
 endif()
 
 if(SND_RT_CHECKS)

@@ -207,9 +207,9 @@ SND_TEST(IndepHostOutput, DeliveredFramesAreTheCommonClock) {
 // H5: the audio thread is held inside a render; the wait gives up after about 2 s, and the
 // following periods are not slowed down by it.
 SND_TEST(IndepHostOutput, Defect_BoundedWaitThenBackToNormal) {
+  Gate g;  // before the host: snd_destroy may still call the callback
   Host h(SND_OUTPUT_MANUAL);
   SND_REQUIRE_EQ(h.created, SND_OK);
-  Gate g;
   SND_REQUIRE(PlayRamp(h.sys, &g).value != 0u);
   snd_update(h.sys);
   SND_REQUIRE_EQ(snd_advance_output(h.sys, 4, nullptr, 0), SND_OK);

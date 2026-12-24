@@ -379,6 +379,47 @@ SND_TEST(IndepFinalFixesLivelink, ALiveEditThatFlipsAZeroIsNoSwitch) {
   SND_CHECK_EQ(State(f).change_count, count + 1u);
 }
 
+// The state after such a write follows the cell, so a recording started then (its start state holds the cell) replays
+// with the same state in every block (§9.5: outside a transition everything else agrees; item 21 of the second round).
+SND_TEST(IndepFinalFixesLivelink, ARecordingAfterASignOnlyEditReplaysTheSameState) {
+  for (float start : {0.0f, -0.0f}) {
+    // The bank's value is 1: both zeros below are live edits, so the start state carries the cell.
+    const std::vector<std::uint8_t> bank = SnapBank({{HashId("RowA"), SND_DEVICE_KIND_SPEAKERS, 0, 20.0f}});
+    Recorded rec;
+    rec.cfg = Cfg();
+    std::uint32_t written = 0;
+    {
+      Fixture f(Hooks::Live, rec.cfg);
+      SND_REQUIRE_EQ(f.created, SND_OK);
+      InitRecorded(f, rec, bank);
+      Select(f, SND_DEVICE_KIND_SPEAKERS);
+      StepRec(f, rec);
+      auto settle = [&] {
+        for (int n = 0; n < 400 && Transitioning(f); ++n) StepRec(f, rec);
+        for (int n = 0; n < 3; ++n) StepRec(f, rec);
+      };
+      settle();
+      SND_CHECK_EQ(EditCell(f, rec, HashId("RowA"), bf::col::OPRF_stageAmount, ll::ValueType::F32, Bits(start)), SND_OK);
+      StepRec(f, rec);
+      settle();
+      const std::uint32_t count = State(f).change_count;
+      written = Bits(-start);
+      SND_CHECK_EQ(EditCell(f, rec, HashId("RowA"), bf::col::OPRF_stageAmount, ll::ValueType::F32, written), SND_OK);
+      settle();
+      SND_CHECK_EQ(State(f).change_count, count);
+      SND_CHECK_EQ(Bits(State(f).stage_amount), written);
+      SND_REQUIRE(Record(f, rec, 40, [](std::uint32_t) {}));
+    }
+    const ReplayRun rp = ReplaySnap(rec, bank, false);
+    SND_REQUIRE_EQ(rp.created, SND_OK);
+    const Compare cmp = CompareRun(rec, rp, StateRule::ButSwitch);  // stage_amount by its bits
+    CheckCovered("after a sign-only edit", rec, rp, cmp, 40);
+    SND_CHECK_MSG(cmp.stateDiffBlocks == 0u && cmp.audioDiffBlocks == 0u, "written %08x: %u states and %u audio blocks of %u differ",
+                  written, cmp.stateDiffBlocks, cmp.audioDiffBlocks, cmp.blocks);
+    SND_CHECK(rp.reproduces);
+  }
+}
+
 // ================================================================================================
 // 5. The client's order of answers
 // ================================================================================================
@@ -475,4 +516,34 @@ SND_TEST(IndepFinalFixesLivelink, AStateWithASeqNotYetIssuedIsTheOldest) {
   SND_REQUIRE(p.Answer(3, q3));
   SND_CHECK_EQ(p.Latest(&seq), 4u);
   SND_CHECK_EQ(seq, q4);
+}
+
+// The same while the client holds nothing yet: §9.3 "答えが届いた時点で Client がまだ出していない seq は一番古いとみなす:
+// 何も持っていないときだけ持ち ... WaitOutputState の答えにはならない。LatestOutputState では読める".
+SND_TEST(IndepFinalFixesLivelink, AStateBeforeAnyAnswerDoesNotAnswerALaterQuery) {
+  for (std::uint32_t ahead : {1u, 3u, 0x80000000u}) {
+    Pair p;
+    SND_REQUIRE(p.ok);
+    std::uint32_t seq = 0;
+    snd_output_profile_state got{};
+    const std::uint32_t q1 = p.c->QueryOutput(false);
+    SND_REQUIRE(q1 != 0u);
+    SND_REQUIRE(p.Answer(77, q1 + ahead));
+    SND_CHECK_EQ(p.Latest(&seq), 77u);  // readable: nothing else is there
+    SND_CHECK(!p.c->WaitOutputState(q1, 50, &got));
+    // The client issues seqs up to and past the one that state carried.
+    std::uint32_t q = q1;
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+      q = p.c->QueryOutput(false);
+      SND_CHECK_EQ(q, q1 + 1u + i);
+      SND_CHECK_MSG(!p.c->WaitOutputState(q, 20, &got), "seq q1 + %u: the query q1 + %u counts as answered", ahead, i + 1u);
+    }
+    SND_REQUIRE(p.Answer(1, q1));
+    SND_CHECK_MSG(p.Latest(&seq) == 1u && seq == q1, "seq q1 + %u: the real answer to q1 did not replace it", ahead);
+    SND_CHECK(p.c->WaitOutputState(q1, 20000, &got));
+    SND_CHECK(!p.c->WaitOutputState(q, 50, &got));
+    SND_REQUIRE(p.Answer(5, q));
+    SND_CHECK(p.c->WaitOutputState(q, 20000, &got));
+    SND_CHECK_EQ(got.profile, 5u);
+  }
 }

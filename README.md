@@ -58,6 +58,11 @@ cmake -S . -B build-asan -G Ninja -DSND_SANITIZE=address,undefined
 cmake -S . -B build-tsan -G Ninja -DSND_SANITIZE=thread
 ```
 
+clang（Linux）でサニタイザを使うには、コンパイラと同じ版のランタイムのパッケージが要る（Ubuntu の clang 18 なら
+`libclang-rt-18-dev`）。スレッド検査は共有ライブラリのランタイムでリンクする（`cmake/SonusOptions.cmake` が
+`-shared-libsan` と rpath を付ける。テストの枠組みが `operator new` / `operator delete` を差し替えるため、静的な
+ランタイムでは二重定義になる）。gcc では何も要らない。
+
 | オプション | 既定 | 内容 |
 | --- | --- | --- |
 | `SND_BUILD_TESTS` | ON | テスト、モック、テスト枠組みをビルドする |

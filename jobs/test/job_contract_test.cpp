@@ -34,6 +34,17 @@ struct Counting {
   std::atomic<std::uint32_t> runs{0};
 };
 void CountFn(void* p) { static_cast<Counting*>(p)->runs.fetch_add(1, std::memory_order_relaxed); }
+// For a job without a done counter: its run count is the only thing the waiting thread can
+// see, so the count itself has to order the job before whatever follows the wait (the end
+// of the counter's lifetime). Jobs with a done counter keep the relaxed CountFn: there the
+// order has to come from the job system (ContractCompletionOrdersTheJob checks it).
+void CountReleaseFn(void* p) { static_cast<Counting*>(p)->runs.fetch_add(1, std::memory_order_release); }
+
+// Writes plain memory: only the done counter orders the write before the waiter's read.
+struct Slot {
+  std::uint32_t value = 0;
+};
+void WriteSlotFn(void* p) { static_cast<Slot*>(p)->value += 7u; }
 
 struct Nested {
   snd::IJobSystem* js;
@@ -65,6 +76,19 @@ void ContractEachJobOnce(const Subject& s) {
   SND_CHECK_MSG(c.runs.load() == 100u, "%s: %u runs", s.name, c.runs.load());
 }
 
+// A done counter seen at 0 (acquire) orders everything the jobs did before the reader: the
+// jobs write plain memory, so the thread sanitizer reports a completion without that order.
+void ContractCompletionOrdersTheJob(const Subject& s) {
+  constexpr std::uint32_t kJobs = 16;
+  Slot slots[kJobs];
+  std::uint32_t done = kJobs;
+  snd::JobDesc jobs[kJobs];
+  for (std::uint32_t i = 0; i < kJobs; ++i) jobs[i] = snd::JobDesc{&WriteSlotFn, &slots[i], &done, nullptr, 0, 0};
+  s.js->Submit(jobs, kJobs, snd::JobLane::Prefetch);
+  SND_CHECK_MSG(WaitCounter(&done), "%s: done counter did not reach 0", s.name);
+  for (const Slot& slot : slots) SND_CHECK_MSG(slot.value == 7u, "%s: a slot holds %u", s.name, slot.value);
+}
+
 void ContractCancelSkipsButCompletes(const Subject& s) {
   Counting c;
   std::uint32_t done = 2;
@@ -81,10 +105,11 @@ void ContractNullCountersAndNestedSubmit(const Subject& s) {
   std::uint32_t done = 1 + 3;
   Nested n{s.js, &c, &done};
   snd::JobDesc parent{&NestedFn, &n, &done, nullptr, 0, 0};
-  snd::JobDesc noCounter{&CountFn, &c, nullptr, nullptr, 0, 0};
+  snd::JobDesc noCounter{&CountReleaseFn, &c, nullptr, nullptr, 0, 0};
   s.js->Submit(&parent, 1, snd::JobLane::Prefetch);
   SND_CHECK_MSG(WaitCounter(&done), "%s: nested jobs incomplete", s.name);
   s.js->Submit(&noCounter, 1, snd::JobLane::Background);
+  // Acquires (seq_cst) what CountReleaseFn released: the worker is done with `c` when this ends.
   const std::uint64_t t0 = snd::platform::MonotonicNanoseconds();
   while (c.runs.load() != 4u && snd::platform::MonotonicNanoseconds() - t0 < 10000000000ull) std::this_thread::yield();
   SND_CHECK_MSG(c.runs.load() == 4u, "%s: %u runs", s.name, c.runs.load());
@@ -112,6 +137,7 @@ void ContractConcurrentSubmitters(const Subject& s) {
 
 void RunContract(const Subject& s) {
   ContractEachJobOnce(s);
+  ContractCompletionOrdersTheJob(s);
   ContractCancelSkipsButCompletes(s);
   ContractNullCountersAndNestedSubmit(s);
   ContractConcurrentSubmitters(s);

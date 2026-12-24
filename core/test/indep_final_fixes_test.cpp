@@ -15,10 +15,10 @@
 // What the documents promise about zeros, and what is therefore checked here:
 //  - policy DEVICE: the player's offset with its bits, -0 included;
 //  - the other policies: the sum of the profile offset (a float: every float subnormal is a normal double) and
-//    the player offset (a double), i.e. the IEEE sum. No document states the sign of a zero sum, so only
-//    "it is zero, and the same bits with DAZ on and off" is checked;
-//  - a cell that holds -0: the number published is 0. The sign published after a live flip is stated nowhere
-//    (the -0 publication is an open owner decision), so it is not checked.
+//    the player offset, as the double addition without FTZ / DAZ, rounding to nearest, gives it (D-231): the bits,
+//    so also the sign of a zero sum (-0 only when both are -0);
+//  - a cell that holds -0: stage_amount is published with the cell's bits, also after a write that only flips the sign
+//    (item 21 of the second round, STATUS.md 5: the published state follows the cell; -0 is not normalised).
 // The system is driven block by block with the deterministic job system.
 #include <algorithm>
 #include <bit>
@@ -411,6 +411,35 @@ SND_TEST(IndepFinalFixesCore, SubnormalsAreValuesNotZeros) {
   if (!ran) snd::test::Note("no denormal control on this CPU: not run");
 }
 
+// The published stage_amount has the bits of the cell after a write that only flips its sign, in both directions, and
+// that write is still no switch (item 21: a recording started afterwards holds the cell, so its replay must agree).
+SND_TEST(IndepFinalFixesCore, ASignOnlyWriteIsPublishedWithTheBitsOfTheCell) {
+  for (bool daz : {false, true}) {
+    const bool ran = UnderDaz(daz, [&] {
+      for (std::uint32_t start : {0x00000000u, 0x80000000u}) {
+        Rig r(Cfg());
+        SND_REQUIRE_EQ(r.created, SND_OK);
+        r.Load("rows", RowBank(F(start), 20.0f, 0.0f));
+        r.Dev(SND_DEVICE_KIND_HEADPHONES);
+        r.Steps(2);
+        INDEP_REQUIRE_MSG(r.S().profile == HashId("Row"), "the row is not selected");
+        SND_REQUIRE(r.Settle() >= 0);
+        SND_CHECK_EQ(Bits(r.S().stage_amount), start);
+        const std::uint32_t count = r.S().change_count, events = r.tap.events;
+        for (std::uint32_t bits : {start ^ 0x80000000u, start, start ^ 0x80000000u}) {
+          r.Write(bf::col::OPRF_stageAmount, F(bits));
+          const snd_output_profile_state s = r.S();
+          SND_CHECK_MSG(Bits(s.stage_amount) == bits, "the cell holds %08x, published %08x (DAZ %d)", bits, Bits(s.stage_amount), daz);
+          SND_CHECK_EQ(s.change_count, count);
+          SND_CHECK_EQ(s.flags & SND_OUTPUT_PROFILE_FLAG_TRANSITIONING, 0u);
+          SND_CHECK_EQ(r.tap.events, events);
+        }
+      }
+    });
+    if (!ran) snd::test::Note("no denormal control on this CPU: the DAZ half is not run");
+  }
+}
+
 // A flip in the middle of a running switch does not restart it: the audio and the flag are those of a run without it.
 SND_TEST(IndepFinalFixesCore, SignFlipInsideATransitionChangesNothing) {
   auto run = [](bool flip, std::vector<float>* audio, std::vector<std::uint32_t>* flags) {
@@ -560,6 +589,51 @@ SND_TEST(IndepFinalFixesCore, RetimedFadesStartFromTheCurrentValue) {
   SND_CHECK_MSG(most <= bound, "largest step %.3g, bound %.3g", double(most), double(bound));
 }
 
+// Two switches at one clock: while the system is suspended commands are applied but the clock stands still. Away from a
+// settled snapshot and back leaves it fully applied after the resume, and the mirror case leaves it off.
+SND_TEST(IndepFinalFixesCore, AwayAndBackWhileSuspendedKeepsTheSettledState) {
+  for (int settled : {0, -1}) {  // the snapshot of the settled profile (-1 = none)
+    for (int rounds : {1, 3}) {
+      Rig r(Cfg());
+      SND_REQUIRE_EQ(r.created, SND_OK);
+      r.Load("scene", SceneBank().Build(HashId("Scene")));
+      for (const char* e : kEvents) r.sys->Play(HashId(e), snd_emitter_handle{0}, nullptr);
+      r.Steps(20);
+      const float plain = r.out[0];
+      const P::Candidate rows[] = {RowOf({kKinds[0], settled, 0.02f}, 0), RowOf({kKinds[1], settled == 0 ? -1 : 0, 1.0f}, 1)};
+      r.sys->SetOutputProfileRowsForTesting(rows, 2);
+      r.Dev(kKinds[0]);
+      r.Steps(2);
+      SND_REQUIRE(r.Settle() >= 0);
+      r.Steps(4);
+      const float level = r.out[0];
+      SND_CHECK_NEAR(level, plain * ExpectedRatio(settled), 1e-4f * plain);
+      std::uint32_t count = r.S().change_count;
+      SND_CHECK_EQ(r.sys->Suspend(), SND_OK);
+      r.Steps(40);  // the fade to silence is over
+      for (int n = 0; n < rounds; ++n) {
+        for (std::uint32_t i : {1u, 0u}) {
+          r.Dev(kKinds[i]);
+          r.Step();
+          SND_CHECK_EQ(r.S().profile, rows[i].id);
+          SND_CHECK_EQ(r.S().change_count, ++count);  // the premise: each one is a switch
+        }
+      }
+      SND_CHECK_EQ(r.sys->Resume(), SND_OK);
+      r.Step();
+      SND_REQUIRE(r.Settle() >= 0);
+      r.Steps(40);  // the resume's own fade-in
+      const std::size_t from = r.all.size();
+      r.Steps(400);  // longer than the 1 s switch
+      std::size_t changed = 0;
+      for (std::size_t i = from; i < r.all.size(); ++i) changed += Bits(r.all[i]) != Bits(r.all[from]) ? 1u : 0u;
+      SND_CHECK_MSG(changed == 0u && std::fabs(r.all[from] - level) < 1e-4f * plain,
+                    "settled snapshot %d, %d rounds: %zu samples changed after TRANSITIONING cleared, level %.9g -> %.9g, before the suspension %.9g",
+                    settled, rounds, changed, double(r.all[from]), double(r.all.back()), double(level));
+    }
+  }
+}
+
 // A re-selection of the settled profile: by id, by freezing, and by another row with the same snapshot and fields.
 SND_TEST(IndepFinalFixesCore, ReselectingASettledProfileChangesNoSample) {
   auto run = [](int how) {
@@ -673,8 +747,7 @@ SND_TEST(IndepFinalFixesCore, OtherPoliciesPublishTheIeeeSum) {
         const volatile float profile = F(p);
         const volatile double player = D(kPlayerBits[i]);
         const double want = static_cast<double>(profile) + player;
-        const bool ok = want == 0.0 ? IsZeroBits(D(off.bits[i])) : off.bits[i] == Bits(want);
-        SND_CHECK_MSG(ok, "policy %u, profile %08x + player %016llx: published %016llx, expected %016llx", policy, p,
+        SND_CHECK_MSG(off.bits[i] == Bits(want), "policy %u, profile %08x + player %016llx: published %016llx, expected %016llx", policy, p,
                       static_cast<unsigned long long>(kPlayerBits[i]), static_cast<unsigned long long>(off.bits[i]),
                       static_cast<unsigned long long>(Bits(want)));
       }
