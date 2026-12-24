@@ -379,6 +379,7 @@ void RecordMidRun(bool withInputs, bool pretend, MidRun* m) {
   SND_REQUIRE_EQ(f.StartServer(), SND_OK);
   ll::Client* c = nullptr;
   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+  ClientGuard guard{c};  // item 47: destroyed on every way out
   c->Start();
   SND_REQUIRE(UntilT(f, t, [&] { return c->State() == ll::ClientState::Ready; }));
   auto ack = [&](std::uint32_t seq) -> std::int32_t {
@@ -428,7 +429,7 @@ void RecordMidRun(bool withInputs, bool pretend, MidRun* m) {
   c->CopyRecording(m->rec.bytes.data(), m->rec.bytes.size());
   SND_CHECK_EQ(f.server->Stats().recordsDropped, 0u);
   m->rec.out = f.all;
-  ll::Client::Destroy(c);
+  guard.Destroy();
 }
 
 std::uint32_t ExpectedSnapLead(const snd_config& c) {
@@ -813,6 +814,7 @@ void RecordMidRunWith(const MidRunPlan& plan, MidRun* m) {
   SND_REQUIRE_EQ(f.StartServer(), SND_OK);
   ll::Client* c = nullptr;
   SND_REQUIRE_EQ(ll::Client::Create(MemoryClient(f.link), &c), SND_OK);
+  ClientGuard guard{c};  // item 47: destroyed on every way out
   c->Start();
   SND_REQUIRE(UntilT(f, t, [&] { return c->State() == ll::ClientState::Ready; }));
   const std::function<std::int32_t(std::uint32_t)> ack = [&](std::uint32_t seq) -> std::int32_t {
@@ -865,7 +867,7 @@ void RecordMidRunWith(const MidRunPlan& plan, MidRun* m) {
   c->CopyRecording(m->rec.bytes.data(), m->rec.bytes.size());
   SND_CHECK_EQ(f.server->Stats().recordsDropped, 0u);
   m->rec.out = f.all;
-  ll::Client::Destroy(c);
+  guard.Destroy();
 }
 
 ll::SetValue OprfValue(snd::Id row, std::uint32_t column, std::uint32_t valueType, std::uint32_t bits) {

@@ -251,12 +251,18 @@ class Client {
   // not kept, so the stored state never goes back; a state whose seq this client had not issued when
   // the state arrived counts as the oldest: kept only while nothing is stored, replaced by any state
   // whose seq was issued at its arrival, and never an answer for WaitOutputState (it stays readable
-  // here). Sequences().outputStates counts every OutputState received.
+  // here). seq is 32 bits: once this client has issued all 2^32 - 1 non-zero seqs, every non-zero seq has
+  // been issued and the distinction no longer applies. Sequences().outputStates counts every OutputState
+  // received.
   bool LatestOutputState(snd_output_profile_state* out, std::uint32_t* replySeq = nullptr,
                          std::uint64_t* receivedNs = nullptr) const noexcept;
   // Waits until the latest OutputState answers QueryOutput `seq` or a later query (false on timeout).
   bool WaitOutputState(std::uint32_t seq, std::uint32_t timeoutMs, snd_output_profile_state* out) const noexcept;
   ClientSequences Sequences() const noexcept;
+  // Test only (like core's ...ForTesting functions): sets the seq the next frame this client sends takes (0 is
+  // skipped as always). It writes that counter under the client's mutex and nothing else; the tool never calls
+  // it, and a client that does not call it behaves as before. Used to reach the wrap of the 32-bit seq.
+  void SetNextSeqForTesting(std::uint32_t next) noexcept;
   std::uint32_t CopyTimingsSince(std::uint64_t after, TimingSample* out, std::uint32_t capacity,
                                  std::uint64_t* first = nullptr) const noexcept;
   std::uint32_t CopyEventLogSince(std::uint64_t after, LogSample* out, std::uint32_t capacity,

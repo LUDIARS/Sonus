@@ -11,8 +11,11 @@
 // writes null.
 //
 // Names <-> values: snd/buildtool/output_profile_names.hpp (the build tool's tables; no second table here).
-// Ranges: the bank checker's OutsideRangeNoDaz with its limits (snd/format/bank_check.hpp), so a value the
-// editor takes is one the build takes, whatever the thread's FTZ / DAZ state.
+// Ranges: the bank checker's OutsideRangeNoDaz with its limits (snd/format/bank_check.hpp); a member's current
+// text is read the way the build reads it (json::Value::AsDouble, from_chars; a literal the build refuses is never
+// the same value, so a setter rewrites it). So a value the editor takes is one the build takes, whatever the
+// thread's FTZ / DAZ state (shown by the DAZ / FTZ tests with gcc 13's libstdc++, which both compilers here use;
+// other standard libraries not checked).
 //
 // Resolve: what the runtime would choose for a device in mode AUTO, from the document's current build:
 // the candidates are the build's OPRF rows (banks in build order = registration order, rows in bank order)

@@ -198,6 +198,18 @@ inline bool SameState(const snd_output_profile_state& a, const snd_output_profil
   return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 
+// Destroys a client on every way out of a scope, a failed SND_REQUIRE included (round 2, item 47: a client left
+// running after its fixture's link was destroyed crashed a later test when it reconnected). Declare it after
+// everything the client uses (the fixture, the link) so that the client goes first; Destroy() ends it early.
+struct ClientGuard {
+  ll::Client*& c;
+  void Destroy() noexcept {
+    ll::Client::Destroy(c);
+    c = nullptr;
+  }
+  ~ClientGuard() { Destroy(); }
+};
+
 // A game (core System with the live runtime, the bank above, a server) and a 1.2 client.
 struct Game {
   Fixture f;
