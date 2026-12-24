@@ -82,7 +82,7 @@ double QuarterPerSample(double bpm) { return bpm / 60.0 / 48000.0; }
 
 SND_TEST(ApiSynth, TransportBeatsCountQuarterNotesLowLatency) {
   for (const std::uint16_t unit : {std::uint16_t{4}, std::uint16_t{8}}) {  // 4/4 and 6/8
-    Recorder rec;  // before the rig: snd_destroy may still call the callback
+    Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
     Rig r;
     SND_REQUIRE_EQ(r.created, SND_OK);
     const snd_transport_desc td{120.0f, static_cast<std::uint16_t>(unit == 4 ? 4 : 6), unit, 1u, 0u};
@@ -117,7 +117,7 @@ SND_TEST(ApiSynth, TransportBeatsCountQuarterNotesLowLatency) {
 }
 
 SND_TEST(ApiSynth, TransportBeatsFollowTempoAndPitch) {
-  Recorder rec;  // before the rig: snd_destroy may still call the callback
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_transport_desc td{120.0f, 4, 4, 1u, 0u};
@@ -166,7 +166,7 @@ SND_TEST(ApiSynth, TransportBeatsFollowTempoAndPitch) {
 }
 
 SND_TEST(ApiSynth, NoTransportMeansMinusOne) {
-  Recorder rec;  // before the rig: snd_destroy may still call the callback
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_synth_desc d = Desc(&rec, SND_SYNTH_LOW_LATENCY);
@@ -178,7 +178,7 @@ SND_TEST(ApiSynth, NoTransportMeansMinusOne) {
 }
 
 SND_TEST(ApiSynth, TransportDestroyedUnderTheSynth) {
-  Recorder rec;  // before the rig: snd_destroy may still call the callback
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   const snd_transport_desc td{120.0f, 4, 4, 1u, 0u};
@@ -196,7 +196,7 @@ SND_TEST(ApiSynth, TransportDestroyedUnderTheSynth) {
 }
 
 SND_TEST(ApiSynth, BufferedRendersAheadOnTheSameTimeLine) {
-  Recorder rec;  // before the rig: snd_destroy may still call the callback
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   rec.value = 0.5f;
@@ -257,7 +257,7 @@ SND_TEST(ApiSynth, BufferedRendersAheadOnTheSameTimeLine) {
 }
 
 SND_TEST(ApiSynth, CppWrapperCallbackGetsTheContext) {
-  Recorder rec;  // before the rig: snd_destroy may still call the callback
+  Recorder rec;  // before the rig: the callback may be called until snd_destroy returns
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   rec.value = 0.125f;
@@ -275,12 +275,10 @@ SND_TEST(ApiSynth, CppWrapperCallbackGetsTheContext) {
 }
 
 SND_TEST(ApiSynth, UserBuffersPlayTheGameMemory) {
-  // The buffers' memory, before the rig: the system may read it until snd_destroy.
-  std::vector<float> ramp(1000);
-  std::vector<float> ring(2048, 0.0f);
   Rig r;
   SND_REQUIRE_EQ(r.created, SND_OK);
   // Static: 1000 frames of a ramp, played once at 48 kHz (ratio 1).
+  std::vector<float> ramp(1000);
   for (std::size_t i = 0; i < ramp.size(); ++i) ramp[i] = 0.3f;
   float* chans[1] = {ramp.data()};
   snd_user_buffer_desc sd{chans, 1, 1000, 48000, SND_USER_BUFFER_STATIC, 0, 0};
@@ -303,6 +301,7 @@ SND_TEST(ApiSynth, UserBuffersPlayTheGameMemory) {
   for (const End& e : r.ev.ends) ended = ended || (e.handle == sp.value && e.reason == SND_END_COMPLETED);
   SND_CHECK(ended);
   // Stream: the game writes 512 frames of 0.2; exactly those are heard, then silence.
+  std::vector<float> ring(2048, 0.0f);
   float* rc[1] = {ring.data()};
   snd_user_buffer_desc qd{rc, 1, 2048, 48000, SND_USER_BUFFER_STREAM, 0, 0};
   const snd_user_buffer_handle qb = snd_create_user_buffer(r.sys, &qd);

@@ -288,6 +288,18 @@ SND_TEST(IndepFinalFixesLivelink, TheLatencyOffsetKeepsItsBitsThroughARecordAndA
                              {SND_LATENCY_POLICY_OFFSET_ONLY, 0.0f},
                              {SND_LATENCY_POLICY_DEVICE_PLUS_OFFSET, -10.0f}};
   const bool haveDaz = DazAvailable();
+  // D-231: DEVICE gives the player's bits; the other policies the double sum of the row's float (the cell's ms / 1000)
+  // and the player's double, added without FTZ / DAZ (volatile: at run time, in the mode set here).
+  auto promised = [](const Policy& p, std::uint64_t player) {
+    if (p.policy == SND_LATENCY_POLICY_DEVICE) return player;
+    const snd::platform::FpControl mode = snd::platform::SetFlushDenormals(false);
+    const volatile float ms = p.offsetMs;
+    const volatile float seconds = ms / 1000.0f;
+    const volatile double b = DoubleOf(player);
+    const std::uint64_t sum = Bits(static_cast<double>(seconds) + b);
+    snd::platform::RestoreFpControl(mode);
+    return sum;
+  };
   for (const Policy& p : policies) {
     const std::vector<std::uint8_t> bank =
         SnapBank({{HashId("RowA"), SND_DEVICE_KIND_SPEAKERS, -1, 20.0f, p.policy, p.offsetMs}});
@@ -317,6 +329,10 @@ SND_TEST(IndepFinalFixesLivelink, TheLatencyOffsetKeepsItsBitsThroughARecordAndA
                 SND_CHECK_MSG(got == values[at], "policy DEVICE, DAZ %d: set %016llx, published %016llx", daz,
                               static_cast<unsigned long long>(values[at]), static_cast<unsigned long long>(got));
               }
+              const std::uint64_t want = promised(p, values[at]);
+              SND_CHECK_MSG(got == want, "policy %u, row %g ms, DAZ %d: player %016llx, published %016llx, expected %016llx",
+                            p.policy, double(p.offsetMs), daz, static_cast<unsigned long long>(values[at]),
+                            static_cast<unsigned long long>(got), static_cast<unsigned long long>(want));
               during.push_back(got);
             }
           });
@@ -545,5 +561,35 @@ SND_TEST(IndepFinalFixesLivelink, AStateBeforeAnyAnswerDoesNotAnswerALaterQuery)
     SND_REQUIRE(p.Answer(5, q));
     SND_CHECK(p.c->WaitOutputState(q, 20000, &got));
     SND_CHECK_EQ(got.profile, 5u);
+  }
+}
+
+// §9.3: a state whose seq the client had not issued is kept "何も持っていないときだけ" (only while nothing is held). A second
+// one does not replace the first; seq 0 is one of them (a client numbers from 1 and returns 0 for "not sent").
+SND_TEST(IndepFinalFixesLivelink, OnlyTheFirstUnissuedStateIsKeptAndSeqZeroIsUnissued) {
+  for (std::uint32_t first : {5u, 0u}) {  // how far ahead the first one is; 0: its seq is 0
+    Pair p;
+    SND_REQUIRE(p.ok);
+    std::uint32_t seq = 1;
+    snd_output_profile_state got{};
+    const std::uint32_t q1 = p.c->QueryOutput(false);
+    SND_REQUIRE(q1 != 0u);
+    const std::uint32_t firstSeq = first == 0u ? 0u : q1 + first;
+    SND_REQUIRE(p.Answer(70, firstSeq));
+    SND_CHECK_MSG(p.Latest(&seq) == 70u && seq == firstSeq, "the first state (seq %u) is not readable", firstSeq);
+    // Older, the same, newer and 0: none replaces it, none is an answer.
+    std::uint32_t tag = 71;
+    for (std::uint32_t s : {q1 + 4u, q1 + 5u, q1 + 6u, q1 + 1000u, 0u}) {
+      SND_REQUIRE(p.Answer(tag, s));
+      SND_CHECK_MSG(p.Latest(&seq) == 70u && seq == firstSeq, "a state of the unissued seq %u replaced the one of seq %u (state %u)", s,
+                    firstSeq, p.Latest(&seq));
+      ++tag;
+    }
+    SND_CHECK(!p.c->WaitOutputState(q1, 50, &got));
+    SND_REQUIRE(p.Answer(1, q1));
+    SND_CHECK(p.c->WaitOutputState(q1, 20000, &got));
+    SND_CHECK_EQ(got.profile, 1u);
+    SND_REQUIRE(p.Answer(99, 0u));  // nor does seq 0 replace a real answer
+    SND_CHECK(p.Latest(&seq) == 1u && seq == q1);
   }
 }

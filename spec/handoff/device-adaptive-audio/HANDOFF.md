@@ -124,7 +124,7 @@
 ### どのパッケージにも入っていないもの
 
 - F-2（06 の core、軽い）: `snd_get_binaural_info`（`core/src/binaural_host.cpp` の `GetBinauralInfo`）は項目を 1 つずつ別々に読むので、2 つのブロックの値が混ざることがある。負荷をかけると 10 万回に 1 回ほど `voices_full > voices_binaural` が見える。出力プロファイルの状態と同じ読み方（書き込みの途中を読み直す方式）にするか、「項目は別々に読む」と公開ヘッダに書く。
-- もとからあるテストで、負荷がかかると落ちることがあるもの（`STATUS.md` 5 節の一覧）に 1 つ追加: `api_indep_device_test` の `UnderrunsAreCaughtUpOnTheCommonClock`（297 行）。アドレス検査の構成を 4 並列で回したときに 1 回。単独では 5 回中 5 回通る。
+- もとからあるテストで、負荷がかかると落ちることがあるもの（`STATUS.md` 5 節の一覧）に 1 つ追加: `api_indep_device_test` の `UnderrunsAreCaughtUpOnTheCommonClock`（297 行）。アドレス検査の構成を 4 並列で回したときに 1 回。単独では 5 回中 5 回通る。（12-24 の追記: 負荷で落ちるのは 297 行と 302〜304 行の検査。clang のアドレス検査が出す `stack-use-after-scope` は別の、原因の分かっている欠陥 — `STATUS.md` 5 節「範囲を絞った反証（3 回目）」の sanitizers-1。）
 - 最後に、差分全体に対する反証（観点 3 つ）をもう一度かける。パッケージごとの反証は、パッケージの境目をまたぐ誤りを見ていない。
 
 ## 4. 作業途中の差分（`wip/`）

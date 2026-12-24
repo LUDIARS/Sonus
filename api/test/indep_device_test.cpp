@@ -249,9 +249,9 @@ void SND_CALL GateSynth(void* user, float* const* out, std::uint32_t channels, s
 SND_TEST(IndepDevice, UnderrunsAreCaughtUpOnTheCommonClock) {
   snd_config c = SmallConfig();
   c.tuning.underrun_catchup_blocks = 2;
+  Gate gate;  // before the rig: the callback may be called until snd_destroy returns
   indep::Rig r(c);
   SND_REQUIRE_EQ(r.created, SND_OK);
-  Gate gate;
   snd_synth_desc d{};
   d.callback = &GateSynth;
   d.user = &gate;
