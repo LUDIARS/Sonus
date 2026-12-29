@@ -68,6 +68,13 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
   fs_ = n.sampleRate;
   key_ = n.key;
   velocity_ = n.velocity;
+  if (n.tone != nullptr) {
+    velocity_ = Clamp(0.8f + (velocity_ - 0.8f) * n.tone->touch, 0.02f, 1.0f);
+    ring_ = n.tone->ring;
+    soften_ = n.tone->soften_s;
+    strike_ = n.tone->strike;
+    bright_ = n.tone->brightness_db / 6.0f;
+  }
   delay_ = n.offset;
   rng_ = n.seed * 2654435761u + 0x9E3779B9u;
   if (rng_ == 0u) rng_ = 1u;
@@ -81,7 +88,7 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
     StartDrum();
     return;
   }
-  amplitude_ = patch_->gain * std::pow(n.velocity, 1.5f);
+  amplitude_ = patch_->gain * std::pow(velocity_, 1.5f);
   PanGains((static_cast<float>(n.key) - 62.0f) / 50.0f * patch_->width, &panL_, &panR_);  // low left, high right
   switch (patch_->engine) {
     case Engine::Analog: kind_ = Kind::Analog; StartAnalog(); break;
@@ -90,8 +97,8 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
       for (int i = 0; i < 4; ++i) phase_[i] = 0.0f;
       break;
     case Engine::Pluck: kind_ = Kind::Pluck; StartPluck(); break;
-    case Engine::Modal: kind_ = Kind::Modal; StartModal(); break;
-    case Engine::Struck: kind_ = Kind::Modal; StartStruck(); break;
+    case Engine::Modal: kind_ = Kind::Modal; StartModal(); if (n.tone != nullptr) Voicing(*n.tone); break;
+    case Engine::Struck: kind_ = Kind::Modal; StartStruck(); if (n.tone != nullptr) Voicing(*n.tone); break;
     case Engine::Played: {
       kind_ = Kind::Played;
       PlayedStart s;
@@ -99,7 +106,8 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
       s.players = patch_->players;
       s.hz = hz_;
       s.key = static_cast<float>(n.key);
-      s.velocity = n.velocity;
+      s.velocity = velocity_;
+      s.tone = n.tone;
       s.seconds = n.seconds;
       s.panL = panL_;
       s.panR = panR_;
@@ -122,7 +130,8 @@ float Voice::NextEnvelope() noexcept {
   const float dt = static_cast<float>(kChunk) / fs_;
   float e = envelope_;
   if (released_) {
-    e *= std::exp(-dt * 4.0f / (patch_->release > 0.005f ? patch_->release : 0.005f));
+    const float release = patch_->release * ring_;
+    e *= std::exp(-dt * 4.0f / (release > 0.005f ? release : 0.005f));
   } else if (!attackDone_) {
     e = patch_->attack > dt ? e + dt / patch_->attack : 1.0f;
     if (e >= 1.0f) {
@@ -135,12 +144,14 @@ float Voice::NextEnvelope() noexcept {
   return e;
 }
 
-void Voice::Render(const PartControls& c, float* left, float* right) noexcept {
+void Voice::Render(const PartControls& given, float* left, float* right) noexcept {
   float l[kChunk] = {}, r[kChunk] = {};
+  PartControls c = given;
+  c.brightOctaves += bright_;
   if (kind_ == Kind::Drum) {
     Drum(l, r);
   } else if (kind_ == Kind::Played) {
-    players_.Render(c.bendCents, 30.0f * c.modulation, Clamp(0.35f * c.brightOctaves, -1.0f, 1.0f), c.effort, released_, kChunk, l, r);
+    players_.Render(c.bendCents, {30.0f * c.modulation + c.vibratoCents, c.vibratoHz, c.wander}, Clamp(0.35f * given.brightOctaves, -1.0f, 1.0f), c.effort, released_, kChunk, l, r);
     for (std::uint32_t i = 0; i < kChunk; ++i) {
       l[i] *= amplitude_;
       r[i] *= amplitude_;
@@ -150,15 +161,16 @@ void Voice::Render(const PartControls& c, float* left, float* right) noexcept {
     const Patch& p = *patch_;
     // Vibrato grows in after its delay.
     float cents = c.bendCents;
-    if (kind_ != Kind::Modal) {
+    const float wander = kind_ != Kind::Modal ? c.wander : 1.5f * (c.wander - 1.0f);  // struck metal is still by itself
+    if (wander > 0.0f) {
       const float next = 1.985f * driftNow_ - 0.98515f * driftBefore_ + 0.0025f * Random();
       driftBefore_ = driftNow_;
       driftNow_ = next;
-      cents += 6.0f * Clamp(next, -1.0f, 1.0f);
+      cents += 6.0f * wander * Clamp(next, -1.0f, 1.0f);
     }
-    const float depth = (p.vibratoCents + 45.0f * c.modulation) * Clamp((age_ - p.vibratoDelay) * 4.0f, 0.0f, 1.0f);
+    const float depth = (p.vibratoCents + 45.0f * c.modulation + c.vibratoCents) * Clamp((age_ - (c.vibratoCents > 0.0f ? 0.0f : p.vibratoDelay)) * 4.0f, 0.0f, 1.0f);
     if (depth > 0.0f) {
-      vibratoPhase_ += p.vibratoHz * static_cast<float>(kChunk) / fs_;
+      vibratoPhase_ += (c.vibratoHz > 0.0f ? c.vibratoHz : p.vibratoHz) * static_cast<float>(kChunk) / fs_;
       vibratoPhase_ -= std::floor(vibratoPhase_);
       cents += depth * Sine(vibratoPhase_);
     }
@@ -182,6 +194,14 @@ void Voice::Render(const PartControls& c, float* left, float* right) noexcept {
       e += step;
       l[i] *= e;
       r[i] *= e;
+    }
+  }
+  if (age_ < soften_ && kind_ != Kind::Drum) {
+    const float dt = 1.0f / fs_;
+    for (std::uint32_t i = 0; i < kChunk; ++i) {
+      const float g = Clamp((age_ + static_cast<float>(i) * dt) / soften_, 0.0f, 1.0f);
+      l[i] *= g;
+      r[i] *= g;
     }
   }
   if (killed_) {
@@ -536,6 +556,48 @@ void Voice::StartStruck() noexcept {
   knock_ = patch_->knock * (0.3f + 1.0f * velocity_) * (1.0f + 0.2f * Random());
   knockDecay_ = std::exp(-1.0f / (0.005f * fs_));
   knockCoef_ = 1.0f - std::exp(-2.0f * kPi * Clamp(900.0f + 2500.0f * velocity_, 200.0f, 0.4f * fs_) / fs_);
+}
+
+// The waveform as the caller wants it: the partials reshaped at the same loudness.
+void Voice::Voicing(const snd_score_tone& t) noexcept {
+  float before = 0.0f, after = 0.0f;
+  std::uint32_t n = partials_;
+  const float base = n > 0u ? pw_[0] : 1.0f;
+  const std::uint32_t set = patch_->engine == Engine::Struck ? 2u : 1u;  // copies of one partial lie side by side
+  for (std::uint32_t k = 0; k < n; ++k) {
+    before += pl_[k] * pl_[k] + pr_[k] * pr_[k];
+    const std::uint32_t number = k / set;
+    const float up = std::log2(pw_[k] / base);
+    const float db = t.partial_db[number < 8u ? number : 7u] + t.brightness_db * (up > 0.0f ? up : 0.0f) + (t.wander != 1.0f ? 0.8f * (t.wander - 1.0f) * Random() : 0.0f);
+    const float g = std::exp(db * 0.115129255f);
+    pl_[k] *= g;
+    pr_[k] *= g;
+    if (pd_[k] < 1.0f) pd_[k] = std::pow(pd_[k], 1.0f / t.ring);
+  }
+  if (t.beat_cents > 0.0f) {
+    const float up = std::exp2(t.beat_cents / 1200.0f);
+    for (std::uint32_t k = 0; k < n && partials_ < kMaxPartials; ++k) {
+      const std::uint32_t i = partials_++;
+      pw_[i] = pw_[k] * up;
+      pd_[i] = pd_[k];
+      px_[i] = px_[k];
+      py_[i] = py_[k];
+      pl_[i] = 0.6f * pl_[k];
+      pr_[i] = 0.6f * pr_[k];
+    }
+    n = partials_;
+  }
+  for (std::uint32_t k = 0; k < n; ++k) {
+    after += pl_[k] * pl_[k] + pr_[k] * pr_[k];
+    pc_[k] = std::cos(pw_[k]) * pd_[k];
+    ps_[k] = std::sin(pw_[k]) * pd_[k];
+  }
+  const float scale = after > 0.0f ? std::sqrt(before / after) : 0.0f;
+  for (std::uint32_t k = 0; k < n; ++k) {
+    pl_[k] *= scale;
+    pr_[k] *= scale;
+  }
+  knock_ *= t.strike;
 }
 
 void Voice::Modal(float bend, float* l, float* r) noexcept {

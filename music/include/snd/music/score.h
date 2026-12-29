@@ -29,7 +29,7 @@
  * several 10 KB files.
  *
  * Threads: one control thread at a time calls add / remove / set_part_gain /
- * set_acoustics / find_part (commands go through a lock-free ring); one thread
+ * set_acoustics / find_part / change_song / set_tone (commands go through a lock-free ring); one thread
  * at a time renders. Queries and set_tempo_scale: any thread. Rendering never
  * allocates or locks. Nothing has to be destroyed; free the memory after the
  * playback has ended (on_end) and the last render call has returned.
@@ -180,11 +180,75 @@ SND_API uint32_t SND_CALL snd_score_find_part(const snd_score* score, snd_id nam
 /* ------------------------------------------------------------------------- */
 typedef struct snd_score_player snd_score_player;
 
+/* An instrument of the caller's own: a held (bowed, blown, sung) sound given as
+ * numbers instead of a recording, in place of a General MIDI program. The
+ * numbers are those of music/tools/instrument-model: harmonics of the source,
+ * the fixed resonances (formants) of the body, and how level and pitch wander
+ * (second-order linear prediction in steps of 5 ms). All fields are 4 bytes
+ * wide without padding, so an instrument can be stored as it is (little endian). */
+#define SND_SCORE_MAX_INSTRUMENTS 8u
+#define SND_SCORE_INSTRUMENT_HARMONICS 32u
+#define SND_SCORE_INSTRUMENT_BODY 10u
+typedef struct snd_score_instrument {
+  uint32_t program;             /* 0 .. 127: which program it replaces */
+  uint32_t players;             /* 1 .. 7 */
+  float gain_db;                /* -40 .. 40 */
+  float width;                  /* 0 .. 1: how far the players sit apart */
+  float distance_m;             /* 0.5 .. 30 */
+  float reverb;                 /* 0 .. 2 */
+  float key;                    /* where harmonic_db was measured */
+  float harmonic_db[SND_SCORE_INSTRUMENT_HARMONICS];     /* -120 .. 40 */
+  float per_octave_db[SND_SCORE_INSTRUMENT_HARMONICS];   /* -40 .. 40 */
+  float body[SND_SCORE_INSTRUMENT_BODY][3];              /* hz 20 .. 20000, q 0.1 .. 40, dB -40 .. 40 */
+  float loud_db[4];             /* soft to loud, harmonics 1-2, 3-6, 7-14, 15 up; -20 .. 30 */
+  float level_walk[4][3];       /* a1, a2, spread (dB); must be stable */
+  float pitch_walk[3];          /* a1, a2, spread (cents) */
+  float vibrato_hz;             /* 0 .. 12 */
+  float vibrato_cents;          /* 0 .. 200 */
+  float vibrato_spread;         /* 0 .. 1: between the players */
+  float noise_db;               /* -90 .. 0: breath or bow against the tone */
+  float attack_s, bloom_db, ring_s;  /* 0.005 .. 2, 0 .. 12, 0.02 .. 8 */
+} snd_score_instrument;
+
 typedef struct snd_score_player_desc {
   uint32_t sample_rate;         /* the system's internal rate */
   uint32_t max_voices;          /* 1 .. SND_SCORE_MAX_VOICES; 0 = 64 */
   uint32_t max_slots;           /* 1 .. SND_SCORE_MAX_SLOTS; 0 = 16 */
+  uint32_t instrument_count;    /* 0 .. SND_SCORE_MAX_INSTRUMENTS */
+  const snd_score_instrument* instruments;  /* copied by init; a bad one: INVALID_ARGUMENT */
 } snd_score_player_desc;
+
+/* How a part is voiced, on top of its instrument. The defaults change nothing.
+ * Level, vibrato and wander reach notes that already sound; the rest applies
+ * to the notes that start afterwards. Drums only follow level_db. */
+typedef struct snd_score_tone {
+  float level_db;               /* -60 .. 12 */
+  float brightness_db;          /* -12 .. 12 per octave above the fundamental */
+  float partial_db[8];          /* -60 .. 24: the first 8 partials (loudness is kept) */
+  float wander;                 /* 0 .. 4; 1 = as the instrument is */
+  float vibrato_cents;          /* 0 .. 100, added */
+  float vibrato_hz;             /* 2 .. 10; 0 = the instrument's own */
+  float soften_s;               /* 0 .. 0.5: fades every note in */
+  float ring;                   /* 0.1 .. 4: how long notes ring */
+  float strike;                 /* 0 .. 4: hammer, pluck, breath or bow noise */
+  float beat_cents;             /* 0 .. 30: a second, detuned set of partials (struck sounds) */
+  float touch;                  /* 0 .. 2: how much velocity matters */
+} snd_score_tone;
+
+/* From one song to the next without a gap. At the grid point the parts of the
+ * running song leave (fade_out_beats, as in remove_part) and the bridge begins;
+ * where the bridge ends, `to` begins at entry_tick with its initial parts. The
+ * bridge is a score without a loop, written to lead into `to`. */
+typedef struct snd_score_transition {
+  const snd_score* bridge;      /* NULL: straight into `to` */
+  uint32_t timing;              /* snd_score_timing, on the running song */
+  uint32_t count;
+  float fade_out_beats;
+  uint32_t follow_tempo;        /* 1 = the bridge starts in the tempo it finds and has reached its own at its end;
+                                   0 = its own from the start (exact seconds, to match a picture) */
+  uint32_t entry_tick;          /* of `to`, before its end */
+  uint32_t change_room;         /* 1 = the room of `to` takes over where it begins */
+} snd_score_transition;
 
 /* A part in a player; 0 = none. Stale handles are recognised (generations). */
 typedef uint32_t snd_score_slot;
@@ -217,7 +281,7 @@ typedef struct snd_score_player_stats {
 typedef struct snd_score_position {
   uint32_t bar, beat, tick;     /* from 0, in the score; beat = the signature's unit */
   uint32_t song_tick;           /* the same as ticks from the start of the score */
-  double elapsed_beats;         /* quarter notes since the start, loops counted through */
+  double elapsed_beats;         /* quarter notes since the song's own start, loops counted through */
 } snd_score_position;
 
 /* 0 for a bad desc. */
@@ -227,6 +291,24 @@ SND_API size_t SND_CALL snd_score_player_bytes(const snd_score_player_desc* desc
  * parts than max_slots). */
 SND_API snd_result SND_CALL snd_score_player_init(void* memory, size_t bytes, const snd_score_player_desc* desc,
                                                   const snd_score* score, snd_score_player** out);
+
+/* Changes to another song. The player's time line becomes that of the bridge and
+ * then of `to`: position, grid and tempo follow. Slot handles taken before are
+ * stale from this call on; find_part finds the parts of the new songs (state
+ * PENDING until they begin). Changes of parts that still wait when the song
+ * changes are dropped. Another call before `to` has begun replaces what has not
+ * begun yet, so the last request wins. Control thread. Errors: INVALID_ARGUMENT
+ * (also a bridge that loops), LIMIT_REACHED (not enough free slots for the old
+ * and new parts together, or ring full); then nothing changes. */
+SND_API snd_result SND_CALL snd_score_player_change_song(snd_score_player* player, const snd_score* to,
+                                                         const snd_score_transition* how);
+/* The song that owns the time line now (the bridge while it plays). Any thread. */
+SND_API const snd_score* SND_CALL snd_score_player_get_song(const snd_score_player* player);
+/* Voices every part of that name, now and in later songs, with `tone` (NULL:
+ * back to the default). At most 16 names. Control thread. Errors:
+ * INVALID_ARGUMENT (a value out of range), LIMIT_REACHED. */
+SND_API void SND_CALL snd_score_tone_init(snd_score_tone* tone);
+SND_API snd_result SND_CALL snd_score_player_set_tone(snd_score_player* player, snd_id part, const snd_score_tone* tone);
 
 /* Adds a part. It joins the running song at the grid point (a long note that
  * should already sound there is taken up; drums only play new hits), fading in

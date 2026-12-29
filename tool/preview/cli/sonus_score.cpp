@@ -5,6 +5,8 @@
 //   sonus-score info <in.score>
 //   sonus-score render <in.score> <out.wav> [--seconds <s>] [--rate <hz>] [--room <name>]
 //                      [--gain <g>] [--at <bar>:<+|-><part>[:<fade beats>]] ...
+//                      [--instruments <file>] (snd_score_instrument, one after the other)
+//                      [--change <second>,<bridge.score|->,<next.score>,<entry beat>,<now|beat|bar>,<follow 0|1>] ...
 // Exit status: 0 = done, 1 = the music does not fit in the size limit, 2 = bad usage or a failure.
 #include <algorithm>
 #include <cmath>
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +31,8 @@ const char* const kUsage =
     "       sonus-score info <in.score>\n"
     "       sonus-score render <in.score> <out.wav> [--seconds <s>] [--rate <hz>] [--room <name>]\n"
     "                          [--gain <g>] [--at <bar>:<+|-><part>[:<fade beats>]] ...\n"
+    "                          [--instruments <file>]\n"
+    "                          [--change <second>,<bridge.score|->,<next.score>,<entry beat>,<now|beat|bar>,<follow 0|1>] ...\n"
     "rooms: dry studio chamber hall cathedral cave\n"
     "exit status: 0 = done, 1 = does not fit in the size limit, 2 = bad usage or a failure\n";
 
@@ -182,9 +187,37 @@ bool ParseChange(const std::string& s, Change* c) {  // <bar>:<+|-><part>[:<fade
   return !rest.empty();
 }
 
+// The song is asked to change at a moment of the output.
+struct SongChange {
+  double second = 0.0, entry = 0.0;
+  std::string bridge, next;
+  snd_score_timing timing = SND_SCORE_BAR;
+  bool follow = true;
+};
+bool ParseSongChange(const std::string& s, SongChange* c) {
+  std::vector<std::string> f(1);
+  for (const char ch : s) {
+    if (ch == ',') f.emplace_back();
+    else f.back() += ch;
+  }
+  if (f.size() != 6u || !Number(f[0], &c->second) || c->second < 0.0 || !Number(f[3], &c->entry) || c->entry < 0.0 ||
+      c->entry > 1.0e5) {
+    return false;
+  }
+  c->bridge = f[1] == "-" ? "" : f[1];
+  c->next = f[2];
+  if (f[4] == "now") c->timing = SND_SCORE_NOW;
+  else if (f[4] == "beat") c->timing = SND_SCORE_BEAT;
+  else if (f[4] != "bar") return false;
+  c->follow = f[5] == "1";
+  return !c->next.empty() && (f[5] == "0" || f[5] == "1");
+}
+
 int Render(const std::vector<std::string>& args) {
   std::vector<std::string> files;
   std::vector<Change> changes;
+  std::vector<SongChange> songChanges;
+  std::vector<std::uint8_t> instrumentData;
   double seconds = 0.0, rate = 48000.0, gain = 1.0;
   score::Acoustics room{};
   bool otherRoom = false;
@@ -204,6 +237,12 @@ int Render(const std::vector<std::string>& args) {
     } else if (a == "--at" && more) {
       if (!ParseChange(args[++i], &c)) return Usage();
       changes.push_back(c);
+    } else if (a == "--instruments" && more) {
+      if (!ReadFile(args[++i], &instrumentData)) return Fail("cannot read " + args[i]);
+    } else if (a == "--change" && more) {
+      SongChange s;
+      if (!ParseSongChange(args[++i], &s)) return Usage();
+      songChanges.push_back(s);
     } else if (a.rfind("--", 0) == 0) {
       return Usage();
     } else {
@@ -214,7 +253,24 @@ int Render(const std::vector<std::string>& args) {
   Loaded l;
   if (!ReadFile(files[0], &l.data)) return Fail("cannot read " + files[0]);
   if (Load(&l) != SND_OK) return Fail(files[0] + " is not a score");
+  std::vector<score::Instrument> instruments(instrumentData.size() / sizeof(score::Instrument));
+  if (instruments.size() * sizeof(score::Instrument) != instrumentData.size() || instruments.size() > SND_SCORE_MAX_INSTRUMENTS) {
+    return Fail("not instrument data");
+  }
+  if (!instruments.empty()) std::memcpy(instruments.data(), instrumentData.data(), instrumentData.size());
+  std::vector<std::unique_ptr<Loaded>> others;  // two per song change: bridge (or nothing), next
+  for (const SongChange& s : songChanges) {
+    for (const std::string& name : {s.bridge, s.next}) {
+      others.push_back(std::make_unique<Loaded>());
+      if (name.empty()) continue;
+      if (!ReadFile(name, &others.back()->data)) return Fail("cannot read " + name);
+      if (Load(others.back().get()) != SND_OK) return Fail(name + " is not a score");
+    }
+  }
+  std::size_t nextSong = 0;
   score::PlayerDesc desc{};
+  desc.instrument_count = static_cast<std::uint32_t>(instruments.size());
+  desc.instruments = instruments.data();
   desc.sample_rate = static_cast<std::uint32_t>(rate);
   desc.max_slots = SND_SCORE_MAX_SLOTS;
   std::vector<unsigned char> memory(score::PlayerBytes(desc));
@@ -248,6 +304,20 @@ int Render(const std::vector<std::string>& args) {
   double peak = 0.0;
   std::uint32_t bars = 0, lastBar = 0;  // bars counted through the loops
   for (std::uint32_t done = 0; done < frames;) {
+    while (nextSong < songChanges.size() && static_cast<double>(done) >= songChanges[nextSong].second * rate) {
+      const SongChange& c = songChanges[nextSong];
+      score::Transition how{};
+      how.bridge = others[2u * nextSong]->score;
+      how.timing = c.timing;
+      how.count = 1;
+      how.fade_out_beats = 1.0f;
+      how.follow_tempo = c.follow ? 1u : 0u;
+      how.entry_tick = static_cast<std::uint32_t>(c.entry * SND_SCORE_TICKS_PER_BEAT);
+      how.change_room = 1;
+      const snd_result r = score::ChangeSong(player, others[2u * nextSong + 1u]->score, how);
+      if (r != SND_OK) return Fail("cannot change to " + c.next + " (error " + std::to_string(r) + ")");
+      ++nextSong;
+    }
     // A change is asked for during the bar before it and lands on the bar line.
     while (next < changes.size() && (changes[next].bar == 0u || bars + 1u >= changes[next].bar)) {
       const Change& c = changes[next++];
