@@ -46,6 +46,24 @@
 - Linux（実物のサウンドカード）・Windows・macOS・iOS・Android の実機では、まだ 1 台も確かめていない（下の「出力機器の種類の確認（実機）」
   の表を埋める）。Windows のコードは MinGW でのコンパイルだけ、macOS / iOS のコードはこの環境ではビルドしていない。
 
+### MIDI からの BGM（設計書 8.8）
+
+1 曲 10,000 バイト以下の楽譜データを、録音なしでその場で演奏する。部屋の響きを計算し、パートを拍や小節に合わせて足したり抜いたりできる。
+
+```cpp
+#include "snd/music/score.hpp"   // sonus_music をリンクする
+// 読み込み: snd_score_load → snd_score_player_init（メモリは呼び出し側）
+snd_synth_desc d{};
+d.callback = snd_score_player_synth_callback;
+d.user = player;
+d.channels = 2;
+d.volume = 1.0f;
+snd_play_synth(sys, &d, snd_emitter_handle{}, nullptr);
+// 戦闘に入った: 次の小節からドラムを足し、ピアノを 2 拍で抜く
+snd_score_player_add_part(player, score, snd_score_find_part(score, snd_hash_id("Drums")), 1.0f, SND_SCORE_BAR, 1, 0.0f, nullptr);
+snd_score_player_remove_part(player, snd_score_player_find_part(player, snd_hash_id("Piano")), SND_SCORE_BAR, 1, 2.0f);
+```
+
 ## ビルドとテスト
 
 必要なもの: CMake 3.24 以上、Ninja、C++20 / C11 コンパイラ（gcc 13、clang 18 で確認）。サードパーティ依存は
