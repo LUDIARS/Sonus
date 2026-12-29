@@ -29,7 +29,8 @@ constexpr double kNever = std::numeric_limits<double>::infinity();
 constexpr float kPi = 3.14159265f;
 constexpr double kChaseTicks = kBeatTicks / 4.0;  // what a held note must still have to be taken up
 
-enum class CommandKind : std::uint8_t { Add, Remove, Gain, Acoustics };
+enum class CommandKind : std::uint8_t { Add, Remove, Gain, Acoustics, Song, Tone };
+constexpr std::uint32_t kMaxTones = 16;
 
 struct Command {
   CommandKind kind = CommandKind::Gain;
@@ -42,6 +43,26 @@ struct Command {
   const snd_score* score = nullptr;
   std::uint32_t part = 0;
   snd_score_acoustics acoustics{};
+  // Song: score = the new song, how = the way there. Add: 1 = begins with the bridge, 2 = with
+  // the new song; 0 = at its own grid point.
+  std::uint8_t stage = 0;
+  snd_score_transition how{};
+  // Tone: into place `part`, for the parts named `name`.
+  snd_id name = 0;
+  snd_score_tone tone{};
+};
+
+struct ToneOf {
+  snd_id name = 0;
+  bool set = false;
+  snd_score_tone tone{};
+};
+
+// An instrument of the caller's own.
+struct OwnInstrument {
+  std::uint32_t program = 0;
+  PlayedModel model{};
+  Patch patch{};
 };
 
 struct PendingChange {
@@ -97,6 +118,8 @@ struct Slot {
   const snd_score* score = nullptr;
   const Part* part = nullptr;
   const Patch* patch = nullptr;  // nullptr: drums
+  const snd_score_tone* tone = nullptr;
+  float toneLevel = 1.0f;
   std::uint32_t note = 0, control = 0;
   double noteBase = 0.0, controlBase = 0.0;  // elapsed tick of song tick 0 in this pass of the loop
   double stopAt = kNever;
@@ -146,6 +169,7 @@ struct snd_score_player {
   float fs = 48000.0f;
   std::uint32_t maxVoices = 0, voiceCount = 0, slotCount = 0, stringFrames = 0;
   const snd_score* song = nullptr;
+  double songBase = 0.0;  // elapsed tick of its tick 0
   Slot* slots = nullptr;
   Voice* voices = nullptr;
   float* strings = nullptr;
@@ -155,6 +179,10 @@ struct snd_score_player {
   alignas(64) std::atomic<std::uint32_t> head{0};
   std::atomic<std::uint64_t> refused{0};
   std::atomic<float> tempoScale{1.0f};
+  bool together = false;
+  std::uint32_t heldBack = 0;
+  snd_id toneNames[kMaxTones] = {};
+  std::uint32_t toneCount = 0;
   alignas(64) std::atomic<std::uint32_t> tail{0};
   Command ring[kRing];
 
@@ -162,11 +190,19 @@ struct snd_score_player {
   PendingChange pending[kRing];
   std::uint32_t pendingCount = 0;
   double elapsed = 0.0;
+  Command change;               // the song change under way
+  std::uint8_t changeStage = 0;  // see ServeSongChange
+  double changeAt = 0.0;
+  float tempoFrom = 1.0f;       // the bridge's speed against its own tempo at its beginning
+  double bridgeStart = 0.0;
+  ToneOf tones[kMaxTones];
+  OwnInstrument own[SND_SCORE_MAX_INSTRUMENTS];
+  std::uint32_t ownCount = 0;
   std::uint64_t noteOrder = 0;
   snd_score_acoustics room{};
   snd_score_acoustics nextRoom{};
   bool roomChanges = false;
-  float wet = 1.0f;
+  float wet = 1.0f, wetSeconds = 0.05f;
   LateReverb late;
   float limiter = 1.0f, heldWanted = 1.0f;
   float held[2][kChunk] = {};  // the chunk the limiter looks ahead by
@@ -178,7 +214,9 @@ struct snd_score_player {
   float busL[SND_SCORE_MAX_SLOTS][kChunk] = {}, busR[SND_SCORE_MAX_SLOTS][kChunk] = {};
 
   // Published.
-  alignas(64) std::atomic<double> position{0.0};
+  alignas(64) std::atomic<std::uint32_t> shown{0};  // odd while song and position are written
+  std::atomic<double> position{0.0};
+  std::atomic<const snd_score*> shownSong{nullptr};
   std::atomic<std::uint32_t> activeVoices{0}, playingParts{0}, finished{0};
   std::atomic<std::uint64_t> started{0}, stolen{0};
 };
@@ -230,10 +268,28 @@ std::uint32_t TakeVoice(snd_score_player* p) noexcept {
   return fading != p->voiceCount ? fading : victim;
 }
 
+// Position in the song that owns the time line.
+double SongNow(const snd_score_player& p, double elapsed) noexcept { return SongTick(*p.song, elapsed - p.songBase); }
+
+const Patch& PatchOf(const snd_score_player& p, std::uint32_t program) noexcept {
+  for (std::uint32_t i = 0; i < p.ownCount; ++i) {
+    if (p.own[i].program == program) return p.own[i].patch;
+  }
+  return PatchFor(program);
+}
+
+double TicksPerSecond(const snd_score_player& p) noexcept {
+  double speed = static_cast<double>(p.tempoScale.load(std::memory_order_relaxed));
+  if (p.changeStage >= 2u && p.tempoFrom != 1.0f) {  // the bridge moves from the old tempo to its own
+    const double x = (p.elapsed - p.bridgeStart) / static_cast<double>(p.song->loopEnd);
+    speed *= std::pow(static_cast<double>(p.tempoFrom), x < 1.0 ? 1.0 - x : 0.0);
+  }
+  return kBeatTicks * 1.0e6 / UsPerBeatAt(*p.song, SongNow(p, p.elapsed)) * speed;
+}
+
 // Song seconds of `ticks` at the tempo of now.
 float Seconds(const snd_score_player& p, double ticks) noexcept {
-  const double us = UsPerBeatAt(*p.song, SongTick(*p.song, p.elapsed));
-  return static_cast<float>(ticks / kBeatTicks * us * 1.0e-6 / static_cast<double>(p.tempoScale.load(std::memory_order_relaxed)));
+  return static_cast<float>(ticks / TicksPerSecond(p));
 }
 
 // A bowed or blown line goes on without a new attack: looks for the note of the part that ends
@@ -281,6 +337,7 @@ void StartNote(snd_score_player* p, std::uint32_t slotIndex, const Note& n, std:
   start.offset = offset;
   start.seed = static_cast<std::uint32_t>(v.order) + 1u;
   start.sampleRate = p->fs;
+  start.tone = drums ? nullptr : s.tone;
   start.seconds = Seconds(*p, end - begin);
   if (!drums && s.patch->engine == Engine::Played) FindLegato(p, slotIndex, begin, &start);
   v.Start(start, p->strings + std::size_t{at} * p->stringFrames, p->stringFrames);
@@ -303,10 +360,24 @@ void PlaceSlot(snd_score_player* p, Slot* s) noexcept {
 
 void SetProgram(snd_score_player* p, Slot* s, std::uint32_t program) noexcept {
   static constexpr Body kNone = {1.0f, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-  s->patch = s->part->drums ? nullptr : &PatchFor(program);
+  s->patch = s->part->drums ? nullptr : &PatchOf(*p, program);
   s->distance = s->patch != nullptr ? s->patch->distance : kDrumDistance;
   s->body.Set(s->patch != nullptr ? s->patch->body : kNone, p->fs);
   PlaceSlot(p, s);
+}
+
+void UseTone(const snd_score_player& p, Slot* s) noexcept {
+  s->tone = nullptr;
+  for (const ToneOf& t : p.tones) {
+    if (t.set && t.name == s->part->id) s->tone = &t.tone;
+  }
+  s->toneLevel = s->tone != nullptr ? std::exp(s->tone->level_db * 0.115129255f) : 1.0f;
+}
+// Of the slot's controls: what the tone says is kept through a reset.
+void ToneControls(Slot* s) noexcept {
+  s->controls.wander = s->tone != nullptr ? s->tone->wander : 1.0f;
+  s->controls.vibratoCents = s->tone != nullptr ? s->tone->vibrato_cents : 0.0f;
+  s->controls.vibratoHz = s->tone != nullptr ? s->tone->vibrato_hz : 0.0f;
 }
 
 void ApplyControl(snd_score_player* p, Slot* s, const Control& c) noexcept {
@@ -340,6 +411,7 @@ std::uint32_t FirstAt(const T* events, std::uint32_t count, double tick) noexcep
 // The controllers as they stand just before song tick `tick`.
 void ChaseControls(snd_score_player* p, Slot* s, double tick) noexcept {
   s->controls = PartControls();
+  ToneControls(s);
   s->volume = s->part->volume;
   s->expression = 127;
   s->controls.effort = 1.0f;
@@ -350,7 +422,7 @@ void ChaseControls(snd_score_player* p, Slot* s, double tick) noexcept {
     if (c[i].kind == ControlKind::Program) program = c[i].value;
     else ApplyControl(p, s, c[i]);
   }
-  const Patch* now = s->part->drums ? nullptr : &PatchFor(program);
+  const Patch* now = s->part->drums ? nullptr : &PatchOf(*p, program);
   if (now != s->patch) SetProgram(p, s, program);
 }
 
@@ -364,7 +436,7 @@ bool Sustains(const Patch& p) noexcept {
 void ChaseNotes(snd_score_player* p, std::uint32_t slotIndex, double elapsed) noexcept {
   Slot& s = p->slots[slotIndex];
   if (s.patch == nullptr || !Sustains(*s.patch)) return;
-  const double song = SongTick(*s.score, elapsed);
+  const double song = SongTick(*s.score, elapsed - p->songBase);
   const Note* n = s.score->notes + s.part->firstNote;
   const std::uint32_t before = FirstAt(n, s.part->noteCount, song);
   for (std::uint32_t i = 0; i < before; ++i) {
@@ -395,8 +467,9 @@ void StartPart(snd_score_player* p, const Command& c, double at, double ticksPer
   s.early.Clear();
   s.body.Clear();
   s.tailChunks = 0;
+  UseTone(*p, &s);
   SetProgram(p, &s, s.part->program);
-  const double song = SongTick(*c.score, at);
+  const double song = SongTick(*c.score, at - p->songBase);
   ChaseControls(p, &s, song);
   s.note = FirstAt(c.score->notes + s.part->firstNote, s.part->noteCount, song);
   s.noteBase = s.controlBase = at - song;
@@ -408,7 +481,7 @@ void StartPart(snd_score_player* p, const Command& c, double at, double ticksPer
     s.rampChunks = 0;
   }
   s.state.store(SND_SCORE_SLOT_PLAYING, std::memory_order_release);
-  if (at > 0.0) ChaseNotes(p, c.slot, at);
+  if (at > p->songBase) ChaseNotes(p, c.slot, at);
 }
 
 void FreeSlot(Slot* s) noexcept {
@@ -471,6 +544,89 @@ bool Apply(snd_score_player* p, const Command& c, double at, double ticksPerChun
   return true;
 }
 
+// Drops waiting changes: parts that would come with a song change, or else those made for the
+// song that ends.
+void Forget(snd_score_player* p, bool ofSongChange) noexcept {
+  for (std::uint32_t i = 0; i < p->pendingCount;) {
+    const Command c = p->pending[i].command;
+    if ((c.stage != 0u) != ofSongChange) {
+      ++i;
+      continue;
+    }
+    if (c.kind == CommandKind::Add) FreeSlot(&p->slots[c.slot]);
+    DropPending(p, i);
+  }
+}
+
+// `song` takes the time line over at elapsed tick `at`, from its tick `entry` on.
+void BeginSong(snd_score_player* p, const snd_score* song, double at, std::uint32_t entry, std::uint8_t stage,
+               double ticksPerChunk) noexcept {
+  p->song = song;
+  p->songBase = at - static_cast<double>(entry);
+  for (std::uint32_t i = 0; i < p->pendingCount;) {
+    const Command c = p->pending[i].command;
+    if (c.stage != stage) {
+      ++i;
+      continue;
+    }
+    DropPending(p, i);
+    StartPart(p, c, at, ticksPerChunk);
+  }
+}
+
+// The old parts go: they fade, or stop and ring out.
+void SendAway(snd_score_player* p, float fadeBeats, double at, double ticksPerChunk) noexcept {
+  for (std::uint32_t i = 0; i < p->slotCount; ++i) {
+    const Slot& s = p->slots[i];
+    if (!s.live || s.leaving) continue;
+    Command c;
+    c.kind = CommandKind::Remove;
+    c.slot = i;
+    c.generation = s.generation;
+    c.fadeBeats = fadeBeats;
+    (void)Apply(p, c, at, ticksPerChunk);
+  }
+}
+
+// changeStage: 1 waits for its grid point, 2 the bridge plays, 3 waits while an earlier bridge
+// plays (which keeps its speed until then).
+void ServeSongChange(snd_score_player* p, double to, double ticksPerChunk) noexcept {
+  if ((p->changeStage == 1u || p->changeStage == 3u) && p->changeAt < to) {
+    const Command c = p->change;
+    const double at = p->changeAt;
+    const double before = TicksPerSecond(*p) / static_cast<double>(p->tempoScale.load(std::memory_order_relaxed));
+    Forget(p, false);
+    SendAway(p, c.how.fade_out_beats, at, ticksPerChunk);
+    if (c.how.bridge != nullptr) {
+      BeginSong(p, c.how.bridge, at, 0, 1, ticksPerChunk);
+      p->bridgeStart = at;
+      p->tempoFrom = c.how.follow_tempo != 0u
+                         ? static_cast<float>(before * UsPerBeatAt(*c.how.bridge, 0.0) * 1.0e-6 / kBeatTicks)
+                         : 1.0f;
+      p->changeAt = at + static_cast<double>(c.how.bridge->loopEnd);
+      p->changeStage = 2;
+    } else {
+      p->changeStage = 0;
+      BeginSong(p, c.score, at, c.how.entry_tick, 2, ticksPerChunk);
+    }
+  }
+  if (p->changeStage == 2u && p->changeAt < to) {
+    const Command c = p->change;
+    const double at = p->changeAt;
+    Forget(p, false);
+    SendAway(p, 0.0f, at, ticksPerChunk);
+    p->changeStage = 0;
+    BeginSong(p, c.score, at, c.how.entry_tick, 2, ticksPerChunk);
+  } else {
+    return;
+  }
+  if (p->change.how.change_room != 0u) {
+    p->nextRoom = p->change.score->acoustics;
+    p->roomChanges = true;
+    p->wetSeconds = 0.6f;
+  }
+}
+
 void TakeCommands(snd_score_player* p) noexcept {
   std::uint32_t tail = p->tail.load(std::memory_order_relaxed);
   const std::uint32_t head = p->head.load(std::memory_order_acquire);
@@ -479,10 +635,30 @@ void TakeCommands(snd_score_player* p) noexcept {
     if (c.kind == CommandKind::Acoustics) {
       p->nextRoom = c.acoustics;
       p->roomChanges = true;
+      p->wetSeconds = 0.05f;
+    } else if (c.kind == CommandKind::Tone) {
+      ToneOf& t = p->tones[c.part];
+      t.name = c.name;
+      t.set = c.count != 0u;
+      t.tone = c.tone;
+      for (std::uint32_t i = 0; i < p->slotCount; ++i) {
+        if (!p->slots[i].live || p->slots[i].part->id != c.name) continue;
+        UseTone(*p, &p->slots[i]);
+        ToneControls(&p->slots[i]);
+      }
+    } else if (c.kind == CommandKind::Song) {
+      Forget(p, true);  // what an earlier request still had to bring in
+      p->change = c;
+      p->changeAt = NextGrid(*p->song, p->elapsed - p->songBase, c.timing, c.count) + p->songBase;
+      p->changeStage = p->changeStage == 2u ? 3u : 1u;
+    } else if (c.stage != 0u) {
+      PendingChange& q = p->pending[p->pendingCount++];
+      q.command = c;
+      q.at = kNever;
     } else {
       PendingChange& q = p->pending[p->pendingCount++];
       q.command = c;
-      q.at = NextGrid(*p->song, p->elapsed, c.timing, c.count);
+      q.at = NextGrid(*p->song, p->elapsed - p->songBase, c.timing, c.count) + p->songBase;
     }
     ++tail;
   }
@@ -540,7 +716,7 @@ void MixSlot(snd_score_player* p, std::uint32_t index, bool sounding, float* out
     s.gain += s.gainStep;
     if (--s.rampChunks == 0u) s.gain = s.gainTarget;
   }
-  const float to = s.gain * Square(s.volume) * Square(s.expression);
+  const float to = s.gain * s.toneLevel * Square(s.volume) * Square(s.expression);
   if (sounding) {
     s.body.Run(l, 0);
     s.body.Run(r, 1);
@@ -575,7 +751,7 @@ void MixSlot(snd_score_player* p, std::uint32_t index, bool sounding, float* out
 
 // The wet part steps aside while the room is rebuilt.
 void UpdateRoom(snd_score_player* p) noexcept {
-  const float step = static_cast<float>(kChunk) / (0.05f * p->fs);
+  const float step = static_cast<float>(kChunk) / (p->wetSeconds * p->fs);
   if (!p->roomChanges) {
     p->wet = p->wet + step < 1.0f ? p->wet + step : 1.0f;
     return;
@@ -632,12 +808,11 @@ void Master(snd_score_player* p) noexcept {
 
 void RenderChunk(snd_score_player* p) noexcept {
   TakeCommands(p);
-  const snd_score& song = *p->song;
   const double from = p->elapsed;
-  const double ticksPerFrame = kBeatTicks * 1.0e6 / UsPerBeatAt(song, SongTick(song, from)) / static_cast<double>(p->fs) *
-                               static_cast<double>(p->tempoScale.load(std::memory_order_relaxed));
+  const double ticksPerFrame = TicksPerSecond(*p) / static_cast<double>(p->fs);
   const double ticksPerChunk = ticksPerFrame * kChunk;
   const double to = from + ticksPerChunk;
+  ServeSongChange(p, to, ticksPerChunk);
   for (std::uint32_t i = 0; i < p->pendingCount;) {
     if (p->pending[i].at >= to) {
       ++i;
@@ -680,10 +855,16 @@ void RenderChunk(snd_score_player* p) noexcept {
   Master(p);
 
   p->elapsed = to;
-  p->position.store(to, std::memory_order_relaxed);
+  const std::uint32_t turn = p->shown.load(std::memory_order_relaxed);
+  p->shown.store(turn + 1u, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+  p->position.store(to - p->songBase, std::memory_order_relaxed);
+  p->shownSong.store(p->song, std::memory_order_relaxed);
+  p->shown.store(turn + 2u, std::memory_order_release);
   p->activeVoices.store(active, std::memory_order_relaxed);
   p->playingParts.store(playing, std::memory_order_relaxed);
-  const bool over = !song.loops && to >= static_cast<double>(song.loopEnd) && active == 0u &&
+  const snd_score& song = *p->song;
+  const bool over = p->changeStage == 0u && !song.loops && to - p->songBase >= static_cast<double>(song.loopEnd) && active == 0u &&
                     static_cast<float>(p->quietChunks * kChunk) > 0.1f * p->fs;
   p->finished.store(over ? 1u : 0u, std::memory_order_relaxed);
 }
@@ -700,8 +881,9 @@ bool Send(snd_score_player* p, const Command& c) noexcept {
     p->refused.fetch_add(1u, std::memory_order_relaxed);
     return false;
   }
-  p->ring[head & (kRing - 1u)] = c;
-  p->head.store(head + 1u, std::memory_order_release);
+  p->ring[(head + p->heldBack) & (kRing - 1u)] = c;
+  if (p->together) ++p->heldBack;  // change_song: shown to the render thread all at once
+  else p->head.store(head + 1u, std::memory_order_release);
   return true;
 }
 
@@ -715,11 +897,76 @@ bool Decode(const snd_score_player* p, snd_score_slot handle, std::uint32_t* ind
 bool ValidChange(snd_score_timing timing, float fade) noexcept {
   return timing <= SND_SCORE_LOOP && fade >= 0.0f && fade <= 100000.0f;
 }
+bool Between(float v, float lo, float hi) noexcept { return v >= lo && v <= hi; }  // false for NaN
+
+bool ValidTone(const snd_score_tone& t) noexcept {
+  bool good = Between(t.level_db, -60.0f, 12.0f) && Between(t.brightness_db, -12.0f, 12.0f) && Between(t.wander, 0.0f, 4.0f) &&
+              Between(t.vibrato_cents, 0.0f, 100.0f) && (t.vibrato_hz == 0.0f || Between(t.vibrato_hz, 2.0f, 10.0f)) &&
+              Between(t.soften_s, 0.0f, 0.5f) && Between(t.ring, 0.1f, 4.0f) && Between(t.strike, 0.0f, 4.0f) &&
+              Between(t.beat_cents, 0.0f, 30.0f) && Between(t.touch, 0.0f, 2.0f);
+  for (const float db : t.partial_db) good = good && Between(db, -60.0f, 24.0f);
+  return good;
+}
+
+// A walk that would run away is refused: the roots of 1 - a1 z - a2 z^2 must lie outside the circle.
+bool ValidWalk(const float w[3]) noexcept {
+  return Between(w[1], -0.9999f, 0.9999f) && Between(w[0], w[1] - 0.9999f, 0.9999f - w[1]) && Between(w[2], 0.0f, 20.0f);
+}
+
+bool ValidInstrument(const snd_score_instrument& in) noexcept {
+  bool good = in.program < 128u && in.players >= 1u && in.players <= Players::kMaxPlayers && Between(in.gain_db, -40.0f, 40.0f) &&
+              Between(in.width, 0.0f, 1.0f) && Between(in.distance_m, 0.5f, 30.0f) && Between(in.reverb, 0.0f, 2.0f) &&
+              Between(in.key, 0.0f, 127.0f) && ValidWalk(in.pitch_walk) && Between(in.vibrato_hz, 0.0f, 12.0f) &&
+              Between(in.vibrato_cents, 0.0f, 200.0f) && Between(in.vibrato_spread, 0.0f, 1.0f) &&
+              Between(in.noise_db, -90.0f, 0.0f) && Between(in.attack_s, 0.005f, 2.0f) && Between(in.bloom_db, 0.0f, 12.0f) &&
+              Between(in.ring_s, 0.02f, 8.0f);
+  for (std::uint32_t i = 0; i < kModelHarmonics; ++i) {
+    good = good && Between(in.harmonic_db[i], -120.0f, 40.0f) && Between(in.per_octave_db[i], -40.0f, 40.0f);
+  }
+  for (const auto& b : in.body) good = good && Between(b[0], 20.0f, 20000.0f) && Between(b[1], 0.1f, 40.0f) && Between(b[2], -40.0f, 40.0f);
+  for (std::uint32_t g = 0; g < kHarmonicGroups; ++g) good = good && Between(in.loud_db[g], -20.0f, 30.0f) && ValidWalk(in.level_walk[g]);
+  return good;
+}
+
+void Adopt(const snd_score_instrument& in, OwnInstrument* out) noexcept {
+  static_assert(kModelHarmonics == SND_SCORE_INSTRUMENT_HARMONICS && kBodySections == SND_SCORE_INSTRUMENT_BODY);
+  static_assert(sizeof(snd_score_instrument) == 4u * (7u + 64u + 30u + 4u + 12u + 3u + 7u));
+  out->program = in.program;
+  PlayedModel& m = out->model;
+  m.key = in.key;
+  for (std::uint32_t i = 0; i < kModelHarmonics; ++i) {
+    m.harmonics[i] = in.harmonic_db[i];
+    m.perOctave[i] = in.per_octave_db[i];
+  }
+  for (std::uint32_t i = 0; i < kBodySections; ++i) m.body[i] = {in.body[i][0], in.body[i][1], in.body[i][2]};
+  for (std::uint32_t g = 0; g < kHarmonicGroups; ++g) {
+    m.loudGroups[g] = in.loud_db[g];
+    m.level[g] = {in.level_walk[g][0], in.level_walk[g][1], in.level_walk[g][2]};
+  }
+  m.pitch = {in.pitch_walk[0], in.pitch_walk[1], in.pitch_walk[2]};
+  m.vibratoHz = in.vibrato_hz;
+  m.vibratoCents = in.vibrato_cents;
+  m.vibratoSpread = in.vibrato_spread;
+  m.noiseDb = in.noise_db;
+  m.attackSeconds = in.attack_s;
+  m.bloomDb = in.bloom_db;
+  m.ringSeconds = in.ring_s;
+  Patch& p = out->patch;
+  p.engine = Engine::Played;
+  p.gain = std::exp(in.gain_db * 0.115129255f);
+  p.players = in.players;
+  p.width = in.width;
+  p.distance = in.distance_m;
+  p.reverb = in.reverb;
+  p.zones[0] = {127u, &m, nullptr};
+}
+
 bool ValidGain(float gain) noexcept { return gain >= 0.0f && gain <= 8.0f; }
 
 bool LayoutFor(const snd_score_player_desc* d, Layout* l) noexcept {
   if (d == nullptr || d->sample_rate < SND_SCORE_MIN_SAMPLE_RATE || d->sample_rate > SND_SCORE_MAX_SAMPLE_RATE ||
-      d->max_voices > SND_SCORE_MAX_VOICES || d->max_slots > SND_SCORE_MAX_SLOTS) {
+      d->max_voices > SND_SCORE_MAX_VOICES || d->max_slots > SND_SCORE_MAX_SLOTS ||
+      d->instrument_count > SND_SCORE_MAX_INSTRUMENTS || (d->instrument_count > 0u && d->instruments == nullptr)) {
     return false;
   }
   const auto fs = static_cast<float>(d->sample_rate);
@@ -738,7 +985,7 @@ bool LayoutFor(const snd_score_player_desc* d, Layout* l) noexcept {
 }
 
 snd_result AddPart(snd_score_player* p, const snd_score* score, std::uint32_t part, float gain, snd_score_timing timing,
-                   std::uint32_t count, float fade, snd_score_slot* out) noexcept {
+                   std::uint32_t count, float fade, snd_score_slot* out, std::uint8_t stage = 0) noexcept {
   std::uint32_t i = 0;
   while (i < p->slotCount && p->slots[i].state.load(std::memory_order_acquire) != SND_SCORE_SLOT_NONE) ++i;
   if (i == p->slotCount) return SND_ERR_LIMIT_REACHED;
@@ -754,6 +1001,7 @@ snd_result AddPart(snd_score_player* p, const snd_score* score, std::uint32_t pa
   c.fadeBeats = fade;
   c.score = score;
   c.part = part;
+  c.stage = stage;
   p->slots[i].state.store(SND_SCORE_SLOT_PENDING, std::memory_order_relaxed);
   if (!Send(p, c)) {
     p->slots[i].state.store(SND_SCORE_SLOT_NONE, std::memory_order_relaxed);
@@ -819,6 +1067,9 @@ snd_result SND_CALL snd_score_player_init(void* memory, size_t bytes, const snd_
   std::uint32_t initial = 0;
   for (std::uint32_t i = 0; i < score->partCount; ++i) initial += score->parts[i].initial ? 1u : 0u;
   if (initial > l.slotCount) return SND_ERR_LIMIT_REACHED;
+  for (std::uint32_t i = 0; i < desc->instrument_count; ++i) {
+    if (!ValidInstrument(desc->instruments[i])) return SND_ERR_INVALID_ARGUMENT;
+  }
 
   unsigned char* base = static_cast<unsigned char*>(memory) + skip;
   auto* p = new (base) snd_score_player();
@@ -828,6 +1079,7 @@ snd_result SND_CALL snd_score_player_init(void* memory, size_t bytes, const snd_
   p->slotCount = l.slotCount;
   p->stringFrames = l.stringFrames;
   p->song = score;
+  p->shownSong.store(score, std::memory_order_relaxed);
   p->slots = reinterpret_cast<Slot*>(base + l.slots);
   p->voices = reinterpret_cast<Voice*>(base + l.voices);
   p->strings = reinterpret_cast<float*>(base + l.strings);
@@ -841,6 +1093,7 @@ snd_result SND_CALL snd_score_player_init(void* memory, size_t bytes, const snd_
   p->room = score->acoustics;
   p->late.Bind(reinterpret_cast<float*>(base + l.late), p->fs);
   p->late.Configure(p->room);
+  for (std::uint32_t i = 0; i < desc->instrument_count; ++i) Adopt(desc->instruments[i], &p->own[p->ownCount++]);
   (void)PatchFor(0);  // builds the tone table now, not on the render thread
   p->magic = kPlayerMagic;
   for (std::uint32_t i = 0; i < score->partCount; ++i) {
@@ -872,11 +1125,76 @@ snd_result SND_CALL snd_score_player_set_part_gain(snd_score_player* player, snd
   return ChangePart(player, slot, CommandKind::Gain, gain, timing, count, fade_beats);
 }
 
+snd_result SND_CALL snd_score_player_change_song(snd_score_player* player, const snd_score* to,
+                                                 const snd_score_transition* how) {
+  if (!IsPlayer(player) || !IsScore(to) || how == nullptr || !ValidChange(how->timing, how->fade_out_beats) ||
+      how->entry_tick >= to->loopEnd || (how->bridge != nullptr && (!IsScore(how->bridge) || how->bridge->loops))) {
+    return SND_ERR_INVALID_ARGUMENT;
+  }
+  const snd_score* songs[2] = {how->bridge, to};
+  std::uint32_t needed = 0, free = 0;
+  for (const snd_score* s : songs) {
+    for (std::uint32_t i = 0; s != nullptr && i < s->partCount; ++i) needed += s->parts[i].initial ? 1u : 0u;
+  }
+  for (std::uint32_t i = 0; i < player->slotCount; ++i) {
+    free += player->slots[i].state.load(std::memory_order_acquire) == SND_SCORE_SLOT_NONE ? 1u : 0u;
+  }
+  const std::uint32_t queued = player->head.load(std::memory_order_relaxed) - player->tail.load(std::memory_order_acquire);
+  if (needed > free || queued + needed + 1u > kRing) return SND_ERR_LIMIT_REACHED;
+  for (std::uint32_t i = 0; i < player->slotCount; ++i) player->notes[i].removed = true;
+  player->together = true;
+  Command c;
+  c.kind = CommandKind::Song;
+  c.score = to;
+  c.timing = how->timing;
+  c.count = how->count;
+  c.how = *how;
+  (void)Send(player, c);
+  for (std::uint8_t stage = 1; stage <= 2u; ++stage) {
+    const snd_score* s = songs[stage - 1u];
+    for (std::uint32_t i = 0; s != nullptr && i < s->partCount; ++i) {
+      if (s->parts[i].initial) (void)AddPart(player, s, i, 1.0f, SND_SCORE_NOW, 1, 0.0f, nullptr, stage);
+    }
+  }
+  player->head.store(player->head.load(std::memory_order_relaxed) + player->heldBack, std::memory_order_release);
+  player->heldBack = 0;
+  player->together = false;
+  return SND_OK;
+}
+
+const snd_score* SND_CALL snd_score_player_get_song(const snd_score_player* player) {
+  return IsPlayer(player) ? player->shownSong.load(std::memory_order_acquire) : nullptr;
+}
+
+void SND_CALL snd_score_tone_init(snd_score_tone* tone) {
+  if (tone == nullptr) return;
+  *tone = {};
+  tone->wander = tone->ring = tone->strike = tone->touch = 1.0f;
+}
+
+snd_result SND_CALL snd_score_player_set_tone(snd_score_player* player, snd_id part, const snd_score_tone* tone) {
+  if (!IsPlayer(player) || (tone != nullptr && !ValidTone(*tone))) return SND_ERR_INVALID_ARGUMENT;
+  std::uint32_t i = 0;
+  while (i < player->toneCount && player->toneNames[i] != part) ++i;
+  if (i == kMaxTones) return SND_ERR_LIMIT_REACHED;
+  Command c;
+  c.kind = CommandKind::Tone;
+  c.part = i;
+  c.name = part;
+  c.count = tone != nullptr ? 1u : 0u;
+  if (tone != nullptr) c.tone = *tone;
+  if (!Send(player, c)) return SND_ERR_LIMIT_REACHED;
+  if (i == player->toneCount) player->toneNames[player->toneCount++] = part;
+  return SND_OK;
+}
+
 snd_score_slot SND_CALL snd_score_player_find_part(const snd_score_player* player, snd_id name) {
   if (!IsPlayer(player)) return 0;
   for (std::uint32_t i = 0; i < player->slotCount; ++i) {
     const SlotNote& n = player->notes[i];
-    if (!n.removed && n.name == name && player->slots[i].state.load(std::memory_order_acquire) != SND_SCORE_SLOT_NONE) {
+    if (n.removed || n.name != name) continue;
+    const std::uint32_t state = player->slots[i].state.load(std::memory_order_acquire);
+    if (state == SND_SCORE_SLOT_PENDING || state == SND_SCORE_SLOT_PLAYING) {
       return (n.generation << kIndexBits) | i;
     }
   }
@@ -905,9 +1223,17 @@ snd_result SND_CALL snd_score_player_set_tempo_scale(snd_score_player* player, f
 
 snd_result SND_CALL snd_score_player_get_position(const snd_score_player* player, snd_score_position* out) {
   if (!IsPlayer(player) || out == nullptr) return SND_ERR_INVALID_ARGUMENT;
-  const double elapsed = player->position.load(std::memory_order_relaxed);
-  const double song = SongTick(*player->song, elapsed);
-  const Signature& g = SignatureAt(*player->song, song);
+  double elapsed = 0.0;
+  const snd_score* now = nullptr;
+  std::uint32_t turn = 0;
+  do {  // the two belong together; the writer is done in a few instructions
+    turn = player->shown.load(std::memory_order_acquire);
+    elapsed = player->position.load(std::memory_order_relaxed);
+    now = player->shownSong.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+  } while ((turn & 1u) != 0u || turn != player->shown.load(std::memory_order_relaxed));
+  const double song = SongTick(*now, elapsed);
+  const Signature& g = SignatureAt(*now, song);
   const auto tick = static_cast<std::uint32_t>(song < kMaxTick ? song : kMaxTick);
   const std::uint32_t in = tick - g.tick;
   snd_score_position r{};

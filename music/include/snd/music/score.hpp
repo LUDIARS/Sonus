@@ -18,6 +18,9 @@ using PartInfo = snd_score_part_info;
 using PlayerDesc = snd_score_player_desc;
 using PlayerStats = snd_score_player_stats;
 using Position = snd_score_position;
+using Instrument = snd_score_instrument;
+using Tone = snd_score_tone;
+using Transition = snd_score_transition;
 
 inline constexpr std::uint32_t kMaxBytes = SND_SCORE_MAX_BYTES;
 inline constexpr std::uint32_t kMaxParts = SND_SCORE_MAX_PARTS;
@@ -64,6 +67,14 @@ inline snd_score_slot_state SlotState(const snd_score_player* p, snd_score_slot 
 }
 inline snd_result SetAcoustics(snd_score_player* p, const Acoustics& a) noexcept {
   return snd_score_player_set_acoustics(p, &a);
+}
+inline snd_result ChangeSong(snd_score_player* p, const snd_score* to, const Transition& how) noexcept {
+  return snd_score_player_change_song(p, to, &how);
+}
+inline const snd_score* CurrentSong(const snd_score_player* p) noexcept { return snd_score_player_get_song(p); }
+inline void InitTone(Tone* tone) noexcept { snd_score_tone_init(tone); }
+inline snd_result SetTone(snd_score_player* p, snd_id part, const Tone* tone) noexcept {
+  return snd_score_player_set_tone(p, part, tone);
 }
 inline snd_result SetTempoScale(snd_score_player* p, float scale) noexcept {
   return snd_score_player_set_tempo_scale(p, scale);

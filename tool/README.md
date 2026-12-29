@@ -474,6 +474,8 @@ sonus-score build song.mid song.score --room hall               # 収まらな�
 sonus-score build song.mid song.score --parts Piano,Bass        # 最初に鳴るパートだけ指定する（ほかはあとで足す）
 sonus-score info song.score
 sonus-score render song.score song.wav --at 8:+Drums --at 16:-Piano:4   # 8 小節目で足し、16 小節目から 4 拍で抜く
+sonus-score render a.score out.wav --change 12.5,bridge.score,b.score,16,bar,1   # 12.5 秒で頼み、次の小節からつなぎ、b の 16 拍目から
+sonus-score render a.score out.wav --instruments voices.bin                      # snd_score_instrument を並べたファイル（音色番号を置き換える）
 ```
 
 パートは MIDI のトラック（とチャンネル）で、名前はトラック名。ループ点はマーカー `loopStart` / `loopEnd` か CC 111。

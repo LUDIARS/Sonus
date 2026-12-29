@@ -865,3 +865,252 @@ SND_TEST(ScoreInstruments, EveryProgramStaysFiniteAcrossTheKeys) {
     SND_CHECK(Peak(x) > 1.0e-3f);
   }
 }
+
+// ---------------------------------------------------------------------------
+// From song to song
+// ---------------------------------------------------------------------------
+namespace {
+// One held organ note of `bars` bars at `bpm`.
+Song Drone(const char* name, std::uint8_t key, std::uint32_t bpm, std::uint32_t bars, std::uint32_t loop) {
+  const std::uint32_t us = 60000000u / bpm;
+  Track t;
+  t.name = name;
+  t.Send(0, {0xFF, 0x51, 3, static_cast<std::uint8_t>(us >> 16), static_cast<std::uint8_t>(us >> 8), static_cast<std::uint8_t>(us)});
+  t.Send(0, {0xC0, 16});
+  for (std::uint32_t b = 0; b < bars * 4u; ++b) t.Note(b * kPpq, kPpq / 2u, 0, key, 100);
+  return Built(Midi({t}), 0, SND_SCORE_ROOM_DRY, loop);
+}
+score::Transition Way(const Song* bridge, snd_score_timing timing, std::uint32_t follow, std::uint32_t entry = 0) {
+  score::Transition w{};
+  w.bridge = bridge != nullptr ? bridge->score : nullptr;
+  w.timing = timing;
+  w.count = 1;
+  w.follow_tempo = follow;
+  w.entry_tick = entry;
+  return w;
+}
+// Frame at which the player's song becomes `s`, rendering on; SIZE_MAX: not within `most`.
+std::size_t FramesUntil(const Player& p, const Song& s, std::uint32_t most) {
+  for (std::uint32_t at = 0; at < most; at += 32u) {
+    if (score::CurrentSong(p.p) == s.score) return at;
+    (void)Render(p.p, 32, 32);
+  }
+  return SIZE_MAX;
+}
+bool Near(std::size_t a, double b, double within) { return std::fabs(static_cast<double>(a) - b) <= within; }
+}  // namespace
+
+SND_TEST(ScoreSongs, ABridgeLeadsOverOnTheBarWithoutAGap) {
+  const Song a = Drone("A", 60, 120, 4, 1), way = Drone("Way", 62, 60, 1, 0), b = Drone("B", 64, 60, 4, 1);
+  Player p;
+  SND_REQUIRE_EQ(Start(a, &p), SND_OK);
+  (void)Render(p.p, 24000);  // half a second: a quarter of the bar
+  SND_REQUIRE_EQ(score::ChangeSong(p.p, b.score, Way(&way, SND_SCORE_BAR, 0, 960)), SND_OK);
+  SND_CHECK_EQ(Find(p, "A"), 0u);
+  SND_CHECK(Find(p, "B") != 0u);
+  SND_CHECK(Near(FramesUntil(p, way, 5u * kFs), 72000.0, 64.0));      // the bar line at 2 s
+  SND_CHECK(Near(FramesUntil(p, b, 8u * kFs), 4.0 * kFs, 64.0));      // four beats at 60 BPM
+  score::Position at{};
+  SND_REQUIRE_EQ(score::GetPosition(p.p, &at), SND_OK);
+  SND_CHECK(at.song_tick >= 960u && at.song_tick < 980u);             // the entry
+  SND_CHECK_EQ(score::SlotState(p.p, Find(p, "B")), SND_SCORE_SLOT_PLAYING);
+  SND_CHECK(Peak(Render(p.p, 12000)) > 0.01f);
+}
+
+SND_TEST(ScoreSongs, ABridgeTakesUpTheTempoItFinds) {
+  const Song a = Drone("A", 60, 120, 4, 1), way = Drone("Way", 62, 60, 2, 0), b = Drone("B", 64, 60, 4, 1);
+  double seconds[2] = {};
+  for (std::uint32_t follow = 0; follow < 2u; ++follow) {
+    Player p;
+    SND_REQUIRE_EQ(Start(a, &p), SND_OK);
+    (void)Render(p.p, 3200);
+    SND_REQUIRE_EQ(score::ChangeSong(p.p, b.score, Way(&way, SND_SCORE_NOW, follow)), SND_OK);
+    (void)Render(p.p, 64);
+    SND_REQUIRE(score::CurrentSong(p.p) == way.score);
+    seconds[follow] = static_cast<double>(FramesUntil(p, b, 20u * kFs)) / kFs;
+  }
+  SND_CHECK_MSG(std::fabs(seconds[0] - 8.0) < 0.01, "%f", seconds[0]);
+  // From twice the speed down to its own, geometrically: 8 beats take 8 (1 - 1/2) / ln 2 s.
+  SND_CHECK_MSG(std::fabs(seconds[1] - 8.0 * 0.5 / std::log(2.0)) < 0.03, "%f", seconds[1]);
+}
+
+SND_TEST(ScoreSongs, TheLastRequestWins) {
+  const Song a = Drone("A", 60, 120, 4, 1), way = Drone("Way", 62, 120, 1, 0), b = Drone("B", 64, 120, 4, 1), c = Drone("C", 65, 120, 4, 1);
+  Player p;
+  SND_REQUIRE_EQ(Start(a, &p), SND_OK);
+  (void)Render(p.p, 4800);
+  SND_REQUIRE_EQ(score::ChangeSong(p.p, b.score, Way(&way, SND_SCORE_BAR, 0)), SND_OK);
+  (void)Render(p.p, 4800);
+  SND_REQUIRE_EQ(score::ChangeSong(p.p, c.score, Way(nullptr, SND_SCORE_BAR, 0)), SND_OK);  // before the bar
+  SND_CHECK(FramesUntil(p, c, 3u * kFs) != SIZE_MAX);
+  SND_CHECK_EQ(Find(p, "B"), 0u);
+  SND_REQUIRE_EQ(score::ChangeSong(p.p, b.score, Way(&way, SND_SCORE_NOW, 1)), SND_OK);
+  (void)Render(p.p, 4800);
+  SND_REQUIRE(score::CurrentSong(p.p) == way.score);
+  SND_REQUIRE_EQ(score::ChangeSong(p.p, a.score, Way(nullptr, SND_SCORE_BEAT, 0)), SND_OK);  // out of the bridge
+  SND_CHECK(FramesUntil(p, a, 3u * kFs) != SIZE_MAX);
+  (void)Render(p.p, 4u * kFs);
+  SND_CHECK(score::CurrentSong(p.p) == a.score);
+  SND_CHECK_EQ(Find(p, "B"), 0u);
+  score::PlayerStats stats{};
+  SND_REQUIRE_EQ(score::GetStats(p.p, &stats), SND_OK);
+  SND_CHECK_EQ(stats.playing_parts, 1u);  // nothing is left over
+}
+
+SND_TEST(ScoreSongs, ManyChangesLeaveNoSlotBehindAndBlocksDoNotMatter) {
+  const Song songs[3] = {Drone("A", 60, 90, 4, 1), Drone("B", 64, 150, 4, 1), Drone("C", 67, 200, 3, 1)};
+  const Song way = Drone("Way", 62, 120, 1, 0);
+  std::vector<float> out[2];
+  for (std::uint32_t run = 0; run < 2u; ++run) {
+    Player p;
+    SND_REQUIRE_EQ(Start(songs[0], &p, 0, 8), SND_OK);
+    std::uint32_t seed = 99;
+    for (std::uint32_t i = 0; i < 60u; ++i) {
+      const Song& to = songs[Next(&seed) % 3u];
+      const auto when = static_cast<snd_score_timing>(Next(&seed) % 3u);
+      const bool bridge = Next(&seed) % 2u != 0u;
+      const snd_result r = score::ChangeSong(p.p, to.score, Way(bridge ? &way : nullptr, when, Next(&seed) % 2u));
+      SND_CHECK(r == SND_OK || r == SND_ERR_LIMIT_REACHED);
+      const auto x = Render(p.p, 32u * (1u + Next(&seed) % 1500u), run == 0u ? 32u : 480u);
+      out[run].insert(out[run].end(), x.begin(), x.end());
+    }
+    (void)Render(p.p, 12u * kFs);
+    score::PlayerStats stats{};
+    SND_REQUIRE_EQ(score::GetStats(p.p, &stats), SND_OK);
+    SND_CHECK_EQ(stats.playing_parts, 1u);
+  }
+  SND_CHECK(out[0] == out[1]);
+}
+
+SND_TEST(ScoreSongs, RejectsWhatCannotWork) {
+  const Song a = Drone("A", 60, 120, 4, 1), way = Drone("Way", 62, 120, 1, 0);
+  Player p;
+  SND_REQUIRE_EQ(Start(a, &p, 0, 2), SND_OK);
+  (void)Render(p.p, 64);
+  SND_CHECK_EQ(score::ChangeSong(p.p, a.score, Way(&a, SND_SCORE_BAR, 0)), SND_ERR_INVALID_ARGUMENT);  // a bridge that loops
+  SND_CHECK_EQ(score::ChangeSong(p.p, a.score, Way(nullptr, SND_SCORE_BAR, 0, 16u * 960u)), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(snd_score_player_change_song(p.p, nullptr, nullptr), SND_ERR_INVALID_ARGUMENT);
+  SND_CHECK_EQ(score::ChangeSong(p.p, a.score, Way(&way, SND_SCORE_BAR, 0)), SND_ERR_LIMIT_REACHED);  // needs two more slots
+  SND_CHECK(Find(p, "A") != 0u);  // and then nothing has changed
+}
+
+// ---------------------------------------------------------------------------
+// Voicing and instruments of the caller's own
+// ---------------------------------------------------------------------------
+namespace {
+Song OneNote(std::uint8_t program, std::uint32_t ticks = 960) {
+  Track t;
+  t.name = "Line";
+  t.Send(0, {0xC0, program});
+  t.Note(0, ticks, 0, 72, 100);
+  return Built(Midi({t}), 0, SND_SCORE_ROOM_DRY, 0);
+}
+std::vector<float> Voiced(const Song& s, const score::Tone* tone, std::uint32_t frames) {
+  Player p;
+  if (Start(s, &p) != SND_OK || score::SetTone(p.p, snd_hash_id("Line"), tone) != SND_OK) return {};
+  return Render(p.p, frames);
+}
+score::Instrument Own(std::uint32_t program) {
+  score::Instrument in{};
+  in.program = program;
+  in.players = 2;
+  in.width = 0.3f;
+  in.distance_m = 4.0f;
+  in.reverb = 1.0f;
+  in.key = 69.0f;
+  for (std::uint32_t i = 0; i < SND_SCORE_INSTRUMENT_HARMONICS; ++i) in.harmonic_db[i] = -3.0f * static_cast<float>(i);
+  for (auto& b : in.body) b[0] = 1000.0f, b[1] = 1.0f;
+  for (auto& w : in.level_walk) w[0] = 1.2f, w[1] = -0.3f, w[2] = 0.4f;
+  in.pitch_walk[0] = 0.9f;
+  in.vibrato_hz = 5.0f;
+  in.vibrato_cents = 20.0f;
+  in.noise_db = -40.0f;
+  in.attack_s = 0.05f;
+  in.ring_s = 0.3f;
+  return in;
+}
+}  // namespace
+
+SND_TEST(ScoreTone, TheDefaultChangesNothing) {
+  score::Tone tone;
+  score::InitTone(&tone);
+  for (const std::uint8_t program : {std::uint8_t{0}, std::uint8_t{4}, std::uint8_t{10}, std::uint8_t{24}, std::uint8_t{48}, std::uint8_t{81}}) {
+    const Song s = OneNote(program);
+    const auto x = Voiced(s, nullptr, 48000), y = Voiced(s, &tone, 48000);
+    SND_REQUIRE(!x.empty() && x.size() == y.size());
+    float apart = 0.0f;
+    for (std::size_t i = 0; i < x.size(); ++i) apart = std::max(apart, std::fabs(x[i] - y[i]));
+    SND_CHECK_MSG(apart < 2.0e-3f * Peak(x), "program %u: %f", static_cast<unsigned>(program), static_cast<double>(apart));
+  }
+}
+
+SND_TEST(ScoreTone, EveryControlOfAMusicBoxIsHeard) {
+  const Song s = OneNote(10);
+  const auto plain = Voiced(s, nullptr, 3u * kFs);
+  const auto with = [&](auto set) {
+    score::Tone t;
+    score::InitTone(&t);
+    set(&t);
+    return Voiced(s, &t, 3u * kFs);
+  };
+  const float loud = Rms(plain, 0.0f, 0.5f);
+  SND_CHECK(Rms(with([](score::Tone* t) { t->level_db = -12.0f; }), 0.0f, 0.5f) < 0.3f * loud);
+  SND_CHECK(Rms(with([](score::Tone* t) { t->ring = 3.0f; }), 2.0f, 3.0f) > 2.0f * Rms(plain, 2.0f, 3.0f));
+  SND_CHECK(Rms(with([](score::Tone* t) { t->ring = 0.2f; }), 1.0f, 2.0f) < 0.5f * Rms(plain, 1.0f, 2.0f));
+  SND_CHECK(Rms(with([](score::Tone* t) { t->soften_s = 0.3f; }), 0.0f, 0.03f) < 0.3f * Rms(plain, 0.0f, 0.03f));
+  const auto differs = [&](const std::vector<float>& x) {
+    double d = 0.0, e = 0.0;
+    for (std::size_t i = 0; i < x.size(); ++i) d += (x[i] - plain[i]) * (x[i] - plain[i]), e += plain[i] * plain[i];
+    return d > 1.0e-3 * e;
+  };
+  SND_CHECK(differs(with([](score::Tone* t) { t->partial_db[1] = 12.0f; })));
+  SND_CHECK(differs(with([](score::Tone* t) { t->brightness_db = 6.0f; })));
+  SND_CHECK(differs(with([](score::Tone* t) { t->wander = 3.0f; })));
+  SND_CHECK(differs(with([](score::Tone* t) { t->vibrato_cents = 40.0f; })));
+  SND_CHECK(differs(with([](score::Tone* t) { t->beat_cents = 10.0f; })));
+  Track low;
+  low.name = "Line";
+  low.Send(0, {0xC0, 10});
+  low.Note(0, 960, 0, 72, 40);  // a soft note
+  const Song soft = Built(Midi({low}), 0, SND_SCORE_ROOM_DRY, 0);
+  score::Tone even;
+  score::InitTone(&even);
+  even.touch = 0.0f;
+  SND_CHECK(Rms(Voiced(soft, &even, 24000), 0.0f, 0.4f) > 2.0f * Rms(Voiced(soft, nullptr, 24000), 0.0f, 0.4f));
+  // The shape of the wave changes, not the loudness of its beginning.
+  const float shaped = Rms(with([](score::Tone* t) { t->brightness_db = -6.0f; }), 0.02f, 0.1f);
+  SND_CHECK(shaped > 0.5f * Rms(plain, 0.02f, 0.1f) && shaped < 2.0f * Rms(plain, 0.02f, 0.1f));
+  Player p;
+  SND_REQUIRE_EQ(Start(s, &p), SND_OK);
+  score::Tone bad;
+  score::InitTone(&bad);
+  bad.ring = std::nanf("");
+  SND_CHECK_EQ(score::SetTone(p.p, 1, &bad), SND_ERR_INVALID_ARGUMENT);
+  for (std::uint32_t i = 0; i < 16u; ++i) SND_CHECK_EQ(score::SetTone(p.p, 100u + i, nullptr), SND_OK);
+  SND_CHECK_EQ(score::SetTone(p.p, 7, nullptr), SND_ERR_LIMIT_REACHED);
+}
+
+SND_TEST(ScoreInstruments, OnesOwnTakesThePlaceOfAProgram) {
+  const Song s = OneNote(54, 1920);
+  score::PlayerDesc d{};
+  d.sample_rate = kFs;
+  score::Instrument in = Own(54);
+  d.instruments = &in;
+  d.instrument_count = 1;
+  std::vector<unsigned char> memory(score::PlayerBytes(d));
+  snd_score_player* p = nullptr;
+  SND_REQUIRE_EQ(score::InitPlayer(memory.data(), memory.size(), d, s.score, &p), SND_OK);
+  in = {};  // it was copied
+  const auto own = Render(p, 2u * kFs), usual = Voiced(s, nullptr, 2u * kFs);
+  SND_CHECK(Peak(own) > 0.01f);
+  SND_CHECK(own != usual);
+  for (const float v : own) SND_REQUIRE(std::isfinite(v));
+  in = Own(54);
+  in.level_walk[1][0] = 1.9f;  // runs away
+  in.level_walk[1][1] = -0.8f;
+  SND_CHECK_EQ(score::InitPlayer(memory.data(), memory.size(), d, s.score, &p), SND_ERR_INVALID_ARGUMENT);
+  in = Own(200);
+  SND_CHECK_EQ(score::InitPlayer(memory.data(), memory.size(), d, s.score, &p), SND_ERR_INVALID_ARGUMENT);
+  d.instruments = nullptr;
+  SND_CHECK_EQ(score::PlayerBytes(d), 0u);
+}

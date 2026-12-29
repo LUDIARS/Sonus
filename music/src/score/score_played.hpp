@@ -12,6 +12,7 @@
 #include <cstdint>
 
 #include "score_instruments.hpp"
+#include "snd/music/score.h"
 
 namespace snd::music::score {
 
@@ -24,8 +25,14 @@ struct PlayedStart {
   float tremoloHz = 0.0f;      // > 0: repeated bow strokes
   bool legato = false;         // carried on from another note
   float glideCents = 0.0f;     // where it comes from
+  const snd_score_tone* tone = nullptr;
   std::uint32_t seed = 1;
   float sampleRate = 48000.0f;
+};
+
+// What the hand adds: depth in cents, speed (0: the model's), and how much everything wanders.
+struct Hand {
+  float vibratoCents = 0.0f, vibratoHz = 0.0f, wander = 1.0f;
 };
 
 class Players {
@@ -35,9 +42,9 @@ class Players {
   static constexpr std::uint32_t kLineFrames = kWave * kHarmonicGroups;  // memory of Start
 
   void Start(const PlayedStart& s, float* waves) noexcept;
-  // Frames per call: kChunk of score_voice.hpp. cents: bend; vibratoCents: added depth;
+  // Frames per call: kChunk of score_voice.hpp. cents: bend;
   // bright: -1 .. 1; release: the player has let go. Writes l and r.
-  void Render(float cents, float vibratoCents, float bright, float effort, bool released, std::uint32_t frames, float* l, float* r) noexcept;
+  void Render(float cents, const Hand& hand, float bright, float effort, bool released, std::uint32_t frames, float* l, float* r) noexcept;
   bool silent() const noexcept { return silent_; }
   // The next note takes over the string or the breath: end sooner.
   void HandOver() noexcept { ring_ = ring_ < 0.22f ? ring_ : 0.22f; }

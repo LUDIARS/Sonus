@@ -85,7 +85,11 @@ void Players::Start(const PlayedStart& s, float* waves) noexcept {
     if (f > 0.42f * fs_ || f > 15000.0f) break;
     const std::uint32_t known = h <= kModelHarmonics ? h - 1u : kModelHarmonics - 1u;
     const float db = m.harmonics[known] + m.perOctave[known] * octaves - 0.9f * static_cast<float>(h - 1u - known);
-    const float level = Db(db);
+    float voiced = db;
+    if (s.tone != nullptr) {
+      voiced += s.tone->partial_db[h < 8u ? h - 1u : 7u] + s.tone->brightness_db * std::log2(static_cast<float>(h));
+    }
+    const float level = Db(voiced);
     const std::uint32_t group = GroupOf(h);
     const float loud = Db(m.loudGroups[group] * dynamic_);
     power += 0.5f * level * level * loud * loud * body(f);
@@ -104,7 +108,7 @@ void Players::Start(const PlayedStart& s, float* waves) noexcept {
   }
   const float scale = 0.35f / std::sqrt(power + 1.0e-9f);
   for (std::uint32_t i = 0; i < kLineFrames; ++i) waves_[i] *= scale;
-  noise_ = 0.35f * Db(m.noiseDb) * 1.2f;
+  noise_ = 0.35f * Db(m.noiseDb) * 1.2f * (s.tone != nullptr ? s.tone->strike : 1.0f);
   noiseCoef_ = 1.0f - std::exp(-2.0f * kPi * 5500.0f / fs_);
 
   // The beginning. A long note blooms as in the recordings; a short one has to speak at once.
@@ -119,8 +123,9 @@ void Players::Start(const PlayedStart& s, float* waves) noexcept {
   if (s.legato) attack_ = Clamp(attack_, 0.03f, 0.07f);
   glide_ = s.legato ? Clamp(s.glideCents, -700.0f, 700.0f) : 0.0f;
   glideTime_ = 0.022f;
-  ring_ = 0.62f * m.ringSeconds;
-  const float most = 0.16f + 0.7f * held;
+  const float longer = s.tone != nullptr ? s.tone->ring : 1.0f;
+  ring_ = 0.62f * m.ringSeconds * longer;
+  const float most = (0.16f + 0.7f * held) * longer;
   if (ring_ > most) ring_ = most;
   vibratoScale_ = Clamp((held - 0.1f) / 0.4f, 0.0f, 1.0f);
 
@@ -150,7 +155,7 @@ float Players::Envelope(float age) const noexcept {
   return rise * (1.0f - (1.0f - start_) * std::exp(-2.2f * age / bloom_));
 }
 
-void Players::Render(float cents, float vibratoCents, float bright, float effort, bool released, std::uint32_t frames, float* l, float* r) noexcept {
+void Players::Render(float cents, const Hand& hand, float bright, float effort, bool released, std::uint32_t frames, float* l, float* r) noexcept {
   const PlayedModel& m = *model_;
   const float seconds = static_cast<float>(frames) / fs_;
   since_ += seconds;
@@ -172,7 +177,7 @@ void Players::Render(float cents, float vibratoCents, float bright, float effort
   if (age_ == 0.0f) effort_ = effort;
   effort_ += (effort - effort_) * (1.0f - std::exp(-seconds / 0.06f));
   const float held = 1.4f * (effort_ - 1.0f);  // 0 at full
-  const float depth = m.vibratoCents * grown * (1.0f + 0.35f * held) + vibratoCents;
+  const float depth = m.vibratoCents * grown * (1.0f + 0.35f * held) + hand.vibratoCents;
   const float inverse = 1.0f / static_cast<float>(frames);
   float breath[2] = {0.0f, 0.0f};
   float pulse[64];
@@ -181,10 +186,10 @@ void Players::Render(float cents, float vibratoCents, float bright, float effort
   for (std::uint32_t u = 0; u < count_; ++u) {
     Player& p = players_[u];
     const auto at = [&](const Walk& w) noexcept { return w.before + (w.now - w.before) * between; };
-    p.vibratoPhase += m.vibratoHz * p.vibratoRate * Clamp(1.0f + at(p.vibrato), 0.7f, 1.3f) * seconds;
+    p.vibratoPhase += (hand.vibratoHz > 0.0f ? hand.vibratoHz : m.vibratoHz) * p.vibratoRate * Clamp(1.0f + at(p.vibrato), 0.7f, 1.3f) * seconds;
     p.vibratoPhase -= std::floor(p.vibratoPhase);
     const float swing = std::sin(2.0f * kPi * p.vibratoPhase);
-    const float total = cents + p.detune + at(p.pitch) + glide_ + depth * p.vibratoDepth * swing;
+    const float total = cents + p.detune + hand.wander * at(p.pitch) + glide_ + depth * p.vibratoDepth * swing;
     const float step = Clamp(hz_ * std::exp2(total / 1200.0f) / fs_, 1.0e-5f, 0.45f);
     float envelope = Envelope(age_ - p.late) * release_;
     if (tremolo_ > 0.0f) {  // the bow turns round: every stroke a little different in time
@@ -198,7 +203,7 @@ void Players::Render(float cents, float vibratoCents, float bright, float effort
     for (std::uint32_t k = 0; k < kHarmonicGroups; ++k) {
       const float wander = Clamp(at(p.level[k]), -9.0f, 7.0f);
       const float fade = released ? std::pow(release_, 0.25f * static_cast<float>(k)) : 1.0f;
-      const float to = envelope * fade * Db(m.loudGroups[k] * Clamp(force, -1.6f, 1.0f) + 0.8f * wander + (k > 0u ? 6.0f * bright : 0.0f));
+      const float to = envelope * fade * Db(m.loudGroups[k] * Clamp(force, -1.6f, 1.0f) + 0.8f * hand.wander * wander + (k > 0u ? 6.0f * bright : 0.0f));
       g[k] = p.gain[k];
       dg[k] = (to - g[k]) * inverse;
       p.gain[k] = to;

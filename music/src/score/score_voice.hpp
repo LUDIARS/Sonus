@@ -11,6 +11,7 @@
 
 #include "score_patches.hpp"
 #include "score_played.hpp"
+#include "snd/music/score.h"
 
 namespace snd::music::score {
 
@@ -25,6 +26,7 @@ struct PartControls {
   float modulation = 0.0f;       // 0 .. 1: extra vibrato
   float brightOctaves = 0.0f;    // CC 74
   float effort = 1.0f;           // CC 11, 0 .. 1: how hard the note is bowed or blown
+  float wander = 1.0f, vibratoCents = 0.0f, vibratoHz = 0.0f;  // snd_score_tone
 };
 
 struct NoteStart {
@@ -35,6 +37,7 @@ struct NoteStart {
   float seconds = 1.0f;          // how long it is held
   bool legato = false;           // Played: goes on from the note before, `glideCents` away
   float glideCents = 0.0f;
+  const snd_score_tone* tone = nullptr;
   std::uint32_t seed = 1;
   float sampleRate = 48000.0f;
 };
@@ -75,6 +78,7 @@ class Voice {
   void StartModal() noexcept;
   void StartStruck() noexcept;
   void StartDrum() noexcept;
+  void Voicing(const snd_score_tone& t) noexcept;  // of the partials
   void Analog(float hz, const PartControls& c, float* l, float* r) noexcept;
   void Fm(float hz, const PartControls& c, float* l, float* r) noexcept;
   void Pluck(float hz, const PartControls& c, float* l, float* r) noexcept;
@@ -90,6 +94,7 @@ class Voice {
   std::uint32_t key_ = 60, delay_ = 0, rng_ = 1, quietChunks_ = 0;
   float heldL_[kChunk] = {}, heldR_[kChunk] = {};  // the last delay_ frames, for the next chunk
   float age_ = 0.0f;       // seconds
+  float ring_ = 1.0f, soften_ = 0.0f, strike_ = 1.0f, bright_ = 0.0f;  // snd_score_tone
   float peak_ = 0.0f;
   float envelope_ = 0.0f, envelopeBefore_ = 0.0f;
   bool attackDone_ = false;
