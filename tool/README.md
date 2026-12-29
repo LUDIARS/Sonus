@@ -464,3 +464,16 @@ sonus-suggest assets --project game/audio --limit 20    # アセットごとに�
 
 （段階5 の組 M・P・U で、各エディタ、センド・スナップショット・ダッキングの編集、接続先やファイル名の画面上での入力
 （ツールの中の文字の入力）、構造の変更・チャンクの差し替え・記録の再生を入れた。）
+
+## MIDI からの BGM（sonus-score）
+
+MIDI から 10,000 バイト以下の楽譜データを作り、内容を見て、WAV に書き出す（設計書 8.8、`snd/music/score.h`）。`SND_BUILD_TOOL_CORE=ON` で作る。
+
+```sh
+sonus-score build song.mid song.score --room hall               # 収まらなければ刻みを粗くする。終了コード 1 = 収まらない
+sonus-score build song.mid song.score --parts Piano,Bass        # 最初に鳴るパートだけ指定する（ほかはあとで足す）
+sonus-score info song.score
+sonus-score render song.score song.wav --at 8:+Drums --at 16:-Piano:4   # 8 小節目で足し、16 小節目から 4 拍で抜く
+```
+
+パートは MIDI のトラック（とチャンネル）で、名前はトラック名。ループ点はマーカー `loopStart` / `loopEnd` か CC 111。

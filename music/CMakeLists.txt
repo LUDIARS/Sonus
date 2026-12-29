@@ -12,4 +12,13 @@ snd_add_module(music
     src/music_system.cpp
     src/transport_update.cpp
     src/transition.cpp
-    src/music_logic.cpp)
+    src/music_logic.cpp
+    src/score/score_model.cpp
+    src/score/score_format.cpp
+    src/score/score_midi.cpp
+    src/score/score_instruments.cpp
+    src/score/score_patches.cpp
+    src/score/score_played.cpp
+    src/score/score_voice.cpp
+    src/score/score_room.cpp
+    src/score/score_player.cpp)

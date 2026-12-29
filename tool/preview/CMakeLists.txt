@@ -37,3 +37,8 @@ target_link_libraries(sonus-suggest PRIVATE sonus_tool_preview sonus_tool sonus_
 if(WIN32)
   target_link_libraries(sonus-suggest PRIVATE shell32)
 endif()
+
+# sonus-score: background music from MIDI (score.h): build score data, look at it, render it.
+add_executable(sonus-score cli/sonus_score.cpp)
+snd_apply_options(sonus-score)
+target_link_libraries(sonus-score PRIVATE sonus_music)
