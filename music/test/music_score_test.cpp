@@ -1114,3 +1114,42 @@ SND_TEST(ScoreInstruments, OnesOwnTakesThePlaceOfAProgram) {
   d.instruments = nullptr;
   SND_CHECK_EQ(score::PlayerBytes(d), 0u);
 }
+
+SND_TEST(ScoreInstruments, PianoDampingDependsOnRegisterAndUndampedTreble) {
+  const auto tailRatio = [](std::uint8_t key) {
+    const auto x = Line(0, {{0, 576, key}}, 2.5f);
+    const float held = Rms(x, 0.35f, 0.58f);
+    const float after = Rms(x, 0.72f, 0.92f);
+    return held > 0.0f ? after / held : 0.0f;
+  };
+  const float bass = tailRatio(33);    // A1: heavy wound bass string
+  const float mid = tailRatio(60);     // C4: mid-register felt damper
+  const float high = tailRatio(84);    // C6: lighter upper-mid string
+  const float treble = tailRatio(96);  // C7: undamped top treble
+  SND_CHECK(bass > high);
+  SND_CHECK(mid > 0.03f && mid < 0.45f);
+  SND_CHECK(treble > 1.8f * high);
+}
+
+SND_TEST(ScoreInstruments, ViolinRingsLongerThanFluteAfterRelease) {
+  const auto violin = Line(40, {{0, 576, 69}}, 3.0f);
+  const auto flute = Line(73, {{0, 576, 69}}, 3.0f);
+  const float vHeld = Rms(violin, 0.35f, 0.58f);
+  const float fHeld = Rms(flute, 0.35f, 0.58f);
+  const float vTail = Rms(violin, 0.75f, 1.05f) / vHeld;
+  const float fTail = Rms(flute, 0.75f, 1.05f) / fHeld;
+  SND_CHECK(vTail > 2.0f * fTail);
+  SND_CHECK(Rms(violin, 2.7f, 3.0f) < 1.0e-3f * vHeld);
+  SND_CHECK(Rms(flute, 1.5f, 1.8f) < 1.0e-3f * fHeld);
+}
+
+SND_TEST(ScoreInstruments, PluckedAndStruckTailsStayContinuousAndWithinHeadroom) {
+  for (const std::uint8_t program : {std::uint8_t{10}, std::uint8_t{24}, std::uint8_t{46}}) {
+    const auto x = Line(program, {{0, 480, 60}, {480, 480, 64}, {960, 480, 67}}, 4.0f);
+    SND_REQUIRE(!x.empty());
+    for (const float v : x) SND_REQUIRE(std::isfinite(v) && std::fabs(v) <= 0.9f);
+    const float pre = Rms(x, 1.38f, 1.50f);
+    const float post = Rms(x, 1.52f, 1.64f);
+    SND_CHECK_MSG(pre > 1.0e-3f && post > 0.12f * pre, "program %u tail collapsed too early", static_cast<unsigned>(program));
+  }
+}

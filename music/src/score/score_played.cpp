@@ -47,6 +47,7 @@ void Players::Start(const PlayedStart& s, float* waves) noexcept {
   waves_ = waves;
   count_ = s.players < kMaxPlayers ? s.players : kMaxPlayers;
   rng_ = s.seed != 0u ? s.seed : 1u;
+  articulation_ = s.articulation;
   fs_ = s.sampleRate;
   hz_ = s.hz;
   dynamic_ = Clamp((s.velocity - 0.72f) * 1.6f, -0.8f, 0.6f);
@@ -124,9 +125,30 @@ void Players::Start(const PlayedStart& s, float* waves) noexcept {
   glide_ = s.legato ? Clamp(s.glideCents, -700.0f, 700.0f) : 0.0f;
   glideTime_ = 0.022f;
   const float longer = s.tone != nullptr ? s.tone->ring : 1.0f;
-  ring_ = 0.62f * m.ringSeconds * longer;
-  const float most = (0.16f + 0.7f * held) * longer;
-  if (ring_ > most) ring_ = most;
+  if (articulation_ == 2u) {
+    // Open-bore woodwind air column: low stored energy, crisp convergence after breath stops.
+    ring_ = Clamp(0.44f * m.ringSeconds, 0.18f, 0.42f) * longer;
+    const float most = (0.14f + 0.55f * held) * longer;
+    if (ring_ > most) ring_ = most;
+    freeRing_ = ring_;
+    freeMix_ = 0.0f;
+  } else {
+    ring_ = 0.62f * m.ringSeconds * longer;
+    const float most = (0.16f + 0.7f * held) * longer;
+    if (ring_ > most) ring_ = most;
+    if (articulation_ == 1u) {
+      // Bowed string: after bow lift, the unbowed string and wooden body ring smoothly on
+      // in the fundamental and low overtones, slightly longer on lower strings and sustained strokes.
+      const float pitchScale = Clamp(std::exp2((67.0f - s.key) / 48.0f), 0.78f, 1.35f);
+      freeRing_ = Clamp(0.86f * m.ringSeconds * pitchScale, 0.34f, 1.35f) * longer;
+      const float freeCap = (0.40f + 0.75f * held) * longer;
+      if (freeRing_ > freeCap) freeRing_ = freeCap;
+      freeMix_ = 0.78f;
+    } else {
+      freeRing_ = ring_;
+      freeMix_ = 0.0f;
+    }
+  }
   vibratoScale_ = Clamp((held - 0.1f) / 0.4f, 0.0f, 1.0f);
 
   const float loudness = 1.0f / std::sqrt(static_cast<float>(count_));
@@ -169,7 +191,22 @@ void Players::Render(float cents, const Hand& hand, float bright, float effort, 
     }
   }
   const float between = since_ / kPredictionSeconds;
-  if (released) release_ *= std::exp(-4.0f * seconds / ring_);
+  if (released) {
+    release_ *= std::exp(-4.0f * seconds / ring_);
+    if (articulation_ == 1u) {
+      const float effectiveFree = handedOver_ && freeRing_ > ring_ ? ring_ : freeRing_;
+      freeRelease_ *= std::exp(-4.0f * seconds / effectiveFree);
+      noiseRelease_ *= std::exp(-seconds / 0.024f);     // rosin friction stops once bow lifts
+      vibratoRelease_ *= std::exp(-seconds / 0.12f);    // free string settles without fresh finger drive
+    } else if (articulation_ == 2u) {
+      freeRelease_ = release_;
+      noiseRelease_ *= std::exp(-seconds / 0.036f);     // soft breath closure after jet stops
+      vibratoRelease_ *= std::exp(-seconds / 0.06f);
+      if (!handedOver_) releasePitch_ += (-5.0f - releasePitch_) * (1.0f - std::exp(-seconds / 0.045f));
+    } else {
+      freeRelease_ = release_;
+    }
+  }
   glide_ *= std::exp(-seconds / glideTime_);
   const float grown = Clamp((age_ - 0.12f) / 0.35f, 0.0f, 1.0f) * vibratoScale_;
   // A crescendo is more than volume: pressing harder brings out the upper harmonics and widens
@@ -177,11 +214,16 @@ void Players::Render(float cents, const Hand& hand, float bright, float effort, 
   if (age_ == 0.0f) effort_ = effort;
   effort_ += (effort - effort_) * (1.0f - std::exp(-seconds / 0.06f));
   const float held = 1.4f * (effort_ - 1.0f);  // 0 at full
-  const float depth = m.vibratoCents * grown * (1.0f + 0.35f * held) + hand.vibratoCents;
+  const float depth = (m.vibratoCents * grown * (1.0f + 0.35f * held) + hand.vibratoCents) * vibratoRelease_;
   const float inverse = 1.0f / static_cast<float>(frames);
   float breath[2] = {0.0f, 0.0f};
   float pulse[64];
   for (std::uint32_t i = 0; i < frames; ++i) l[i] = r[i] = 0.0f;
+
+  // Per-harmonic-group share of the post-bow free-string resonance: fundamental & 2nd harmonic
+  // ring longest while upper bow-edge harmonics damp rapidly after bow lift.
+  static constexpr float kFreeShare[kHarmonicGroups] = {1.0f, 0.18f, 0.0f, 0.0f};
+  const float groupExp = articulation_ == 2u ? 0.55f : articulation_ == 1u ? 0.42f : 0.25f;
 
   for (std::uint32_t u = 0; u < count_; ++u) {
     Player& p = players_[u];
@@ -189,21 +231,31 @@ void Players::Render(float cents, const Hand& hand, float bright, float effort, 
     p.vibratoPhase += (hand.vibratoHz > 0.0f ? hand.vibratoHz : m.vibratoHz) * p.vibratoRate * Clamp(1.0f + at(p.vibrato), 0.7f, 1.3f) * seconds;
     p.vibratoPhase -= std::floor(p.vibratoPhase);
     const float swing = std::sin(2.0f * kPi * p.vibratoPhase);
-    const float total = cents + p.detune + hand.wander * at(p.pitch) + glide_ + depth * p.vibratoDepth * swing;
+    const float total = cents + p.detune + hand.wander * at(p.pitch) + glide_ + releasePitch_ + depth * p.vibratoDepth * swing;
     const float step = Clamp(hz_ * std::exp2(total / 1200.0f) / fs_, 1.0e-5f, 0.45f);
-    float envelope = Envelope(age_ - p.late) * release_;
+    float baseEnv = Envelope(age_ - p.late);
     if (tremolo_ > 0.0f) {  // the bow turns round: every stroke a little different in time
       p.stroke += tremolo_ * p.vibratoRate * Clamp(1.0f + 2.0f * at(p.vibrato), 0.6f, 1.4f) * seconds;
       p.stroke -= std::floor(p.stroke);
-      envelope *= 0.3f + 0.95f * std::sqrt(std::sin(kPi * p.stroke));
+      baseEnv *= 0.3f + 0.95f * std::sqrt(std::sin(kPi * p.stroke));
     }
+    const float envelope = baseEnv * release_;
     // Louder is brighter, also inside a note; letting go takes the highest first.
     const float force = dynamic_ + 0.5f * (envelope - 1.0f) + bright + held;
     float g[kHarmonicGroups], dg[kHarmonicGroups];
     for (std::uint32_t k = 0; k < kHarmonicGroups; ++k) {
       const float wander = Clamp(at(p.level[k]), -9.0f, 7.0f);
-      const float fade = released ? std::pow(release_, 0.25f * static_cast<float>(k)) : 1.0f;
-      const float to = envelope * fade * Db(m.loudGroups[k] * Clamp(force, -1.6f, 1.0f) + 0.8f * hand.wander * wander + (k > 0u ? 6.0f * bright : 0.0f));
+      float groupEnv = envelope;
+      if (released) {
+        const float driven = release_ * (k == 0u ? 1.0f : std::pow(release_, groupExp * static_cast<float>(k)));
+        if (freeMix_ > 0.0f && kFreeShare[k] > 0.0f) {
+          const float share = freeMix_ * kFreeShare[k];
+          groupEnv = baseEnv * ((1.0f - share) * driven + share * freeRelease_);
+        } else {
+          groupEnv = baseEnv * driven;
+        }
+      }
+      const float to = groupEnv * Db(m.loudGroups[k] * Clamp(force, -1.6f, 1.0f) + 0.8f * hand.wander * wander + (k > 0u ? 6.0f * bright : 0.0f));
       g[k] = p.gain[k];
       dg[k] = (to - g[k]) * inverse;
       p.gain[k] = to;
@@ -229,8 +281,9 @@ void Players::Render(float cents, const Hand& hand, float bright, float effort, 
       if (u == 0u) pulse[i] = 0.55f + 0.9f * phase;
     }
     p.phase = phase;
-    breath[0] += envelope * panL;
-    breath[1] += envelope * panR;
+    const float noiseEnv = baseEnv * (articulation_ != 0u ? noiseRelease_ : release_);
+    breath[0] += noiseEnv * panL;
+    breath[1] += noiseEnv * panR;
   }
   // Rosin or air, strongest when the note starts, pushed along by the first player's period.
   const float noise = noise_ * (1.0f + 2.5f * std::exp(-age_ * 30.0f) * (1.0f - from_)) / std::sqrt(static_cast<float>(count_)) * 2.2f;
@@ -260,7 +313,8 @@ void Players::Render(float cents, const Hand& hand, float bright, float effort, 
     z_[1][k][1] = r2;
   }
   age_ += seconds;
-  silent_ = released && release_ < 3.0e-4f;
+  const float tail = articulation_ == 1u ? (release_ > freeRelease_ ? release_ : freeRelease_) : release_;
+  silent_ = released && tail < 3.0e-4f;
 }
 
 }  // namespace snd::music::score
