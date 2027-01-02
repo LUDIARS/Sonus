@@ -1,0 +1,56 @@
+/* 効果音の画面。色と文字は bgm.css のものを使う。 */
+header .line{justify-content:space-between}
+#views{display:flex;border:1px solid var(--rim);border-radius:24px;padding:3px}
+#views button{border:0;min-width:84px}
+.tabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.tabs button{flex:1 0 auto;min-height:52px;padding:8px 14px;border:0;color:var(--soft);border-radius:12px 12px 0 0;white-space:nowrap}
+.tabs [aria-selected=true]{background:var(--deep);color:var(--ink);font-weight:700}
+.deep{background:var(--deep);padding-block:16px 24px}
+.soft,#se-about,#se-where{color:var(--soft);margin:4px 0 12px;max-width:44em}
+#se-list{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+#se-list button{border-radius:12px;text-align:left}
+#se-list .edited::after{content:"●";color:var(--hot);font-size:10px;margin-left:6px;vertical-align:middle}
+#se-make{margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--mid)}
+.inline{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-weight:400;max-width:100%}
+.go{width:64px;height:64px;border-radius:50%;border:0;background:var(--hot);display:grid;place-items:center;flex:none;padding:0}
+.go svg{width:28px;fill:#270610}
+.grow{flex:1 1 220px}
+input[type=number],#se-label,textarea{background:var(--deep);border:1px solid var(--rim);border-radius:10px;min-height:44px;padding:4px 10px;font-size:16px}
+#se-label{width:100%;background:none;border-color:transparent;border-bottom-color:var(--rim);border-radius:0;padding-inline:0;font:400 24px/1.3 "Zen Antique","Hiragino Mincho ProN","Yu Mincho",serif}
+#se-tell,#se-err{color:var(--hot);font-weight:700;margin:0 0 10px}#se-tell:empty,#se-err:empty{display:none}
+#se-wave{width:100%;height:230px;display:block;border-radius:12px;background:#1a040a}
+#se-more{margin-top:12px}
+#se-check{margin:10px 0 0;color:var(--soft);white-space:pre-line}#se-check.bad{color:var(--hot)}
+#se-edit .w{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 40px;align-items:start}
+#se-right{position:sticky;top:16px}
+#se-lanes{max-height:520px;overflow-y:auto;border-block:1px solid var(--rim);margin-bottom:14px;overscroll-behavior:auto}
+.part{display:grid;grid-template-columns:44px 1fr;border-top:1px solid var(--mid);align-items:center}.part:first-child{border:0}
+.part.sel{background:#55121f}
+.part .mute{width:44px;height:48px;padding:0;border:0;border-radius:0;display:grid;place-items:center;background:none}
+.mute::before{content:"";display:block;width:16px;height:16px;border-radius:50%;border:2px solid var(--ink)}.mute[aria-pressed=true]::before{background:var(--ink)}
+.pick{display:grid;grid-template-columns:136px 1fr;min-height:48px;padding:0;border:0;border-radius:0;text-align:left;align-items:center;width:100%;background:none}
+.pick[aria-pressed=true]{background:none;color:var(--ink)}
+.pick span{font-size:14px;line-height:1.25;padding-right:6px}.pick i{font-style:normal;display:block;font-size:13px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pick svg{width:100%;height:40px;display:block;color:var(--ink)}.part.sel svg{color:var(--hot)}.part.off svg{color:#7b3a45}.part.off span{color:#b98a88}
+#se-plot{position:relative;height:200px;background:var(--deep);border-radius:12px;margin-bottom:10px;overflow:hidden}
+#se-plot svg{position:absolute;inset:0;width:100%;height:100%}
+#se-plot text{fill:var(--soft);font-size:13px}
+.dot{position:absolute;width:44px;height:44px;min-height:0;margin:-22px 0 0 -22px;padding:0;border:0;border-radius:50%;background:none;touch-action:none;cursor:grab}
+.dot::after{content:"";position:absolute;inset:14px;border-radius:50%;background:var(--ink);border:2px solid var(--deep)}
+.dot[aria-pressed=true]{background:none;z-index:1}.dot[aria-pressed=true]::after{inset:11px;background:var(--hot)}
+#se-env .line input{width:100px}
+.knobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px 28px;margin-top:14px}
+.knob{display:flex;flex-wrap:wrap;gap:0 8px;align-items:center;align-content:flex-start}
+.knob label{flex:1 1 90px;font-weight:700;line-height:1.3}.knob .num{flex:none;display:flex;align-items:center;gap:6px;color:var(--soft);font-size:14px;white-space:nowrap}
+.knob input[type=number]{width:92px;min-height:40px;text-align:right}
+.knob input[type=range],.knob select,.knob small{flex:0 0 100%;width:100%}.knob small{color:var(--soft);font-size:13px;line-height:1.4}
+#se-whole,#se-text{background:#55121f}#se-whole select,#se-text textarea{background:var(--deep)}
+#se-match .line{margin-top:12px}progress{width:100%;height:10px;accent-color:var(--hot);margin-top:14px}
+#se-result{margin-top:16px}#se-result b{font:400 32px/1.1 "Zen Antique","Hiragino Mincho ProN",serif;display:block}#se-result ul{margin:8px 0 0;padding-left:1.2em}
+#se-src{width:100%;font:16px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre;overflow:auto;resize:vertical;display:block;margin-bottom:12px}
+#se-dock{position:sticky;bottom:0;background:#1f040b;border-top:1px solid var(--rim);padding-block:8px;z-index:5}
+#se-dock .w{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#se-dock .go{width:48px;height:48px}#se-dock .go svg{width:22px}
+#se-state{flex:1 1 40px;color:var(--soft);font-size:14px;text-align:right}
+footer.one{display:block;border:0}
+@media(max-width:820px){#se-edit .w{grid-template-columns:minmax(0,1fr)}#se-right{position:static}#se-lanes{max-height:340px}}
+@media(max-width:480px){#se-dock button:not(.go){padding-inline:10px;font-size:14px}#se-dock .big{padding-inline:14px}.pick{grid-template-columns:112px 1fr}#se-wave{height:200px}}

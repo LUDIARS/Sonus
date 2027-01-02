@@ -1,0 +1,8 @@
+# 自分の所のファイルと Google Fonts だけを読む。'wasm-unsafe-eval' は engine.js の WebAssembly、data: は iPhone の消音対策の無音の音に要る。
+# X-Robots-Tag は試験運用の間、検索に出さないため。
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; media-src data:; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  X-Robots-Tag: noindex

@@ -64,6 +64,11 @@ snd_score_player_add_part(player, score, snd_score_find_part(score, snd_hash_id(
 snd_score_player_remove_part(player, snd_score_player_find_part(player, snd_hash_id("Piano")), SND_SCORE_BAR, 1, 2.0f);
 ```
 
+### 音の調整室（Web ページ）
+
+BGM のパートや音色と、効果音の数式（`.se`）をブラウザで調整するページのソースは [`web/sound-room/`](web/sound-room/README.md) にある。
+静的ファイルだけで動き、ランタイムのビルドとテストには入らない。
+
 ## ビルドとテスト
 
 必要なもの: CMake 3.24 以上、Ninja、C++20 / C11 コンパイラ（gcc 13、clang 18 で確認）。サードパーティ依存は

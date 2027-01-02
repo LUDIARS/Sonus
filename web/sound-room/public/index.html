@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mj BGM 調整室</title>
+<meta name="claude:search" content="ゲームの音を調整するページ。BGM の画面では、モーツァルト交響曲40番の主題から作った5曲を途切れず切り替え、パートの出し入れと音色の調整ができる。効果音の画面では、数式 (.se) の部品を並べて効果音を作り、波形を見ながら鳴らし、WAV から数式の下書きを作り、差を測って書き出せる。深い赤の地のミキサーとシンセサイザー。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Antique&family=Zen+Kaku+Gothic+New:wght@400;700&display=swap">
+<link rel="stylesheet" href="bgm.css">
+<link rel="stylesheet" href="se.css">
+</head>
+<body>
+<header class="w"><div class="line"><h1 id="title">音の調整室</h1><div id="views" role="group" aria-label="画面"><button id="v-bgm" aria-pressed="true">BGM</button><button id="v-se" aria-pressed="false">効果音</button></div></div><p id="lead">曲を選ぶと、途切れずに次の曲へ移ります。レーンを押すとパートが出入りします。</p></header>
+<div id="bgm-view">
+<nav class="w"><div id="tunes" role="tablist" aria-label="曲"></div></nav>
+<main><div class="w">
+  <div class="bar">
+    <button id="play" aria-label="再生" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="glyph" d="M6 3l15 9-15 9z"/></svg></button>
+    <div><h2 id="name"></h2><small id="info"></small></div>
+    <div id="moods" role="group" aria-label="パートの組み合わせ"></div>
+  </div>
+  <p id="load" role="status">音源を読み込んでいます</p>
+  <div id="sec"></div>
+  <div id="roll"><div id="lanes"></div><div id="head"><b></b></div></div>
+</div></main>
+<section id="film" hidden><div class="w">
+  <div class="line"><h2>演出に合わせて移る</h2><button id="begin" class="big" disabled>はじめから</button></div>
+  <p id="filmnote"></p>
+  <div id="cues"><i></i></div>
+</div></section>
+<section id="tone"><div class="w">
+  <div class="line"><h2>音色を調整する</h2><select id="who" aria-label="調整するパート"></select><button id="try" class="big" disabled aria-pressed="false">試し弾き</button><button id="solo" disabled aria-pressed="false">この音だけ聴く</button></div>
+  <canvas id="scope" height="120" aria-label="鳴っている音の波形"></canvas>
+  <div id="presets" role="group" aria-label="音色の見本"></div>
+  <h3>波形（部分音の強さ）</h3>
+  <div id="partials"></div>
+  <div id="knobs"></div>
+  <div class="line end"><span id="said" role="status"></span><button id="reset">もとに戻す</button><button id="copy">調整値をコピー</button><button id="save" hidden>保存</button></div>
+</div></section>
+<footer class="w">
+  <div><label for="when">切り替わる時</label><select id="when"><option value="2">次の小節の頭</option><option value="1">次の拍</option><option value="0">すぐ</option></select></div>
+  <div><label for="way">曲のつなぎ</label><select id="way"><option value="1">つなぎの曲を挟む</option><option value="0">つなぎなし</option></select></div>
+  <div><label for="room">部屋の響き</label><select id="room"><option value="0">響きなし</option><option value="1">スタジオ</option><option value="2">室内楽の部屋</option><option value="3">ホール</option><option value="4">大聖堂</option><option value="5">洞窟</option></select></div>
+  <div><label for="speed">テンポ <span id="sp">100%</span></label><input id="speed" type="range" min="50" max="150" value="100"></div>
+  <p id="notice"></p>
+</footer>
+</div>
+
+<div id="se-view" hidden>
+<nav class="w"><div id="se-sets" class="tabs" role="tablist" aria-label="効果音の組"></div></nav>
+<div class="deep"><div class="w">
+  <p id="se-about"></p>
+  <div id="se-list" role="group" aria-label="効果音"></div>
+  <div class="line" id="se-make"><label class="inline" for="se-start">新しく作る<select id="se-start"></select></label><button id="se-new">作る</button><button id="se-open">ファイルを開く</button><input id="se-file" type="file" hidden></div>
+  <div class="bar">
+    <button id="se-play" class="go" aria-label="鳴らす" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg></button>
+    <div class="grow"><input id="se-label" aria-label="音の名前" maxlength="60" autocomplete="off"><small id="se-info"></small></div>
+    <div class="line" id="se-how"><select id="se-times" aria-label="鳴らし方"><option value="1">1回鳴らす</option><option value="4">乱数を替えて4回</option><option value="8">速く8回</option></select><button id="se-auto" aria-pressed="true">動かしたら鳴らす</button><button id="se-bgm" aria-pressed="false">BGM を重ねる</button></div>
+  </div>
+  <p id="se-tell" role="status"></p>
+  <canvas id="se-wave" role="img" aria-label="波形と、時刻ごとの高さの分布"></canvas>
+  <p id="se-check"></p>
+  <div class="line" id="se-more"><button id="se-first">最初の形に戻す</button><button id="se-saveas" hidden>別に保存</button><button id="se-del" hidden>消す</button></div>
+</div></div>
+<section id="se-edit"><div class="w">
+  <div id="se-left">
+    <div class="line"><h2>音の部品</h2><button id="se-all">全部鳴らす</button></div>
+    <p class="soft">部品を足し合わせて1つの音にします。丸を押すと、その部品だけ聴こえなくなります（書き出しには入ります）。</p>
+    <div id="se-lanes"></div>
+    <div class="line"><label class="inline" for="se-kind">部品を足す<select id="se-kind"></select></label><button id="se-add">足す</button></div>
+  </div>
+  <div id="se-right">
+    <div class="line"><h2 id="se-what"></h2><button id="se-solo" aria-pressed="false">これだけ聴く</button><button id="se-copy">複製</button><button id="se-drop">外す</button></div>
+    <p class="soft" id="se-kindnote"></p>
+    <div id="se-env"><h3>強さの移り変わり</h3><div id="se-plot"><svg aria-hidden="true"></svg></div>
+      <div class="line"><label class="inline" for="se-pt">時刻 (ms)<input id="se-pt" type="number" step="0.1" min="0" inputmode="decimal"></label><label class="inline" for="se-pdb">強さ (dB)<input id="se-pdb" type="number" step="0.5" inputmode="text"></label><button id="se-padd">点を足す</button><button id="se-pdrop">点を消す</button></div></div>
+    <div id="se-knobs" class="knobs"></div>
+  </div>
+</div></section>
+<section id="se-whole"><div class="w"><h2>音全体と部屋の響き</h2><div id="se-wknobs" class="knobs"></div></div></section>
+<section id="se-match"><div class="w">
+  <h2>WAV から数式を作る</h2>
+  <p class="soft">聴いて決めた WAV を開くと、数式の下書きを作り、どれだけ違うかを測れます。WAV はこのページの外へは送りません。保存にも入りません。</p>
+  <p id="se-ref"></p>
+  <div class="line"><button id="se-wav">WAV を開く</button><label class="inline" for="se-most">高さのある音の数<select id="se-most"><option value="24">24本まで</option><option value="12">12本まで</option><option value="4">4本まで（雑音の多い音）</option></select></label><button id="se-fit" class="big" disabled>数式の下書きを作る</button><button id="se-stop" hidden>やめる</button></div>
+  <progress id="se-prog" max="1" hidden aria-label="下書きづくりの進み"></progress>
+  <div class="line"><button id="se-ha" disabled>元の WAV を聴く</button><button id="se-hb" disabled>数式を聴く</button><button id="se-hc" disabled>続けて聴き比べる</button><button id="se-diff" disabled>差を測る</button></div>
+  <div id="se-result" role="status"></div>
+</div></section>
+<section id="se-text"><div class="w">
+  <h2>式（.se）</h2>
+  <p class="soft">上のつまみと同じ中身です。ここを書き換えても音が変わります。Officina の sonus-se と同じ形なので、そのままゲームに渡せます。</p>
+  <textarea id="se-src" rows="10" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="式"></textarea>
+  <p id="se-err" role="alert"></p>
+  <div class="line"><button id="se-clip">式をコピー</button><button id="se-give" class="big">WAV と式を書き出す</button><button id="se-giveall">この組を全部書き出す</button></div>
+</div></section>
+<div id="se-dock"><div class="w"><button id="se-play2" class="go" aria-label="鳴らす"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg></button><button id="se-undo" disabled>元に戻す</button><button id="se-redo" disabled>やり直す</button><span id="se-state" role="status"></span><button id="se-save" class="big">保存</button></div></div>
+<footer class="w one"><p id="se-where"></p><p class="soft">音はこのページが式からその場で計算しています。録音や素材は鳴らしていません（聴き比べ用の WAV を除く）。音が出ないときは、iPhone の消音スイッチを確かめてください。</p></footer>
+</div>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+<script src="se.js"></script>
+<script src="host.js"></script>
+<script src="se-app.js"></script>
+</body>
+</html>

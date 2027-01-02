@@ -274,7 +274,15 @@
       "layer": "domain-logic"
     },
     {
+      "glob": "music/src/score/*",
+      "layer": "domain-logic"
+    },
+    {
       "glob": "music/test/*",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "music/tools/instrument-model/*",
       "layer": "domain-logic"
     },
     {
@@ -464,6 +472,26 @@
     {
       "glob": "tools/augur/*",
       "layer": "shared"
+    },
+    {
+      "glob": "web/sound-room/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "web/sound-room/hosts/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "web/sound-room/public/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "web/sound-room/public/wav/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "web/sound-room/test/*",
+      "layer": "presentation"
     }
   ],
   "mergeCouplingThreshold": 1,
