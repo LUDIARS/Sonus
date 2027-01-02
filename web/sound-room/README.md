@@ -2,6 +2,7 @@
 
 ゲームの音をブラウザで調整するページ。BGM の画面では、5曲を途切れずに切り替え、パートの出し入れと音色の調整ができる。
 効果音の画面では、数式（`.se`）の部品を並べて音を作り、WAV から数式の下書きを作り、差を測って書き出せる。
+楽器の画面（`#inst`）では、ヴァイオリン・ピアノ・鉄琴・木琴・トランペット・リコーダーの6楽器をそれぞれ独立に単音試聴・音色調整できる（すべて数式合成、録音素材なし）。
 
 **はじめて触る人は、先に [`HANDOFF.md`](HANDOFF.md)**（今の状態、直し方、守ること）。
 
@@ -16,6 +17,7 @@ Sonus のランタイムには作品のデータを入れない決まり（`CONT
 | 場所 | 中身 | もと |
 | --- | --- | --- |
 | `public/index.html`、`se.css`、`se-app.js` | 画面の骨組みと効果音の画面 | 手で書く |
+| `public/inst.js`、`inst-app.js`、`inst.css` | 6楽器の独立単音試聴・音色調整画面（`#inst`）と GM 74 リコーダー数式モデル | 手で書く |
 | `public/app.js`、`bgm.css` | BGM の画面 | LUDIARS/Ergo `tools/studio/plugins/bgm_lab/page/` と同じ物（030b07e で一致） |
 | `public/engine.js` | BGM の再生器。Sonus の `music/src/score` を WebAssembly にした**生成物** | 下の「engine.js を作り直す」 |
 | `songs/*.json` | **BGM の元。** 曲ごとの音符、操作、テンポ、つなぎと、楽器・声の係数、開始演出 | 手で直す |

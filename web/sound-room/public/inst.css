@@ -1,0 +1,46 @@
+/* 楽器の単音試聴・音色調整画面。色と文字は bgm.css のものを使う。 */
+#inst-view .deep{background:var(--deep);padding-block:16px 24px}
+#inst-list{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+#inst-list button{flex:1 0 auto;min-height:52px;padding:8px 14px;border:0;color:var(--soft);border-radius:12px 12px 0 0;white-space:nowrap}
+#inst-list [aria-selected=true]{background:var(--deep);color:var(--ink);font-weight:700}
+#inst-head{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-bottom:12px}
+#inst-head .grow{flex:1 1 200px}
+#inst-gm{display:inline-block;margin:6px 8px 0 0;padding:2px 10px;border:1px solid var(--rim);border-radius:999px;font-size:13px;color:var(--soft);vertical-align:middle}
+#inst-engine-info{display:inline-block;margin-top:6px;color:var(--soft);font-size:13px;vertical-align:middle}
+#inst-summary{margin:6px 0 14px;color:var(--soft);max-width:48em;font-size:15px}
+.inst-transport{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:14px}
+.inst-stop{min-width:84px}
+.inst-vol{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;flex:1 1 180px;max-width:300px}
+.inst-vol label{font-weight:700;white-space:nowrap}
+.inst-vol input[type=range]{flex:1 1 110px;min-width:96px;width:100%}
+#inst-tell{color:var(--hot);font-weight:700;margin:0 0 10px}#inst-tell:empty{display:none}
+#inst-wave{width:100%;height:150px;display:block;border-radius:12px;background:#1a040a;margin-bottom:10px}
+#inst-metrics{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--soft);font-size:14px;font-variant-numeric:tabular-nums;margin-bottom:14px}
+.inst-pitch-bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-bottom:10px}
+#inst-oct{display:inline-flex;gap:6px;flex-wrap:wrap}
+#inst-oct button{min-height:44px;min-width:52px;padding:6px 10px;font-size:14px}
+#inst-notes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-bottom:14px}
+#inst-notes button{min-height:44px;padding:6px 4px;border-radius:10px;font-size:14px;font-weight:700;text-align:center}
+#inst-notes button.sharp{background:#340a14}
+#inst-notes button[aria-pressed=true]{background:var(--ink);color:var(--deep);border-color:var(--ink)}
+.inst-opts{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.inst-opts label{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-weight:400;max-width:100%}
+#inst-tone{background:var(--bg)}
+#inst-presets{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#inst-partials{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;background:var(--deep);border-radius:12px;padding:10px 6px}
+#inst-partials label{display:grid;justify-items:center;font-weight:400;font-size:13px;color:var(--soft)}
+#inst-partials input{writing-mode:vertical-lr;direction:rtl;width:100%;max-width:44px;height:140px;margin:0}
+#inst-knobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:6px 28px;margin-top:14px}
+#inst-knobs input{width:100%}
+#inst-knobs .dim{opacity:.65}
+#inst-knobs small{display:block;font-weight:400;font-size:12px;color:var(--soft)}
+#inst-said{color:var(--soft);font-size:14px;margin-right:auto}
+@media(max-width:560px){
+  #views button{min-width:66px;padding-inline:10px;font-size:14px}
+  #inst-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;overflow:visible}
+  #inst-list button{min-height:44px;padding:6px 4px;font-size:13px;border-radius:10px}
+  #inst-notes{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #inst-partials{gap:2px;padding:8px 4px}
+  #inst-partials input{max-width:34px;height:120px}
+  #inst-wave{height:132px}
+}

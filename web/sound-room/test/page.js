@@ -37,6 +37,26 @@ async function main() {
   const lane = b.$('lanes').children[0], was = lane.getAttribute('aria-pressed'); lane.click(); check('パートの出し入れ', lane.getAttribute('aria-pressed') !== was);
   b.$('tunes').children[1].click(); await sleep(100); check('曲の切り替え', /next/.test(b.$('tunes').children[1].className)); b.$('play').click();
 
+  // 楽器（6種の独立単音試聴・音色調整）
+  const instPage = await open({ hash: '#inst' }); pages.push(instPage);
+  await instPage.until(() => !instPage.$('inst-play').disabled && instPage.$('inst-list').children.length === 6);
+  check('楽器画面: 6楽器が並び最初は楽器ビューが開く', !instPage.$('inst-view').hidden && instPage.$('bgm-view').hidden && instPage.$('se-view').hidden && [...instPage.$('inst-list').children].map(x => x.textContent).join(',') === 'ヴァイオリン,ピアノ,鉄琴,木琴,トランペット,リコーダー');
+  instPage.$('inst-list').children[2].click(); // 鉄琴
+  check('楽器選択: 鉄琴 (GM 9)', /鉄琴/.test(instPage.$('inst-name').textContent) && /GM 9/.test(instPage.$('inst-gm').textContent));
+  instPage.$('inst-play').click(); await sleep(80);
+  check('楽器単音再生が鳴り、停止ボタンが有効になり初期音量は80%', instPage.played.length >= 1 && instPage.played.at(-1).some(y => Math.abs(y) > 0.01) && !instPage.$('inst-stop').disabled && instPage.$('inst-vol-val').textContent === '80%' && instPage.$('inst-volume').value === '80');
+  const volInput = instPage.$('inst-volume'); volInput.value = '40'; volInput.dispatchEvent(new instPage.w.Event('input'));
+  check('楽器音量調整が反映・保存される', instPage.$('inst-vol-val').textContent === '40%' && instPage.w.localStorage.getItem('inst-volume') === '0.4');
+  instPage.$('inst-stop').click();
+  check('楽器停止ボタンで停止する', instPage.$('inst-stop').disabled && /停止/.test(instPage.$('inst-said').textContent));
+  const ringKnob = instPage.$('inst-k-ring'); ringKnob.value = '2.4'; ringKnob.dispatchEvent(new instPage.w.Event('input'));
+  instPage.$('inst-list').children[3].click(); // 木琴
+  check('楽器ごとの音色が独立 (鉄琴の変更が木琴に混ざらない)', /木琴/.test(instPage.$('inst-name').textContent) && /GM 13/.test(instPage.$('inst-gm').textContent) && instPage.$('inst-k-ring').value === '1');
+  instPage.$('inst-list').children[2].click(); // 鉄琴に戻る
+  check('鉄琴へ戻すと独立調整値が保たれている', instPage.$('inst-k-ring').value === '2.4');
+  instPage.$('v-bgm').click();
+  check('画面切り替え: 楽器 → BGM', !instPage.$('bgm-view').hidden && instPage.$('inst-view').hidden);
+
   const errors = pages.flatMap(p => p.errors); check('ページのエラーなし ' + errors.slice(0, 3).join('\n'), !errors.length);
 }
 main().catch(e => { console.log('NG  ', e); process.exitCode = 1; }).finally(() => process.exit());

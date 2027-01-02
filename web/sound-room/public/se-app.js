@@ -282,9 +282,23 @@ $('fit').onclick = async () => {
 $('stop').onclick = () => slow.quit();
 
 // ---------------------------------------------------------------- 画面の行き来と始まり
-const LEAD = { bgm: document.getElementById('lead').textContent, se: '部品を足して効果音を作ります。つまみを動かすと、その場で音が変わります。' };
-function view(id, push) { const se = id === 'se'; document.getElementById('bgm-view').hidden = se; document.getElementById('se-view').hidden = !se; document.getElementById('lead').textContent = LEAD[se ? 'se' : 'bgm']; document.getElementById('v-bgm').setAttribute('aria-pressed', !se); document.getElementById('v-se').setAttribute('aria-pressed', se); if (push) location.hash = id; if (se && now) { drawWave(-1); plot(); } if (!se) quiet(); }
+const LEAD = { bgm: document.getElementById('lead').textContent, se: '部品を足して効果音を作ります。つまみを動かすと、その場で音が変わります。', inst: '6つの楽器をそれぞれ独立に単音試聴・音色調整できます。すべて数式だけで合成しています。' };
+function view(id, push) {
+  const active = id === 'se' || id === 'inst' ? id : 'bgm';
+  document.getElementById('bgm-view').hidden = active !== 'bgm';
+  document.getElementById('se-view').hidden = active !== 'se';
+  const instEl = document.getElementById('inst-view'); if (instEl) instEl.hidden = active !== 'inst';
+  document.getElementById('lead').textContent = LEAD[active];
+  document.getElementById('v-bgm').setAttribute('aria-pressed', active === 'bgm');
+  document.getElementById('v-se').setAttribute('aria-pressed', active === 'se');
+  const vInst = document.getElementById('v-inst'); if (vInst) vInst.setAttribute('aria-pressed', active === 'inst');
+  if (push) location.hash = active;
+  if (active === 'se' && now) { drawWave(-1); plot(); }
+  if (active !== 'se') quiet();
+  dispatchEvent(new CustomEvent('sound-room:view', { detail: { id: active } }));
+}
 document.getElementById('v-bgm').onclick = () => view('bgm', true); document.getElementById('v-se').onclick = () => view('se', true);
+{ const b = document.getElementById('v-inst'); if (b) b.onclick = () => view('inst', true); }
 addEventListener('hashchange', () => view(location.hash.slice(1)));
 addEventListener('resize', () => { if (now && !document.getElementById('se-view').hidden) { drawWave(-1); plot(true); } });
 addEventListener('keydown', e => { if (document.getElementById('se-view').hidden || e.defaultPrevented || /INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)) return; if (e.key === ' ') { e.preventDefault(); play(); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? $('redo') : $('undo')).click(); } });

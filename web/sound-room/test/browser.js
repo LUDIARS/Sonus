@@ -34,7 +34,7 @@ async function open({ hash = '', storage = {}, host = path.join(root, 'host.js')
   w.URL.createObjectURL = b => { files.push({ blob: b }); return 'blob:' + files.length; }; w.URL.revokeObjectURL = () => {};
   w.HTMLAnchorElement.prototype.click = function () { files.at(-1).name = this.download; };
   if (claude) w.claude = claude; before?.(w);
-  for (const f of ['engine.js', 'app.js', 'se.js', 'host.js', 'se-app.js']) vm.runInContext(f === 'host.js' ? fs.readFileSync(host, 'utf8') : read(f), dom.getInternalVMContext(), { filename: f });
+  for (const f of ['engine.js', 'app.js', 'se.js', 'host.js', 'inst.js', 'inst-app.js', 'se-app.js']) vm.runInContext(f === 'host.js' ? fs.readFileSync(host, 'utf8') : read(f), dom.getInternalVMContext(), { filename: f });
   const until = async (what, ms = 60000) => { const t = Date.now(); while (!what()) { if (Date.now() - t > ms) throw new Error('待ち切れません: ' + what); await sleep(30); } };
   return { w, $: id => w.document.getElementById(id), errors, played, files, until };
 }
