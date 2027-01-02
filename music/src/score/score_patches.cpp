@@ -12,9 +12,12 @@ constexpr float kBarRatios[] = {1.0f, 3.93f, 9.24f, 15.8f};              // mari
 constexpr float kMarimba[] = {1.0f, 0.28f, 0.09f, 0.03f};
 constexpr float kXyloRatios[] = {1.0f, 3.0f, 6.1f, 10.2f};
 constexpr float kXylophone[] = {1.0f, 0.5f, 0.24f, 0.1f};
-constexpr float kFreeBarRatios[] = {1.0f, 2.756f, 5.404f, 8.933f};       // untuned bar: glockenspiel, music box
+constexpr float kFreeBarRatios[] = {1.0f, 2.756f, 5.404f, 8.933f};       // untuned bar: glockenspiel, celesta
 constexpr float kGlockenspiel[] = {1.0f, 0.42f, 0.2f, 0.08f};
 constexpr float kMusicBox[] = {1.0f, 0.22f, 0.12f, 0.03f};
+// Clamped-free cantilever steel tine (modes 1, 6.267, 17.55) with subtle comb-base coupling.
+constexpr float kMusicBoxTineRatios[] = {1.0f, 2.002f, 6.267f, 12.15f, 17.55f};
+constexpr float kMusicBoxTineLevels[] = {1.0f, 0.11f, 0.24f, 0.08f, 0.04f};
 constexpr float kBellRatios[] = {0.5f, 1.0f, 1.19f, 1.5f, 2.0f, 2.52f, 2.99f, 4.02f, 5.3f, 6.7f};
 constexpr float kBell[] = {0.5f, 0.9f, 0.7f, 0.35f, 0.8f, 0.3f, 0.35f, 0.25f, 0.14f, 0.08f};
 constexpr float kOrganRatios[] = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f};
@@ -109,6 +112,7 @@ Patch StruckBy(std::initializer_list<Zone> zones, float release, float knock, fl
   p.attack = 0.0f;
   p.release = release;
   p.knock = knock;
+  p.knockDecay = 0.005f;
   p.pairCents = pair;
   p.width = width;
   std::uint32_t i = 0;
@@ -122,8 +126,9 @@ struct Bank {
 };
 
 Bank::Bank() noexcept {
-  const Body wood = {0.9f, {105.0f, 210.0f, 430.0f}, {3.0f, 3.0f, 2.5f}, {0.45f, 0.5f, 0.3f}};
-  const Body soundboard = {0.95f, {180.0f, 420.0f, 1100.0f}, {1.5f, 1.5f, 1.2f}, {0.25f, 0.2f, 0.12f}};
+  const Body wood = {0.88f, {102.0f, 208.0f, 425.0f}, {3.2f, 3.0f, 2.4f}, {0.42f, 0.46f, 0.26f}};
+  const Body soundboard = {0.93f, {165.0f, 390.0f, 1050.0f}, {1.6f, 1.5f, 1.3f}, {0.26f, 0.22f, 0.14f}};
+  const Body musicBoxCase = {0.92f, {420.0f, 920.0f, 2400.0f}, {2.4f, 2.2f, 1.8f}, {0.16f, 0.14f, 0.1f}};
 
   Patch p = Struck(0.5f, nullptr, nullptr, 14, 9.0f, 0.14f);  // hammered steel strings
   p.tilt = 1.05f;
@@ -164,9 +169,12 @@ Bank::Bank() noexcept {
   p.ringTilt = 1.6f;
   p.knock = 0.08f;
   tone[kCelesta] = p;
-  p = Struck(0.45f, kFreeBarRatios, kMusicBox, 4, 3.6f, 1.2f);
-  p.ringTilt = 1.2f;
-  p.knock = 0.16f;
+  p = Struck(0.45f, kMusicBoxTineRatios, kMusicBoxTineLevels, 5, 4.6f, 3.5f);
+  p.ringTilt = 1.05f;
+  p.knock = 0.11f;
+  p.knockDecay = 0.0018f;
+  p.onsetSeconds = 0.0005f;
+  p.body = musicBoxCase;
   tone[kMusicBoxTone] = p;
   p = Struck(0.36f, kFreeBarRatios, kGlockenspiel, 4, 5.0f, 1.6f);
   p.ringTilt = 1.0f;
@@ -208,13 +216,19 @@ Bank::Bank() noexcept {
   p.pulse = 0.7f; p.saw = 0.4f; p.pulseWidth = 0.3f; p.unison = 2; p.detuneCents = 7.0f; p.cutoffOctaves = 3.2f;
   tone[kReedOrgan] = p;
 
-  p = String(0.62f, 3.4f, 0.42f, 0.24f, 3.6f, 0.12f);
+  p = String(0.62f, 3.6f, 0.40f, 0.24f, 3.6f, 0.23f);
+  p.releaseDamping = 0.45f;
+  p.onsetSeconds = 0.0018f;
   p.body = wood;
   tone[kNylon] = p;
-  p = String(0.5f, 5.0f, 0.14f, 0.16f, 5.2f, 0.1f);
+  p = String(0.5f, 5.2f, 0.14f, 0.16f, 5.2f, 0.21f);
+  p.releaseDamping = 0.42f;
+  p.onsetSeconds = 0.0014f;
   p.body = wood;
   tone[kSteel] = p;
-  p = String(0.52f, 5.0f, 0.2f, 0.2f, 4.6f, 0.08f);
+  p = String(0.52f, 5.0f, 0.2f, 0.2f, 4.6f, 0.18f);
+  p.releaseDamping = 0.35f;
+  p.onsetSeconds = 0.0012f;
   p.width = 0.6f;
   tone[kCleanGuitar] = p;
   p = String(0.7f, 0.45f, 0.5f, 0.12f, 3.6f, 0.04f);
@@ -388,17 +402,23 @@ Bank::Bank() noexcept {
 
   // The modelled instruments take the place of the designed ones.
   namespace in = instrument;
+  const Body harpBody = {0.88f, {135.0f, 285.0f, 680.0f}, {2.6f, 2.2f, 1.6f}, {0.28f, 0.26f, 0.14f}};
   const Zone violins[] = {{40, &in::kContrabass, nullptr}, {52, &in::kCellos, nullptr}, {59, &in::kViolas, nullptr}, {127, &in::kViolins, nullptr}};
   const std::initializer_list<Zone> section = {violins[0], violins[1], violins[2], violins[3]};
   tone[kViolin] = Played({{127, &in::kViolin, nullptr}}, 1, 0.3f, 5.0f);
+  tone[kViolin].articulation = PlayedArticulation::Bowed;
   tone[kCello] = Played({{40, &in::kContrabass, nullptr}, {127, &in::kCellos, nullptr}}, 2, 0.25f, 5.0f);
+  tone[kCello].articulation = PlayedArticulation::Bowed;
   tone[kContrabass] = Played({{127, &in::kContrabass, nullptr}}, 3, 0.25f, 6.0f);
+  tone[kContrabass].articulation = PlayedArticulation::Bowed;
   tone[kStrings] = Played(section, 7, 0.85f, 6.0f);
+  tone[kStrings].articulation = PlayedArticulation::Bowed;
   tone[kSlowStrings] = tone[kStrings];
   tone[kTremolo] = tone[kStrings];
   tone[kTremolo].tremoloHz = 11.5f;
   tone[kChoir] = Played({{127, &in::kChoirAh, nullptr}}, 7, 0.9f, 8.0f);
   tone[kFlute] = Played({{127, &in::kFlute, nullptr}}, 1, 0.15f, 5.0f);
+  tone[kFlute].articulation = PlayedArticulation::Blown;
   tone[kPiccolo] = tone[kFlute];
   tone[kOboe] = Played({{127, &in::kOboe, nullptr}}, 1, 0.1f, 5.0f);
   tone[kClarinet] = Played({{127, &in::kClarinet, nullptr}}, 1, 0.1f, 5.0f);
@@ -407,9 +427,13 @@ Bank::Bank() noexcept {
   tone[kTrumpet] = Played({{127, &in::kTrumpet, nullptr}}, 1, 0.15f, 6.5f);
   tone[kTrombone] = Played({{127, &in::kTrombone, nullptr}}, 1, 0.15f, 6.5f);
   tone[kBrass] = Played({{46, &in::kTrombone, nullptr}, {60, &in::kHorn, nullptr}, {127, &in::kTrumpet, nullptr}}, 4, 0.7f, 7.0f);
-  tone[kPiano] = StruckBy({{127, nullptr, &in::kPiano}}, 0.45f, 0.22f, 0.7f, 0.55f);
+  tone[kPiano] = StruckBy({{127, nullptr, &in::kPiano}}, 0.31f, 0.22f, 0.7f, 0.55f);
   tone[kPiano].body = soundboard;
-  tone[kHarp] = StruckBy({{127, nullptr, &in::kHarp}}, 3.5f, 0.08f, 0.5f, 0.6f);
+  tone[kPiano].keyDamped = true;
+  tone[kPiano].onsetSeconds = 0.0008f;
+  tone[kHarp] = StruckBy({{127, nullptr, &in::kHarp}}, 3.5f, 0.06f, 0.5f, 0.6f);
+  tone[kHarp].body = harpBody;
+  tone[kHarp].onsetSeconds = 0.0025f;
   tone[kPizzicato] = StruckBy({{40, nullptr, &in::kBassPizzicato}, {57, nullptr, &in::kCelloPizzicato}, {127, nullptr, &in::kViolinPizzicato}},
                               1.2f, 0.25f, 4.0f, 0.5f);
   tone[kPizzicato].distance = 5.5f;
@@ -421,7 +445,7 @@ Bank::Bank() noexcept {
   tone[kTimpaniTone] = StruckBy({{127, nullptr, &in::kTimpani}}, 2.5f, 0.35f, 1.5f, 0.3f);
   tone[kTimpaniTone].distance = 9.0f;
   // Plucked, struck and electric tones of our own design: let them ring out.
-  for (const Tone t : {kCelesta, kMusicBoxTone, kVibes, kCrystal}) tone[t].release *= 2.2f;
+  for (const Tone t : {kCelesta, kVibes, kCrystal}) tone[t].release *= 2.2f;
 
   for (std::uint32_t i = 0; i < kToneCount; ++i) tone[i].gain *= std::pow(10.0f, kTrim[i] / 20.0f);
 }

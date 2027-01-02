@@ -25,6 +25,7 @@ struct PlayedStart {
   float tremoloHz = 0.0f;      // > 0: repeated bow strokes
   bool legato = false;         // carried on from another note
   float glideCents = 0.0f;     // where it comes from
+  std::uint8_t articulation = 0;  // 0 = Generic, 1 = Bowed, 2 = Blown
   const snd_score_tone* tone = nullptr;
   std::uint32_t seed = 1;
   float sampleRate = 48000.0f;
@@ -47,7 +48,11 @@ class Players {
   void Render(float cents, const Hand& hand, float bright, float effort, bool released, std::uint32_t frames, float* l, float* r) noexcept;
   bool silent() const noexcept { return silent_; }
   // The next note takes over the string or the breath: end sooner.
-  void HandOver() noexcept { ring_ = ring_ < 0.22f ? ring_ : 0.22f; }
+  void HandOver() noexcept {
+    const float cap = articulation_ == 2u ? 0.14f : 0.22f;
+    if (ring_ > cap) ring_ = cap;
+    handedOver_ = true;
+  }
 
  private:
   struct Walk {
@@ -72,8 +77,12 @@ class Players {
   float* waves_ = nullptr;
   Player players_[kMaxPlayers];
   std::uint32_t count_ = 1, rng_ = 1;
+  std::uint8_t articulation_ = 0;
+  bool handedOver_ = false;
   float fs_ = 48000.0f, hz_ = 440.0f, age_ = 0.0f, since_ = 0.0f;
   float attack_ = 0.05f, bloom_ = 0.5f, start_ = 1.0f, from_ = 0.0f, ring_ = 0.5f, release_ = 1.0f;
+  float freeRing_ = 0.5f, freeRelease_ = 1.0f, freeMix_ = 0.0f;
+  float noiseRelease_ = 1.0f, vibratoRelease_ = 1.0f, releasePitch_ = 0.0f;
   float dynamic_ = 0.0f, glide_ = 0.0f, glideTime_ = 0.05f, vibratoScale_ = 1.0f, tremolo_ = 0.0f, noise_ = 0.03f;
   float noiseL_ = 0.0f, noiseR_ = 0.0f, noiseCoef_ = 0.5f;
   bool silent_ = false;

@@ -91,21 +91,43 @@ struct BodyFilter {
     }
   }
   void Clear() noexcept { std::memset(state, 0, sizeof state); }
+  bool Active() const noexcept {
+    if (!on) return false;
+    for (int c = 0; c < 2; ++c) {
+      for (int k = 0; k < 3; ++k) {
+        if (std::fabs(state[c][k][0]) + std::fabs(state[c][k][1]) > 1.0e-6f) return true;
+      }
+    }
+    return false;
+  }
   void Run(float* x, int channel) noexcept {
     if (!on) return;
+    const float d = dry;
+    const float a10 = a1[0], a20 = a2[0], g0 = g[0], lv0 = level[0];
+    const float a11 = a1[1], a21 = a2[1], g1 = g[1], lv1 = level[1];
+    const float a12 = a1[2], a22 = a2[2], g2 = g[2], lv2 = level[2];
+    float z00 = state[channel][0][0], z01 = state[channel][0][1];
+    float z10 = state[channel][1][0], z11 = state[channel][1][1];
+    float z20 = state[channel][2][0], z21 = state[channel][2][1];
     for (std::uint32_t i = 0; i < kChunk; ++i) {
-      float y = dry * x[i];
-      for (int k = 0; k < 3; ++k) {
-        float* z = state[channel][k];
-        const float v3 = x[i] - z[1];
-        const float v1 = a1[k] * z[0] + a2[k] * v3;
-        const float v2 = z[1] + g[k] * v1;
-        z[0] = 2.0f * v1 - z[0] + 1.0e-20f;
-        z[1] = 2.0f * v2 - z[1];
-        y += level[k] * v1;
-      }
-      x[i] = y;
+      const float in = x[i];
+      const float v30 = in - z01, v10 = a10 * z00 + a20 * v30, v20 = z01 + g0 * v10;
+      z00 = 2.0f * v10 - z00 + 1.0e-20f;
+      z01 = 2.0f * v20 - z01;
+      const float v31 = in - z11, v11 = a11 * z10 + a21 * v31, v21 = z11 + g1 * v11;
+      z10 = 2.0f * v11 - z10 + 1.0e-20f;
+      z11 = 2.0f * v21 - z11;
+      const float v32 = in - z21, v12 = a12 * z20 + a22 * v32, v22 = z21 + g2 * v12;
+      z20 = 2.0f * v12 - z20 + 1.0e-20f;
+      z21 = 2.0f * v22 - z21;
+      x[i] = d * in + lv0 * v10 + lv1 * v11 + lv2 * v12;
     }
+    state[channel][0][0] = z00;
+    state[channel][0][1] = z01;
+    state[channel][1][0] = z10;
+    state[channel][1][1] = z11;
+    state[channel][2][0] = z20;
+    state[channel][2][1] = z21;
   }
 };
 
@@ -737,8 +759,27 @@ void MixSlot(snd_score_player* p, std::uint32_t index, bool sounding, float* out
     if (p->room.early_gain > 0.0f) s.early.Render(mono, s.reflect * p->wet, s.reflect * p->wet, outL, outR);
     s.tailChunks = EarlyReflections::LineFrames(p->fs) / kChunk;
   } else if (s.tailChunks > 0u) {
-    const float silence[kChunk] = {};
-    if (p->room.early_gain > 0.0f) s.early.Render(silence, s.reflect * p->wet, s.reflect * p->wet, outL, outR);
+    float mono[kChunk] = {};
+    if (!s.muted && s.body.Active()) {
+      std::memset(l, 0, sizeof(float) * kChunk);
+      std::memset(r, 0, sizeof(float) * kChunk);
+      s.body.Run(l, 0);
+      s.body.Run(r, 1);
+      float g = s.level;
+      const float step = (to - g) / static_cast<float>(kChunk);
+      for (std::uint32_t i = 0; i < kChunk; ++i) {
+        g += step;
+        l[i] *= g;
+        r[i] *= g;
+        mono[i] = 0.5f * (l[i] + r[i]);
+        const float pl = l[i] * s.panL, pr = r[i] * s.panR;
+        outL[i] += pl;
+        outR[i] += pr;
+        sendL[i] += s.send * pl;
+        sendR[i] += s.send * pr;
+      }
+    }
+    if (p->room.early_gain > 0.0f) s.early.Render(mono, s.reflect * p->wet, s.reflect * p->wet, outL, outR);
     --s.tailChunks;
   }
   s.level = to;

@@ -46,6 +46,32 @@ inline float SoftClip(float x) noexcept {  // tanh-like, exact limits +-1
   return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
 }
 
+float PianoReleaseSeconds(std::uint32_t key) noexcept {
+  // Acoustic piano felt damper profile: heavy wound bass strings settle slower (~130 ms tau),
+  // mid register damps cleanly (~75 ms tau at middle C), and top treble (F#6+) has no dampers.
+  if (key >= 90u) return 2.6f;
+  if (key > 84u) {
+    const float t = static_cast<float>(key - 84u) / 6.0f;
+    return 0.24f + t * t * (2.6f - 0.24f);
+  }
+  if (key <= 21u) return 0.52f;
+  if (key < 48u) {
+    const float t = static_cast<float>(key - 21u) / 27.0f;
+    return 0.52f + t * (0.36f - 0.52f);
+  }
+  const float t = static_cast<float>(key - 48u) / 36.0f;
+  return 0.36f + t * (0.24f - 0.36f);
+}
+
+std::uint32_t Gcd(std::uint32_t a, std::uint32_t b) noexcept {
+  while (b != 0u) {
+    const std::uint32_t r = a % b;
+    a = b;
+    b = r;
+  }
+  return a;
+}
+
 }  // namespace
 
 float Voice::Random() noexcept {
@@ -88,6 +114,8 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
     StartDrum();
     return;
   }
+  onset_ = patch_->onsetSeconds;
+  releaseTime_ = patch_->keyDamped ? PianoReleaseSeconds(n.key) : patch_->release;
   amplitude_ = patch_->gain * std::pow(velocity_, 1.5f);
   PanGains((static_cast<float>(n.key) - 62.0f) / 50.0f * patch_->width, &panL_, &panR_);  // low left, high right
   switch (patch_->engine) {
@@ -115,6 +143,7 @@ void Voice::Start(const NoteStart& n, float* delayLine, std::uint32_t delayFrame
       s.tremoloHz = patch_->tremoloHz;
       s.legato = n.legato;
       s.glideCents = n.glideCents;
+      s.articulation = static_cast<std::uint8_t>(patch_->articulation);
       s.seed = rng_;
       s.sampleRate = fs_;
       players_.Start(s, delayLine);
@@ -130,7 +159,7 @@ float Voice::NextEnvelope() noexcept {
   const float dt = static_cast<float>(kChunk) / fs_;
   float e = envelope_;
   if (released_) {
-    const float release = patch_->release * ring_;
+    const float release = releaseTime_ * ring_;
     e *= std::exp(-dt * 4.0f / (release > 0.005f ? release : 0.005f));
   } else if (!attackDone_) {
     e = patch_->attack > dt ? e + dt / patch_->attack : 1.0f;
@@ -196,10 +225,11 @@ void Voice::Render(const PartControls& given, float* left, float* right) noexcep
       r[i] *= e;
     }
   }
-  if (age_ < soften_ && kind_ != Kind::Drum) {
+  const float fadeIn = soften_ > onset_ ? soften_ : onset_;
+  if (age_ < fadeIn && kind_ != Kind::Drum) {
     const float dt = 1.0f / fs_;
     for (std::uint32_t i = 0; i < kChunk; ++i) {
-      const float g = Clamp((age_ + static_cast<float>(i) * dt) / soften_, 0.0f, 1.0f);
+      const float g = Clamp((age_ + static_cast<float>(i) * dt) / fadeIn, 0.0f, 1.0f);
       l[i] *= g;
       r[i] *= g;
     }
@@ -382,49 +412,76 @@ void Voice::StartPluck() noexcept {
   const auto n = static_cast<std::uint32_t>(fs_ / hz);
   for (std::uint32_t i = 0; i <= lineMask_; ++i) line_[i] = 0.0f;
   // One period of noise, darker when played softly, with the nulls of the plucking point.
-  const float cutoff = Clamp(hz * std::exp2(p.excitationOctaves + 1.6f * p.velocityBright * (velocity_ - 0.8f)), 80.0f, 0.4f * fs_);
+  const float cutoff =
+      Clamp(hz * std::exp2(p.excitationOctaves + 1.6f * p.velocityBright * (velocity_ - 0.8f) + bright_), 80.0f, 0.4f * fs_);
   const float a = 1.0f - std::exp(-2.0f * kPi * cutoff / fs_);
-  float s1 = 0.0f, s2 = 0.0f, sum = 0.0f;
+  float s1 = 0.0f, s2 = 0.0f;
   for (std::uint32_t i = 0; i < n; ++i) {
     s1 += a * (Random() - s1);
     s2 += a * (s1 - s2);
     line_[i] = s2;
-    sum += s2;
   }
+  const auto comb = static_cast<std::uint32_t>(p.pickPosition * static_cast<float>(n));
+  if (comb > 0u && comb < n) {
+    // Exact circular pluck-position comb y[i] = x[i] - x[(i - comb) mod n] in O(1) memory.
+    const std::uint32_t cycles = Gcd(n, comb);
+    for (std::uint32_t start = 0; start < cycles; ++start) {
+      const float saved = line_[start];
+      std::uint32_t cur = start;
+      for (;;) {
+        const std::uint32_t prev = cur >= comb ? cur - comb : cur + n - comb;
+        if (prev == start) {
+          line_[cur] = 0.7f * (line_[cur] - saved);
+          break;
+        }
+        line_[cur] = 0.7f * (line_[cur] - line_[prev]);
+        cur = prev;
+      }
+    }
+  }
+  float sum = 0.0f;
+  for (std::uint32_t i = 0; i < n; ++i) sum += line_[i];
   const float mean = sum / static_cast<float>(n);
   float energy = 0.0f;
   for (std::uint32_t i = 0; i < n; ++i) {
     line_[i] -= mean;
     energy += line_[i] * line_[i];
   }
-  const float scale = 0.5f / std::sqrt(energy / static_cast<float>(n) + 1.0e-9f);
+  const float scale = 0.48f / std::sqrt(energy / static_cast<float>(n) + 1.0e-9f);
   for (std::uint32_t i = 0; i < n; ++i) line_[i] = Clamp(line_[i] * scale, -1.6f, 1.6f);
-  const auto comb = static_cast<std::uint32_t>(p.pickPosition * static_cast<float>(n));
-  if (comb > 0u) {
-    // In place from the end; the loop is circular, so the first samples take the wrapped ones.
-    float wrapped = line_[n - 1u];
-    for (std::uint32_t i = n; i-- > comb;) line_[i] = 0.7f * (line_[i] - line_[i - comb]);
-    line_[0] = 0.7f * (line_[0] - wrapped);
-  }
   write_ = n;
   const float high = Clamp(261.6f / hz, 0.0f, 1.0f);
-  loopB_ = p.damping * (0.35f + 0.65f * high);
+  loopB_ = Clamp(p.damping * (0.35f + 0.65f * high), 0.0f, 0.85f);
   const float w = 2.0f * kPi * hz / fs_;
   loopDelay_ = std::atan2(loopB_ * std::sin(w), 1.0f - loopB_ * std::cos(w)) / w;
   const float magnitude = (1.0f - loopB_) / std::sqrt(1.0f + loopB_ * loopB_ - 2.0f * loopB_ * std::cos(w));
-  const float ring = p.ringSeconds * std::exp2(-(static_cast<float>(key_) - 60.0f) / 18.0f);
+  const float ring = p.ringSeconds * ring_ * std::exp2(-(static_cast<float>(key_) - 60.0f) / 18.0f);
   loopGain_ = Clamp(std::pow(10.0f, -3.0f / (ring * hz)) / magnitude, 0.0f, 0.99995f);
+  pluckReleaseB_ = Clamp(loopB_ + p.releaseDamping * (0.82f - loopB_), loopB_, 0.82f);
+  pluckReleaseGain_ = loopGain_;
   period_ = fs_ / hz;
 }
 
 void Voice::Pluck(float hz, const PartControls&, float* l, float* r) noexcept {
-  const float target = fs_ / Clamp(hz, kLowestHz, 0.2f * fs_);
+  const float clampedHz = Clamp(hz, kLowestHz, 0.2f * fs_);
+  const float target = fs_ / clampedHz;
+  if (released_ && patch_->releaseDamping > 0.0f && loopB_ < pluckReleaseB_ - 1.0e-4f) {
+    // Finger/hand damping on release absorbs high frequencies inside the waveguide first
+    // while keeping the fundamental pitch locked.
+    loopB_ += (pluckReleaseB_ - loopB_) * 0.08f;
+    const float w = 2.0f * kPi * clampedHz / fs_;
+    loopDelay_ = std::atan2(loopB_ * std::sin(w), 1.0f - loopB_ * std::cos(w)) / w;
+    const float magnitude = (1.0f - loopB_) / std::sqrt(1.0f + loopB_ * loopB_ - 2.0f * loopB_ * std::cos(w));
+    const float ring = patch_->ringSeconds * ring_ * std::exp2(-(static_cast<float>(key_) - 60.0f) / 18.0f);
+    loopGain_ = Clamp(std::pow(10.0f, -3.0f / (ring * clampedHz)) / magnitude, 0.0f, 0.99995f);
+  }
   const float dp = (target - period_) * kInvChunk;
   float state = loopState_, period = period_;
   std::uint32_t w = write_;
+  const float b = loopB_, oneMinusB = 1.0f - b, g = loopGain_;
   for (std::uint32_t i = 0; i < kChunk; ++i) {
     period += dp;
-    const float d = period - loopDelay_;
+    const float d = Clamp(period - loopDelay_, 2.0f, static_cast<float>(lineMask_ - 3u));
     const auto whole = static_cast<std::uint32_t>(d);
     const float f = d - static_cast<float>(whole);
     // Third-order Lagrange between the samples whole - 1 .. whole + 2 back.
@@ -435,8 +492,8 @@ void Voice::Pluck(float hz, const PartControls&, float* l, float* r) noexcept {
     const float c2 = -(f + 1.0f) * f * (f - 2.0f) * 0.5f;
     const float c3 = (f + 1.0f) * f * (f - 1.0f) * (1.0f / 6.0f);
     const float x = y0 * c0 + y1 * c1 + y2 * c2 + y3 * c3;
-    state = (1.0f - loopB_) * x + loopB_ * state + 1.0e-20f;
-    line_[w & lineMask_] = state * loopGain_;
+    state = oneMinusB * x + b * state + 1.0e-20f;
+    line_[w & lineMask_] = state * g;
     ++w;
     l[i] = x * panL_;
     r[i] = x * panR_;
@@ -498,7 +555,7 @@ void Voice::StartModal() noexcept {
     pr_[k] *= scale;
   }
   knock_ = p.knock * (0.4f + 0.9f * velocity_);
-  knockDecay_ = std::exp(-1.0f / (0.004f * fs_));
+  knockDecay_ = std::exp(-1.0f / (p.knockDecay * fs_));
   knockCoef_ = 1.0f - std::exp(-2.0f * kPi * Clamp(hammerHz * 0.6f, 200.0f, 0.4f * fs_) / fs_);
 }
 
@@ -554,7 +611,7 @@ void Voice::StartStruck() noexcept {
     pr_[k] *= scale;
   }
   knock_ = patch_->knock * (0.3f + 1.0f * velocity_) * (1.0f + 0.2f * Random());
-  knockDecay_ = std::exp(-1.0f / (0.005f * fs_));
+  knockDecay_ = std::exp(-1.0f / (patch_->knockDecay * fs_));
   knockCoef_ = 1.0f - std::exp(-2.0f * kPi * Clamp(900.0f + 2500.0f * velocity_, 200.0f, 0.4f * fs_) / fs_);
 }
 
@@ -601,16 +658,37 @@ void Voice::Voicing(const snd_score_tone& t) noexcept {
 }
 
 void Voice::Modal(float bend, float* l, float* r) noexcept {
-  if (bend != bendBefore_) {
+  bool refresh = bend != bendBefore_;
+  if (released_ && !damped_ && patch_->keyDamped) {
+    damped_ = true;
+    if (key_ < 90u && partials_ > 0u) {
+      // Piano felt damper absorbs upper harmonics faster than the warm fundamental on key-off.
+      // Bass keys carry their main energy in partials 2-6, so wedge dampers attenuate them gently.
+      const float dampWeight = key_ <= 84u ? 1.0f : static_cast<float>(90u - key_) / 6.0f;
+      const float baseW = 2.0f * kPi * hz_ / fs_;
+      const float keyScale = releaseTime_ / 0.31f;
+      const float dampBase = 0.42f * keyScale * keyScale;
+      const float minRatio = key_ < 48u ? 3.5f : 1.5f;
+      for (std::uint32_t k = 0; k < partials_; ++k) {
+        const float ratio = pw_[k] / (baseW > 1.0e-6f ? baseW : 1.0f);
+        if (ratio <= minRatio) continue;
+        const float extraSec = Clamp(dampBase / std::pow(ratio / minRatio, 0.65f), 0.04f, 1.2f) * ring_ / dampWeight;
+        pd_[k] *= std::exp(-6.9078f / (extraSec * fs_));
+      }
+      refresh = true;
+    }
+  }
+  if (refresh) {
     for (std::uint32_t k = 0; k < partials_; ++k) {
       pc_[k] = std::cos(pw_[k] * bend) * pd_[k];
       ps_[k] = std::sin(pw_[k] * bend) * pd_[k];
     }
     bendBefore_ = bend;
   }
+  const std::uint32_t count = partials_;
   for (std::uint32_t i = 0; i < kChunk; ++i) {
     float sl = 0.0f, sr = 0.0f;
-    for (std::uint32_t k = 0; k < partials_; ++k) {
+    for (std::uint32_t k = 0; k < count; ++k) {
       const float x = px_[k] * pc_[k] - py_[k] * ps_[k];
       const float y = px_[k] * ps_[k] + py_[k] * pc_[k];
       px_[k] = x;
@@ -622,13 +700,31 @@ void Voice::Modal(float bend, float* l, float* r) noexcept {
     r[i] = sr;
   }
   const bool steady = patch_->ring <= 0.0f;
-  for (std::uint32_t k = 0; k < partials_; ++k) {
-    if (steady) {  // rounding must not make a held organ note grow or fade
+  if (steady) {  // rounding must not make a held organ note grow or fade
+    for (std::uint32_t k = 0; k < partials_; ++k) {
       const float m = 1.5f - 0.5f * (px_[k] * px_[k] + py_[k] * py_[k]);
       px_[k] *= m;
       py_[k] *= m;
-    } else if (std::fabs(px_[k]) + std::fabs(py_[k]) < 1.0e-9f) {
-      px_[k] = py_[k] = 0.0f;
+    }
+  } else {
+    // Swap-pop partials that have decayed below -114 dB so the contiguous SIMD inner loop
+    // shrinks quickly during long Harp, Piano, and Music Box tails.
+    for (std::uint32_t k = 0; k < partials_;) {
+      if ((std::fabs(px_[k]) + std::fabs(py_[k])) * (std::fabs(pl_[k]) + std::fabs(pr_[k])) < 2.0e-6f) {
+        const std::uint32_t last = --partials_;
+        if (k != last) {
+          px_[k] = px_[last];
+          py_[k] = py_[last];
+          pc_[k] = pc_[last];
+          ps_[k] = ps_[last];
+          pl_[k] = pl_[last];
+          pr_[k] = pr_[last];
+          pw_[k] = pw_[last];
+          pd_[k] = pd_[last];
+        }
+      } else {
+        ++k;
+      }
     }
   }
   if (knock_ > 1.0e-5f) {

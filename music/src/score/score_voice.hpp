@@ -94,10 +94,11 @@ class Voice {
   std::uint32_t key_ = 60, delay_ = 0, rng_ = 1, quietChunks_ = 0;
   float heldL_[kChunk] = {}, heldR_[kChunk] = {};  // the last delay_ frames, for the next chunk
   float age_ = 0.0f;       // seconds
-  float ring_ = 1.0f, soften_ = 0.0f, strike_ = 1.0f, bright_ = 0.0f;  // snd_score_tone
+  float ring_ = 1.0f, soften_ = 0.0f, onset_ = 0.0f, strike_ = 1.0f, bright_ = 0.0f;  // snd_score_tone + onset
+  float releaseTime_ = 0.15f;
   float peak_ = 0.0f;
   float envelope_ = 0.0f, envelopeBefore_ = 0.0f;
-  bool attackDone_ = false;
+  bool attackDone_ = false, damped_ = false;
   float vibratoPhase_ = 0.0f;
 
   float phase_[kMaxUnison] = {}, ratio_[kMaxUnison] = {}, gainL_[kMaxUnison] = {}, gainR_[kMaxUnison] = {};
@@ -108,6 +109,7 @@ class Voice {
   float* line_ = nullptr;
   std::uint32_t lineMask_ = 0, write_ = 0;
   float loopB_ = 0.0f, loopGain_ = 0.0f, loopState_ = 0.0f, loopDelay_ = 0.0f, period_ = 0.0f;
+  float pluckReleaseB_ = 0.0f, pluckReleaseGain_ = 0.0f;
 
   std::uint32_t partials_ = 0;
   float px_[kMaxPartials] = {}, py_[kMaxPartials] = {}, pc_[kMaxPartials] = {}, ps_[kMaxPartials] = {};

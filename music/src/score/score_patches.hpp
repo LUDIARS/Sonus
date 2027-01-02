@@ -35,6 +35,12 @@ struct Zone {
   const StruckModel* struck = nullptr;
 };
 
+enum class PlayedArticulation : std::uint8_t {
+  Generic,  // default / caller-supplied snd_score_instrument
+  Bowed,    // string: rosin drops on bow lift while free string and body ring on
+  Blown,    // woodwind air column: brisk open-bore convergence and gentle breath taper
+};
+
 struct Patch {
   Engine engine = Engine::Analog;
   float gain = 1.0f;
@@ -62,8 +68,9 @@ struct Patch {
   float damping = 0.3f;        // loop low-pass 0 .. 1
   float pickPosition = 0.2f;   // 0 .. 0.5 of the string
   float excitationOctaves = 4.0f;
+  float releaseDamping = 0.0f; // extra loop low-pass damping when finger damps the string on release
 
-  // Modal
+  // Modal / Struck
   const float* ratios = nullptr;   // nullptr: harmonic, stretched by `stiffness`
   const float* levels = nullptr;   // nullptr: 1 / k^tilt with the strike-position comb
   std::uint32_t partials = 0;
@@ -71,12 +78,16 @@ struct Patch {
   float ring = 2.0f;           // seconds to -60 dB of the first partial at middle C; 0 = steady
   float ringTilt = 0.6f;       // higher partials: ring / k^ringTilt
   float pairCents = 0.0f;      // a second, detuned string per partial
-  float knock = 0.0f;          // hammer / mallet noise
+  float knock = 0.0f;          // hammer / mallet / pin noise
+  float knockDecay = 0.004f;   // seconds: decay constant of the transient noise
+  float onsetSeconds = 0.0f;   // smooth micro-onset ramp (seconds) to avoid sample-0 click
+  bool keyDamped = false;      // piano-style key-range felt damper (undamped in top treble)
 
   // Played, Struck
   Zone zones[4];
   std::uint32_t players = 1;
   float tremoloHz = 0.0f;
+  PlayedArticulation articulation = PlayedArticulation::Generic;
 
   Body body = {1.0f, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
   float distance = 4.0f;       // metres from the listener

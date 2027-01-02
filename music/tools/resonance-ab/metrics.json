@@ -1,0 +1,683 @@
+{
+  "audition_format": {
+    "sample_rate_hz": 22050,
+    "channels": 1,
+    "bit_depth": 16,
+    "duration_s": 3.6,
+    "target_active_rms_dbfs": -18.0,
+    "room": "dry",
+    "motif_notes_120bpm": [
+      [
+        0,
+        288,
+        60,
+        92
+      ],
+      [
+        480,
+        432,
+        64,
+        96
+      ],
+      [
+        912,
+        432,
+        67,
+        100
+      ],
+      [
+        1344,
+        576,
+        72,
+        104
+      ]
+    ]
+  },
+  "measure_sample_rate_hz": 48000,
+  "instruments": [
+    {
+      "id": "violin",
+      "label": "Violin",
+      "program": 40,
+      "single_key": 69,
+      "audition_score_bytes": 75,
+      "bench_score_bytes": 77,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/violin_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/violin_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 7.13,
+        "B": 7.08
+      },
+      "audition_active_rms_dbfs": {
+        "A": -18.0,
+        "B": -18.0
+      },
+      "audition_peak": {
+        "A": 0.5551,
+        "B": 0.5521
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 127.55,
+            "rt60_fit_ms": 881.1,
+            "rt60_direct_ms": 955.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 440.0,
+            "sustain_centroid_hz": 656.1,
+            "release_centroid_hz": 653.1,
+            "sustain_hf_ratio": 0.0392,
+            "release_hf_ratio": 0.0476,
+            "cantilever_6p267_rel_db": -62.4
+          },
+          "continuity": {
+            "peak": 0.2841,
+            "peak_dbfs": -10.93,
+            "clip_samples": 0,
+            "max_step": 0.11169,
+            "onset_max_step": 0.00021,
+            "release_max_step": 0.09042,
+            "tail_max_step": 0.0
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 165.09,
+            "rt60_fit_ms": 1140.4,
+            "rt60_direct_ms": 1215.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 440.0,
+            "sustain_centroid_hz": 656.1,
+            "release_centroid_hz": 722.5,
+            "sustain_hf_ratio": 0.0392,
+            "release_hf_ratio": 0.0714,
+            "cantilever_6p267_rel_db": -62.4
+          },
+          "continuity": {
+            "peak": 0.2841,
+            "peak_dbfs": -10.93,
+            "clip_samples": 0,
+            "max_step": 0.11169,
+            "onset_max_step": 0.00021,
+            "release_max_step": 0.09038,
+            "tail_max_step": 0.0
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 250.38,
+        "B": 265.39,
+        "delta_pct": 5.99
+      }
+    },
+    {
+      "id": "flute",
+      "label": "Flute",
+      "program": 73,
+      "single_key": 69,
+      "audition_score_bytes": 75,
+      "bench_score_bytes": 77,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/flute_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/flute_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 5.93,
+        "B": 6.01
+      },
+      "audition_active_rms_dbfs": {
+        "A": -18.0,
+        "B": -18.0
+      },
+      "audition_peak": {
+        "A": 0.5375,
+        "B": 0.4878
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 84.87,
+            "rt60_fit_ms": 586.2,
+            "rt60_direct_ms": 590.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 440.0,
+            "sustain_centroid_hz": 712.4,
+            "release_centroid_hz": 605.8,
+            "sustain_hf_ratio": 0.1521,
+            "release_hf_ratio": 0.0414,
+            "cantilever_6p267_rel_db": -69.3
+          },
+          "continuity": {
+            "peak": 0.225,
+            "peak_dbfs": -12.96,
+            "clip_samples": 0,
+            "max_step": 0.04399,
+            "onset_max_step": 0.00052,
+            "release_max_step": 0.03098,
+            "tail_max_step": 0.0
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 58.32,
+            "rt60_fit_ms": 402.9,
+            "rt60_direct_ms": 410.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 440.0,
+            "sustain_centroid_hz": 712.4,
+            "release_centroid_hz": 601.2,
+            "sustain_hf_ratio": 0.1521,
+            "release_hf_ratio": 0.0195,
+            "cantilever_6p267_rel_db": -69.3
+          },
+          "continuity": {
+            "peak": 0.225,
+            "peak_dbfs": -12.96,
+            "clip_samples": 0,
+            "max_step": 0.04399,
+            "onset_max_step": 0.00052,
+            "release_max_step": 0.03098,
+            "tail_max_step": 0.0
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 249.6,
+        "B": 210.58,
+        "delta_pct": -15.63
+      }
+    },
+    {
+      "id": "harp",
+      "label": "Harp",
+      "program": 46,
+      "single_key": 60,
+      "audition_score_bytes": 74,
+      "bench_score_bytes": 81,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/harp_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/harp_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 6.1,
+        "B": 5.62
+      },
+      "audition_active_rms_dbfs": {
+        "A": -18.0,
+        "B": -18.0
+      },
+      "audition_peak": {
+        "A": 0.4046,
+        "B": 0.4044
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 516.66,
+            "rt60_fit_ms": 3568.9,
+            "rt60_direct_ms": 3800.0,
+            "tail_end_rms_dbfs": -87.5
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 286.2,
+            "release_centroid_hz": 271.6,
+            "sustain_hf_ratio": 0.0435,
+            "release_hf_ratio": 0.017,
+            "cantilever_6p267_rel_db": -121.4
+          },
+          "continuity": {
+            "peak": 0.115,
+            "peak_dbfs": -18.78,
+            "clip_samples": 0,
+            "max_step": 0.01402,
+            "onset_max_step": 0.00598,
+            "release_max_step": 0.00328,
+            "tail_max_step": 3.1e-05
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 516.92,
+            "rt60_fit_ms": 3570.7,
+            "rt60_direct_ms": 3800.0,
+            "tail_end_rms_dbfs": -85.8
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 281.1,
+            "release_centroid_hz": 269.5,
+            "sustain_hf_ratio": 0.0347,
+            "release_hf_ratio": 0.0135,
+            "cantilever_6p267_rel_db": -115.3
+          },
+          "continuity": {
+            "peak": 0.1348,
+            "peak_dbfs": -17.41,
+            "clip_samples": 0,
+            "max_step": 0.01363,
+            "onset_max_step": 0.00252,
+            "release_max_step": 0.00365,
+            "tail_max_step": 3.1e-05
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 571.23,
+        "B": 385.96,
+        "delta_pct": -32.43
+      }
+    },
+    {
+      "id": "guitar",
+      "label": "Guitar (Nylon)",
+      "program": 24,
+      "single_key": 60,
+      "audition_score_bytes": 83,
+      "bench_score_bytes": 85,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/guitar_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/guitar_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 6.61,
+        "B": 7.26
+      },
+      "audition_active_rms_dbfs": {
+        "A": -20.68,
+        "B": -20.68
+      },
+      "audition_peak": {
+        "A": 0.89,
+        "B": 0.7072
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 28.15,
+            "rt60_fit_ms": 194.5,
+            "rt60_direct_ms": 195.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 449.9,
+            "release_centroid_hz": 397.4,
+            "sustain_hf_ratio": 0.0791,
+            "release_hf_ratio": 0.0269,
+            "cantilever_6p267_rel_db": -89.5
+          },
+          "continuity": {
+            "peak": 0.399,
+            "peak_dbfs": -7.98,
+            "clip_samples": 0,
+            "max_step": 0.14082,
+            "onset_max_step": 0.12047,
+            "release_max_step": 0.00194,
+            "tail_max_step": 0.0
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 50.54,
+            "rt60_fit_ms": 349.1,
+            "rt60_direct_ms": 355.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 410.0,
+            "release_centroid_hz": 323.4,
+            "sustain_hf_ratio": 0.1656,
+            "release_hf_ratio": 0.0525,
+            "cantilever_6p267_rel_db": -94.8
+          },
+          "continuity": {
+            "peak": 0.3288,
+            "peak_dbfs": -9.66,
+            "clip_samples": 0,
+            "max_step": 0.13777,
+            "onset_max_step": 0.07864,
+            "release_max_step": 0.00224,
+            "tail_max_step": 0.0
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 109.71,
+        "B": 123.19,
+        "delta_pct": 12.29
+      }
+    },
+    {
+      "id": "musicbox",
+      "label": "Music Box",
+      "program": 10,
+      "single_key": 72,
+      "audition_score_bytes": 79,
+      "bench_score_bytes": 82,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/musicbox_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/musicbox_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 4.86,
+        "B": 3.84
+      },
+      "audition_active_rms_dbfs": {
+        "A": -18.0,
+        "B": -18.0
+      },
+      "audition_peak": {
+        "A": 0.4972,
+        "B": 0.456
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 226.04,
+            "rt60_fit_ms": 1561.4,
+            "rt60_direct_ms": 1540.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 523.25,
+            "sustain_centroid_hz": 523.3,
+            "release_centroid_hz": 523.3,
+            "sustain_hf_ratio": 0.0,
+            "release_hf_ratio": 0.0,
+            "cantilever_6p267_rel_db": -124.8
+          },
+          "continuity": {
+            "peak": 0.2132,
+            "peak_dbfs": -13.42,
+            "clip_samples": 0,
+            "max_step": 0.02426,
+            "onset_max_step": 0.02426,
+            "release_max_step": 0.00206,
+            "tail_max_step": 0.0
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 292.51,
+            "rt60_fit_ms": 2020.6,
+            "rt60_direct_ms": 1995.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 523.25,
+            "sustain_centroid_hz": 524.2,
+            "release_centroid_hz": 523.4,
+            "sustain_hf_ratio": 0.0,
+            "release_hf_ratio": 0.0,
+            "cantilever_6p267_rel_db": -27.2
+          },
+          "continuity": {
+            "peak": 0.1991,
+            "peak_dbfs": -14.02,
+            "clip_samples": 0,
+            "max_step": 0.02917,
+            "onset_max_step": 0.0271,
+            "release_max_step": 0.00314,
+            "tail_max_step": 0.0
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 186.2,
+        "B": 211.32,
+        "delta_pct": 13.49
+      }
+    },
+    {
+      "id": "piano",
+      "label": "Piano",
+      "program": 0,
+      "single_key": 60,
+      "audition_score_bytes": 74,
+      "bench_score_bytes": 78,
+      "audition_wavs": {
+        "A": {
+          "path": "audio/piano_A.wav",
+          "bytes": 158804
+        },
+        "B": {
+          "path": "audio/piano_B.wav",
+          "bytes": 158804
+        }
+      },
+      "audition_norm_gain_db": {
+        "A": 6.28,
+        "B": 6.46
+      },
+      "audition_active_rms_dbfs": {
+        "A": -18.0,
+        "B": -18.0
+      },
+      "audition_peak": {
+        "A": 0.5263,
+        "B": 0.5172
+      },
+      "audition_clips": {
+        "A": 0,
+        "B": 0
+      },
+      "single_48k": {
+        "A": {
+          "decay": {
+            "tau_ms": 96.96,
+            "rt60_fit_ms": 669.8,
+            "rt60_direct_ms": 675.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 346.5,
+            "release_centroid_hz": 332.3,
+            "sustain_hf_ratio": 0.0595,
+            "release_hf_ratio": 0.0397,
+            "cantilever_6p267_rel_db": -98.2
+          },
+          "continuity": {
+            "peak": 0.2043,
+            "peak_dbfs": -13.8,
+            "clip_samples": 0,
+            "max_step": 0.03711,
+            "onset_max_step": 0.01347,
+            "release_max_step": 0.00432,
+            "tail_max_step": 0.0
+          }
+        },
+        "B": {
+          "decay": {
+            "tau_ms": 70.93,
+            "rt60_fit_ms": 489.9,
+            "rt60_direct_ms": 490.0,
+            "tail_end_rms_dbfs": -180.0
+          },
+          "spectrum": {
+            "f0_hz": 261.63,
+            "sustain_centroid_hz": 346.7,
+            "release_centroid_hz": 262.7,
+            "sustain_hf_ratio": 0.0613,
+            "release_hf_ratio": 0.0002,
+            "cantilever_6p267_rel_db": -96.8
+          },
+          "continuity": {
+            "peak": 0.1978,
+            "peak_dbfs": -14.07,
+            "clip_samples": 0,
+            "max_step": 0.03633,
+            "onset_max_step": 0.01303,
+            "release_max_step": 0.0042,
+            "tail_max_step": 0.0
+          }
+        }
+      },
+      "cpu_ms_median": {
+        "A": 242.05,
+        "B": 125.1,
+        "delta_pct": -48.32
+      }
+    }
+  ],
+  "piano_registers": [
+    {
+      "key": 33,
+      "note": "A1",
+      "A": {
+        "tau_ms": 103.34,
+        "rt60_fit_ms": 713.8,
+        "rt60_direct_ms": 680.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 94.14,
+        "rt60_fit_ms": 650.3,
+        "rt60_direct_ms": 645.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    },
+    {
+      "key": 48,
+      "note": "C3",
+      "A": {
+        "tau_ms": 100.56,
+        "rt60_fit_ms": 694.7,
+        "rt60_direct_ms": 685.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 71.86,
+        "rt60_fit_ms": 496.4,
+        "rt60_direct_ms": 520.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    },
+    {
+      "key": 60,
+      "note": "C4",
+      "A": {
+        "tau_ms": 96.96,
+        "rt60_fit_ms": 669.8,
+        "rt60_direct_ms": 675.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 70.93,
+        "rt60_fit_ms": 489.9,
+        "rt60_direct_ms": 490.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    },
+    {
+      "key": 72,
+      "note": "C5",
+      "A": {
+        "tau_ms": 93.25,
+        "rt60_fit_ms": 644.1,
+        "rt60_direct_ms": 650.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 61.37,
+        "rt60_fit_ms": 423.9,
+        "rt60_direct_ms": 420.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    },
+    {
+      "key": 84,
+      "note": "C6",
+      "A": {
+        "tau_ms": 90.43,
+        "rt60_fit_ms": 624.7,
+        "rt60_direct_ms": 610.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 52.67,
+        "rt60_fit_ms": 363.8,
+        "rt60_direct_ms": 350.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    },
+    {
+      "key": 96,
+      "note": "C7",
+      "A": {
+        "tau_ms": 85.95,
+        "rt60_fit_ms": 593.7,
+        "rt60_direct_ms": 555.0,
+        "tail_end_rms_dbfs": -180.0
+      },
+      "B": {
+        "tau_ms": 230.93,
+        "rt60_fit_ms": 1595.2,
+        "rt60_direct_ms": 1480.0,
+        "tail_end_rms_dbfs": -180.0
+      }
+    }
+  ]
+}
