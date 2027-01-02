@@ -23,6 +23,9 @@
 4. 書き出した zip を iPhone で開ける。
 5. Sites 用の指示文を ChatGPT で実行して、そのとおりにできる。
 
+`public/engine.js` は、楽器の響きを変える PR #30 より前の Sonus から作った物。#30 が `main` に入ったら、作り直すまで、
+ページの BGM の音は今の Sonus と違う（`README.md` の「engine.js を作り直す」。`tools/engine.js` の比べは、音が変わるので NG と出る。耳で確かめる）。
+
 分かっている弱い所: `text-write-3` と `page-turn` の数式は、元の WAV との差がそれぞれ 7.6 dB と 6.3 dB で、目安の 6 dB を超えている。
 
 ## 直したいとき
