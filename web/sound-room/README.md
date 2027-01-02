@@ -58,7 +58,9 @@ GitHub とつないで、`main` が変わるたびに自動で出す:
 2. 監視する枝は `main`。リポジトリの既定の枝は別の物なので、必ず選び直す。
 3. Root directory は `web/sound-room`、Build command は空、Deploy command は `npx wrangler deploy`。
 4. Build watch paths は `web/sound-room/*` だけにする。C++ の変更では動かない。
-5. `main` 以外の枝のビルドは切る。
+5. `main` 以外の枝のビルド（Preview Builds）は切る。切らないと、PR に「Workers Builds: sonus-sound」の失敗が付く。
+   プレビュー用の `wrangler preview` は `wrangler.jsonc` に `previews` の設定を求めるが、このページでは使わないので置いていない。
+   `main` の配備は別の命令（`npx wrangler deploy`）なので、この失敗とは別に見る。
 
 Worker の名前は `wrangler.jsonc` の `name` と同じでなければならない。
 
