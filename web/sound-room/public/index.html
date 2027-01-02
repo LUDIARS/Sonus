@@ -8,9 +8,10 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Antique&family=Zen+Kaku+Gothic+New:wght@400;700&display=swap">
 <link rel="stylesheet" href="bgm.css">
 <link rel="stylesheet" href="se.css">
+<link rel="stylesheet" href="inst.css">
 </head>
 <body>
-<header class="w"><div class="line"><h1 id="title">音の調整室</h1><div id="views" role="group" aria-label="画面"><button id="v-bgm" aria-pressed="true">BGM</button><button id="v-se" aria-pressed="false">効果音</button></div></div><p id="lead">曲を選ぶと、途切れずに次の曲へ移ります。レーンを押すとパートが出入りします。</p></header>
+<header class="w"><div class="line"><h1 id="title">音の調整室</h1><div id="views" role="group" aria-label="画面"><button id="v-bgm" aria-pressed="true">BGM</button><button id="v-se" aria-pressed="false">効果音</button><button id="v-inst" aria-pressed="false">楽器</button></div></div><p id="lead">曲を選ぶと、途切れずに次の曲へ移ります。レーンを押すとパートが出入りします。</p></header>
 <div id="bgm-view">
 <nav class="w"><div id="tunes" role="tablist" aria-label="曲"></div></nav>
 <main><div class="w">
@@ -97,10 +98,51 @@
 <div id="se-dock"><div class="w"><button id="se-play2" class="go" aria-label="鳴らす"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg></button><button id="se-undo" disabled>元に戻す</button><button id="se-redo" disabled>やり直す</button><span id="se-state" role="status"></span><button id="se-save" class="big">保存</button></div></div>
 <footer class="w one"><p id="se-where"></p><p class="soft">音はこのページが式からその場で計算しています。録音や素材は鳴らしていません（聴き比べ用の WAV を除く）。音が出ないときは、iPhone の消音スイッチを確かめてください。</p></footer>
 </div>
+
+<div id="inst-view" hidden>
+<nav class="w"><div id="inst-list" role="tablist" aria-label="楽器"></div></nav>
+<div class="deep"><div class="w">
+  <div id="inst-head">
+    <div class="grow"><h2 id="inst-name"></h2><span id="inst-gm"></span><small id="inst-engine-info"></small></div>
+  </div>
+  <p id="inst-summary"></p>
+  <div class="inst-transport">
+    <button id="inst-play" class="go" aria-label="単音再生" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg></button>
+    <button id="inst-stop" class="inst-stop" disabled>停止</button>
+    <div class="inst-vol"><label for="inst-volume">音量 <span id="inst-vol-val">80%</span></label><input id="inst-volume" type="range" min="0" max="100" step="1" value="80"></div>
+    <button id="inst-auto" aria-pressed="true">動かしたら鳴らす</button>
+  </div>
+  <p id="inst-tell" role="status"></p>
+  <canvas id="inst-wave" role="img" aria-label="選択した楽器の単音波形"></canvas>
+  <div id="inst-metrics" role="status"></div>
+  <div class="inst-pitch-bar">
+    <span>音の高さ</span>
+    <div id="inst-oct" role="group" aria-label="オクターブ"></div>
+  </div>
+  <div id="inst-notes" role="group" aria-label="単音の音程"></div>
+  <div class="inst-opts">
+    <label for="inst-len">音の長さ<select id="inst-len"><option value="480">短め (0.25秒)</option><option value="960">標準 (0.5秒)</option><option value="1920">長め (1.0秒)</option></select></label>
+    <label for="inst-vel">強さ<select id="inst-vel"><option value="64">弱め (p)</option><option value="100" selected>標準 (mf)</option><option value="122">強め (f)</option></select></label>
+    <label for="inst-room">部屋の響き<select id="inst-room"><option value="0" selected>響きなし</option><option value="1">スタジオ</option><option value="2">室内楽の部屋</option><option value="3">ホール</option></select></label>
+  </div>
+</div></div>
+<section id="inst-tone"><div class="w">
+  <h2>音色を調整する（楽器ごとに独立）</h2>
+  <div id="inst-presets" role="group" aria-label="音色の見本"></div>
+  <h3>波形（部分音の強さ）</h3>
+  <div id="inst-partials"></div>
+  <div id="inst-knobs"></div>
+  <div class="line end"><span id="inst-said" role="status"></span><button id="inst-reset">この楽器を戻す</button><button id="inst-reset-all">全部戻す</button><button id="inst-copy">調整値をコピー</button></div>
+</div></section>
+<footer class="w one"><p class="soft">6つの楽器（ヴァイオリン GM 40、ピアノ GM 0、鉄琴 GM 9、木琴 GM 13、トランペット GM 56、リコーダー GM 74）はすべて数式モデルだけで単音合成しています。録音素材や既存の保護曲は含みません。調整値はこのブラウザの localStorage に楽器ごとに残ります。音が出ないときは、iPhone の消音スイッチを確かめてください。</p></footer>
+</div>
+
 <script src="engine.js"></script>
 <script src="app.js"></script>
 <script src="se.js"></script>
 <script src="host.js"></script>
+<script src="inst.js"></script>
+<script src="inst-app.js"></script>
 <script src="se-app.js"></script>
 </body>
 </html>

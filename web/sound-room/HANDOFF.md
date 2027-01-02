@@ -24,7 +24,8 @@
 5. Sites 用の指示文を ChatGPT で実行して、そのとおりにできる。
 
 `public/engine.js` は、楽器の響きを変える PR #30 より前の Sonus から作った物。#30 が `main` に入ったら、作り直すまで、
-ページの BGM の音は今の Sonus と違う（`README.md` の「engine.js を作り直す」。`tools/engine.js` の比べは、音が変わるので NG と出る。耳で確かめる）。
+ページの BGM や楽器調整室の音は #30 反映前の Sonus のまま（`README.md` の「engine.js を作り直す」。`tools/engine.js` の比べは、音が変わるので NG と出る。耳で確かめる）。
+楽器調整室（`#inst`）では PR #30 を混合せず、リコーダー（GM 74）のみ楽器調整室専用 WASM インスタンスへ `snd_score_instrument` 数式モデルを登録して全部分音・息音の調整を可能にしている。
 
 分かっている弱い所: `text-write-3` と `page-turn` の数式は、元の WAV との差がそれぞれ 7.6 dB と 6.3 dB で、目安の 6 dB を超えている。
 
@@ -33,6 +34,7 @@
 | 直したいもの | 直す所 | そのあと |
 | --- | --- | --- |
 | 効果音の画面の見た目と動き | `public/index.html` の `se-view`、`se.css`、`se-app.js` | `npm test` |
+| 楽器の単音試聴・音色調整画面（6楽器） | `public/index.html` の `inst-view`、`inst.css`、`inst.js`、`inst-app.js` | `npm test`（`test/instruments.js` を含む） |
 | BGM の画面 | `public/app.js`、`bgm.css`、`index.html` の `bgm-view` | Ergo の `bgm_lab` にも同じ直しを入れる（同じファイルを使っている） |
 | 曲の音符、テンポ、パート、楽器と声 | `songs/*.json` | `npm run songs` で `public/songs.json` を作る |
 | 曲を MIDI の道具で直す | 下の「曲を MIDI で直す」 | 同上 |
