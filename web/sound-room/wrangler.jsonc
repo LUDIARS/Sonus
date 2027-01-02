@@ -1,0 +1,9 @@
+// Cloudflare Workers の静的ファイルだけの配信。Worker のコードも D1 も使わない。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sonus-sound",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  "workers_dev": true,
+  "preview_urls": false
+}

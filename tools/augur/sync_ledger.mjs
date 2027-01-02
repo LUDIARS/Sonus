@@ -39,6 +39,7 @@ const DOMAIN_OF = {
   bank: 'bank', core: 'core', source: 'source', music: 'music', api: 'api', physics: 'physics',
   livelink: 'livelink', buildtool: 'buildtool', tool: 'tool', contract: 'contract',
   tests: 'test-support', third_party: 'vendored-third-party', cmake: 'build-system', tools: 'build-system',
+  web: 'web-page',
 };
 // Anatomia layers (.anatomia/layers.json). tool/ui and tool/app are the Tela screens.
 const LAYER_OF_MODULE = {
@@ -47,6 +48,7 @@ const LAYER_OF_MODULE = {
   codec: 'domain-logic', dsp: 'domain-logic', bank: 'domain-logic', core: 'domain-logic', source: 'domain-logic',
   music: 'domain-logic', physics: 'domain-logic',
   api: 'application', livelink: 'application', buildtool: 'application', tool: 'application',
+  web: 'presentation',
 };
 const layerOfDir = (dir) => {
   if (/^tool\/(ui|app)(\/|$)/.test(dir)) return 'presentation';

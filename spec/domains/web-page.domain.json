@@ -1,0 +1,11 @@
+{
+  "name": "web-page",
+  "description": "音を調整する Web ページ (静的ファイルと Cloudflare の配信設定)。C++ のビルドとテストには入らない",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "^web/"
+    }
+  ]
+}

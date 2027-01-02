@@ -1,0 +1,17 @@
+{
+  "name": "sonus-sound",
+  "private": true,
+  "description": "BGM と効果音の調整室 (静的ページ)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node test/audio.js && node test/page.js && node test/serve.js"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0",
+    "wrangler": "4.177.0"
+  },
+  "overrides": {
+    "ws": "8.23.4"
+  }
+}
