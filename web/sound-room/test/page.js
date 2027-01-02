@@ -23,6 +23,12 @@ async function main() {
   const owner = await effects({ host, claude: { use: async n => n === 'downloads' ? { save: async f => { given = f; } } : null } }); pages.push(owner);
   owner.$('se-give').click(); await owner.until(() => given); check('Artifact: 渡せる人は書き出せる', given.filename.endsWith('.zip'));
 
+  // 自分だけの Artifact 用 (hosts/artifact-private.js): 持ち主だけが読める保存場所
+  const kept = new Map(), mineOnly = { doc: id => ({ set: async v => { kept.set(id, v); }, delete: async () => { kept.delete(id); } }), get: async () => ({ docs: [...kept].map(([id, v]) => ({ id, data: () => v })) }) };
+  const secret = { host: path.join(__dirname, '..', 'hosts', 'artifact-private.js'), claude: { use: async n => ({ db: { collection: p => { if (p !== 'data/users/u1') throw new Error(p); return mineOnly; } }, user: { id: async () => 'u1' } })[n] ?? null } };
+  const one = await effects(secret); pages.push(one); await one.until(() => /ほかの端末/.test(one.$('se-where').textContent)); await save(one);
+  const two = await effects(secret); pages.push(two); await two.until(() => mine(two)); check('自分だけの Artifact: 保存がほかの端末でも出る', kept.size === 1);
+
   // BGM
   const plain = { level_db: 0, brightness_db: 0, wander: 1, vibrato_cents: 0, vibrato_hz: 5.2, soften_s: 0, ring: 2.5, strike: 1, beat_cents: 0, touch: 1, partial_db: [0, 0, 0, 0, 0, 0, 0, 0] };
   const b = await open({ storage: { 'bgm-tones': JSON.stringify({ MusicBox: plain }) } }); pages.push(b); await b.until(() => !b.$('play').disabled); await sleep(200);

@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node test/audio.js && node test/page.js && node test/serve.js"
+    "songs": "node tools/songs.js build",
+    "test": "node test/audio.js && node test/songs.js && node test/page.js && node test/sites.js && node test/serve.js"
   },
   "devDependencies": {
     "jsdom": "31.3.0",
