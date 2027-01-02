@@ -482,6 +482,10 @@
       "layer": "presentation"
     },
     {
+      "glob": "web/sound-room/hosts/sites/*",
+      "layer": "presentation"
+    },
+    {
       "glob": "web/sound-room/public/*",
       "layer": "presentation"
     },
@@ -490,7 +494,15 @@
       "layer": "presentation"
     },
     {
+      "glob": "web/sound-room/songs/*",
+      "layer": "presentation"
+    },
+    {
       "glob": "web/sound-room/test/*",
+      "layer": "presentation"
+    },
+    {
+      "glob": "web/sound-room/tools/*",
       "layer": "presentation"
     }
   ],

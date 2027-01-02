@@ -1,0 +1,7 @@
+{
+ "title": "Mj BGM 調整室",
+ "notice": "録音は鳴らしていません。楽器と声を解析した数式から、Sonus がこの場で波形を作っています。\n声: VOICEVOX:ずんだもん、VOICEVOX:東北きりたん（合成した歌声を解析）。楽器の解析元: VSCO 2 CE（Versilian Studios、CC0）。原曲: モーツァルト 交響曲第40番 第1楽章。\n音が出ないときは、iPhone の消音スイッチを確かめてください。",
+ "tune": "MusicBox",
+ "songs": ["1_title","2_classroom","3_question","4_attack","5_ending"],
+ "tones": {}
+}

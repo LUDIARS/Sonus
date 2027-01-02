@@ -13,14 +13,14 @@ class FakeAudio {
   createAnalyser() { return { connect() {}, getFloatTimeDomainData(x) { x.fill(0); } }; }
 }
 
-// host: host.js の代わりに読むファイル。claude: Artifact の中にいるときの window.claude。before: スクリプトの前に window へする細工。
-async function open({ hash = '', storage = {}, host = path.join(root, 'host.js'), claude, before } = {}) {
+// host: host.js の代わりに読むファイル。claude: Artifact の中にいるときの window.claude。before: スクリプトの前に window へする細工。api: サーバーの身代わり (応答か undefined を返す)。
+async function open({ hash = '', storage = {}, host = path.join(root, 'host.js'), claude, before, api } = {}) {
   const errors = [], played = [], files = [], log = new VirtualConsole();
   log.on('jsdomError', e => errors.push(String(e.detail?.stack || e.message))); log.on('error', (...a) => errors.push(a.join(' ')));
   const html = read('index.html').replace(/<script src="[^"]*"><\/script>/g, '').replace(/<link rel="stylesheet" href="https:[^>]*>/, '');
   const dom = new JSDOM(html, { url: 'https://page.test/' + hash, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: log }), w = dom.window;
   for (const [k, v] of Object.entries(storage)) w.localStorage.setItem(k, v);
-  w.fetch = async u => { const f = path.join(root, u); if (!fs.existsSync(f)) return { ok: false, status: 404 }; const b = fs.readFileSync(f); return { ok: true, json: async () => w.JSON.parse(b.toString()), arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; };
+  w.fetch = async (u, o) => { const answer = await api?.(u, o); if (answer) return answer; const f = path.join(root, u); if (!fs.existsSync(f)) return { ok: false, status: 404 }; const b = fs.readFileSync(f); return { ok: true, json: async () => w.JSON.parse(b.toString()), arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; };
   w.AudioContext = class extends FakeAudio { constructor() { super(played); } };
   w.Audio = class { async play() {} pause() {} };
   w.HTMLCanvasElement.prototype.getContext = function () { return this.pen ??= new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'createImageData' ? (a, b) => ({ data: new Uint8ClampedArray(a * b * 4) }) : () => {}, set: (t, k, v) => (t[k] = v, true) }); };
