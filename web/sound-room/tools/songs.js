@@ -72,9 +72,9 @@ if (require.main === module) {
     else if (what === 'unpack') unpack();
     else if (what === 'midi' && file) { const { v, key } = pick(id); fs.writeFileSync(file, SCORE.midi(v[key])); }
     else if (what === 'take' && file) {
-      const { file: f, v, key } = pick(id), fresh = SCORE.open(fs.readFileSync(file)), old = v[key].parts;
-      if (key === 'score') fresh.parts = fresh.parts.map(p => { const q = old.find(x => x.name === p.name); if (!q && v.info.moods) console.log(`新しいパート ${p.name}: label と role を songs/${f}.json に書いてください`); return { name: p.name, label: q?.label ?? p.name, role: q?.role ?? '', voice: q?.voice ?? false, ...p, roll: q?.roll }; });
-      if (key === 'score' && fresh.parts.map(p => p.name).join() !== old.map(p => p.name).join()) console.log('パートの並びが変わりました。info.moods の番号を確かめてください');
+      const { file: f, v, key } = pick(id), fresh = SCORE.open(fs.readFileSync(file)), old = v[key].parts, page = key === 'score' && v.info.moods;   // page: 画面に出る曲 (つなぎと開始演出は出ない)
+      if (page) fresh.parts = fresh.parts.map(p => { const q = old.find(x => x.name === p.name); if (!q) console.log(`新しいパート ${p.name}: label と role を songs/${f}.json に書いてください`); return { name: p.name, label: q?.label ?? p.name, role: q?.role ?? '', voice: q?.voice ?? false, ...p, ...(q && { roll: q.roll }) }; });
+      if (page && fresh.parts.map(p => p.name).join() !== old.map(p => p.name).join()) console.log('パートの並びが変わりました。info.moods の番号を確かめてください');
       for (const p of fresh.parts) p.initial = old.find(x => x.name === p.name)?.initial ?? p.initial;
       fresh.room = v[key].room; v[key] = fresh; save(f, v);   // 部屋の響きと、初めから鳴るかどうかは MIDI に無いので、前の値を残す
       console.log(`songs/${f}.json を入れ替えました。次に build してください`);
